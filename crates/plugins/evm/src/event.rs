@@ -9,6 +9,7 @@
 use uniclaviger_data::bridge::{
     BridgeChain, CCTP_DOMAIN_SOLANA, EvmAddress, MAX_BRIDGE_TRANSACTION_BYTES,
 };
+use uniclaviger_kernel::machine;
 
 use crate::calldata::EvmU256;
 use crate::encode::keccak256;
@@ -560,5 +561,109 @@ fn valid_source_domain_for_evm_destination(destination: BridgeChain, source_doma
             source_domain == CCTP_DOMAIN_SOLANA
         }
         BridgeChain::SolanaMainnetBeta => false,
+    }
+}
+
+
+machine! {
+    /// DecodeAbiBytes operation: decode one ABI-encoded single dynamic
+    /// `bytes` argument (offset 32, length, zero-padded body). Every other cell
+    /// is an explicit reject returning `None` with no self-loop.
+    pub decode_abi_bytes_flow {
+        initial: Requested;
+        states { Requested, Decoding, Finalizing }
+        terminal { Decoded, Rejected }
+        events { Begin, DecodeOk, DecodeFailed, ReachDecoded, ReachRejected }
+        open {}
+        transitions {
+            Requested { Begin => Decoding }
+            Decoding {
+                DecodeOk => Finalizing,
+                DecodeFailed => Finalizing,
+            }
+            Finalizing {
+                ReachDecoded => Decoded,
+                ReachRejected => Rejected,
+            }
+        }
+        reject {
+            Requested { DecodeOk, DecodeFailed, ReachDecoded, ReachRejected }
+            Decoding { Begin, ReachDecoded, ReachRejected }
+            Finalizing { Begin, DecodeOk, DecodeFailed }
+        }
+    }
+}
+
+/// DecodeAbiBytes answer: decoded dynamic bytes or Rejected for malformed ABI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DecodeAbiBytesOutcome {
+    Decoded { bytes: Vec<u8> },
+    Rejected,
+}
+
+impl DecodeAbiBytesOutcome {
+    pub fn terminal_state(&self) -> decode_abi_bytes_flow::State {
+        match self {
+            Self::Decoded { .. } => decode_abi_bytes_flow::State::Decoded,
+            Self::Rejected => decode_abi_bytes_flow::State::Rejected,
+        }
+    }
+}
+
+fn decode_abi_bytes_payload(data: &[u8]) -> Option<Vec<u8>> {
+    if data.len() < 64 || data.len() % 32 != 0 {
+        return None;
+    }
+    let offset = usize::try_from(u64::from_be_bytes(data[24..32].try_into().ok()?)).ok()?;
+    if offset != 32 {
+        return None;
+    }
+    let length = usize::try_from(u64::from_be_bytes(data.get(56..64)?.try_into().ok()?)).ok()?;
+    if length > MAX_BRIDGE_TRANSACTION_BYTES {
+        return None;
+    }
+    let padded = length.checked_add(31)? / 32 * 32;
+    let end = 64usize.checked_add(padded)?;
+    if end != data.len() || data[64 + length..end].iter().any(|byte| *byte != 0) {
+        return None;
+    }
+    Some(data[64..64 + length].to_vec())
+}
+
+/// The single public DecodeAbiBytes operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct DecodeAbiBytesTask;
+
+impl DecodeAbiBytesTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn run(&self, data: &[u8]) -> DecodeAbiBytesOutcome {
+        let mut state = decode_abi_bytes_flow::State::Requested
+            .step(decode_abi_bytes_flow::Event::Begin)
+            .expect("decode_abi_bytes_flow accepts Begin from Requested");
+        match decode_abi_bytes_payload(data) {
+            Some(bytes) => {
+                state = state
+                    .step(decode_abi_bytes_flow::Event::DecodeOk)
+                    .expect("decode_abi_bytes_flow declares decoded bytes");
+                let terminal = state
+                    .step(decode_abi_bytes_flow::Event::ReachDecoded)
+                    .expect("decode_abi_bytes_flow reaches Decoded");
+                debug_assert_eq!(terminal, decode_abi_bytes_flow::State::Decoded);
+                DecodeAbiBytesOutcome::Decoded { bytes }
+            }
+            None => {
+                state = state
+                    .step(decode_abi_bytes_flow::Event::DecodeFailed)
+                    .expect("decode_abi_bytes_flow declares malformed bytes");
+                let terminal = state
+                    .step(decode_abi_bytes_flow::Event::ReachRejected)
+                    .expect("decode_abi_bytes_flow reaches Rejected");
+                debug_assert_eq!(terminal, decode_abi_bytes_flow::State::Rejected);
+                DecodeAbiBytesOutcome::Rejected
+            }
+        }
     }
 }

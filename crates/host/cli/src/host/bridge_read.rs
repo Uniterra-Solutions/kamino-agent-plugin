@@ -24,9 +24,9 @@ use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::shapes::{AccountId, MintId, Revision, Timestamp, WalletAddress};
 use uniclaviger_data::write::MessageDigest;
 use uniclaviger_evm::{
-    DecideApprovalInput, DecideApprovalOutcome, DecideApprovalTask, EstimateGasTask, EvmError,
-    EvmProfile, EvmTask, ReadAllowanceTask, ReadFeeQuoteTask, ReadNonceTask, ReceiptStatus,
-    VerifyNetworkTask, extract_burn_message,
+    DecideApprovalInput, DecideApprovalOutcome, DecideApprovalTask, DecodeAbiBytesOutcome,
+    DecodeAbiBytesTask, EstimateGasTask, EvmError, EvmProfile, EvmTask, ReadAllowanceTask,
+    ReadFeeQuoteTask, ReadNonceTask, ReceiptStatus, VerifyNetworkTask, extract_burn_message,
 };
 use uniclaviger_rpc::{
     ReadAccountRequest, ReadAccountResultClass, ReadAccountTask, ReadTransactionError,
@@ -1252,26 +1252,6 @@ pub(crate) enum SourceQueryState {
     Unknown,
 }
 
-fn decode_abi_bytes(data: &[u8]) -> Option<Vec<u8>> {
-    if data.len() < 64 || data.len() % 32 != 0 {
-        return None;
-    }
-    let offset = usize::try_from(u64::from_be_bytes(data[24..32].try_into().ok()?)).ok()?;
-    if offset != 32 {
-        return None;
-    }
-    let length = usize::try_from(u64::from_be_bytes(data.get(56..64)?.try_into().ok()?)).ok()?;
-    if length > MAX_BRIDGE_TRANSACTION_BYTES {
-        return None;
-    }
-    let padded = length.checked_add(31)? / 32 * 32;
-    let end = 64usize.checked_add(padded)?;
-    if end != data.len() || data[64 + length..end].iter().any(|byte| *byte != 0) {
-        return None;
-    }
-    Some(data[64..64 + length].to_vec())
-}
-
 fn evm_message_candidates(
     profile: &EvmProfile,
     receipt: &uniclaviger_evm::EvmReceipt,
@@ -1285,8 +1265,9 @@ fn evm_message_candidates(
         if log.topics().first().copied() != Some(uniclaviger_evm::MESSAGE_SENT_TOPIC) {
             continue;
         }
-        let Some(raw) = decode_abi_bytes(log.data()) else {
-            continue;
+        let raw = match DecodeAbiBytesTask::new().run(log.data()) {
+            DecodeAbiBytesOutcome::Decoded { bytes } => bytes,
+            DecodeAbiBytesOutcome::Rejected => continue,
         };
         let Ok(message_id) = MessageId::from_bytes(uniclaviger_evm::keccak256(&raw)) else {
             continue;

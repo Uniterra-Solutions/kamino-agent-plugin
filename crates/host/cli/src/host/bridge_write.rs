@@ -29,10 +29,11 @@ use uniclaviger_data::signer::{
 };
 use uniclaviger_data::write::{MessageDigest, SignatureBytes, SignedTransaction, UnsignedMessage};
 use uniclaviger_evm::{
-    DecideApprovalInput, DecideApprovalOutcome, DecideApprovalTask, EvmProfile, EvmResultClass,
-    EvmTransaction, build_approve_call, build_deposit_for_burn_call, build_receive_message_call,
-    encode_signed_transaction, encode_unsigned_transaction, extract_burn_message, signing_digest,
-    transaction_hash,
+    BuildApprovalInput, BuildApprovalTask, BuildBurnInput, BuildBurnTask, BuildReceiveInput,
+    BuildReceiveTask, DecideApprovalInput, DecideApprovalOutcome, DecideApprovalTask, EvmProfile,
+    EvmResultClass, EvmTransaction, ValidateAssetInput, ValidateAssetTask, ValidateSpenderInput,
+    ValidateSpenderTask, encode_signed_transaction, encode_unsigned_transaction,
+    extract_burn_message, signing_digest, transaction_hash,
 };
 use uniclaviger_solana_cctp::{
     BurnPlanRequest, CctpPlan, CctpSignerSignature, CompiledCctpTransaction, ObservedSolanaAccount,
@@ -1267,7 +1268,13 @@ fn build_and_simulate_step(
                 }
             };
             let spender = profile.token_messenger_v2();
-            let call = build_approve_call(profile, &spender, record.amount())
+            let call = BuildApprovalTask::new()
+                .run(BuildApprovalInput {
+                    profile,
+                    spender,
+                    amount: record.amount(),
+                })
+                .into_result()
                 .map_err(|error| evm_error(error, BridgeStage::Approve))?;
             evm_plan_and_receipt(
                 deps,
@@ -1302,14 +1309,16 @@ fn build_and_simulate_step(
                             return Err(unsupported_stage(BridgeStage::Burn).into());
                         }
                     };
-                    let call = build_deposit_for_burn_call(
-                        profile,
-                        record.amount(),
-                        record.recipient(),
-                        record.fee_bound(),
-                        record.mode(),
-                    )
-                    .map_err(|error| evm_error(error, BridgeStage::Burn))?;
+                    let call = BuildBurnTask::new()
+                        .run(BuildBurnInput {
+                            profile,
+                            amount: record.amount(),
+                            recipient: record.recipient().clone(),
+                            max_fee: record.fee_bound(),
+                            mode: record.mode(),
+                        })
+                        .into_result()
+                        .map_err(|error| evm_error(error, BridgeStage::Burn))?;
                     evm_plan_and_receipt(
                         deps,
                         chain,
@@ -1363,9 +1372,14 @@ fn build_and_simulate_step(
                             return Err(unsupported_stage(BridgeStage::Receive).into());
                         }
                     };
-                    let call =
-                        build_receive_message_call(profile, &proof.raw_message, &proof.attestation)
-                            .map_err(|error| evm_error(error, BridgeStage::Receive))?;
+                    let call = BuildReceiveTask::new()
+                        .run(BuildReceiveInput {
+                            profile,
+                            message: &proof.raw_message,
+                            attestation: &proof.attestation,
+                        })
+                        .into_result()
+                        .map_err(|error| evm_error(error, BridgeStage::Receive))?;
                     evm_plan_and_receipt(
                         deps,
                         chain,
@@ -3213,11 +3227,19 @@ fn run_approve(
     }
     let profile =
         EvmProfile::select(source).map_err(|error| evm_error(error, BridgeStage::Approve))?;
-    profile
-        .verify_native_usdc_address(&token)
+    ValidateAssetTask::new()
+        .run(ValidateAssetInput::Address {
+            profile,
+            address: token.clone(),
+        })
+        .into_result()
         .map_err(|error| evm_error(error, BridgeStage::Approve))?;
-    profile
-        .verify_spender(&spender)
+    ValidateSpenderTask::new()
+        .run(ValidateSpenderInput {
+            profile,
+            spender: spender.clone(),
+        })
+        .into_result()
         .map_err(|error| evm_error(error, BridgeStage::Approve))?;
     let recipient = placeholder_approve_recipient(deps, route)?;
     let transfer_id = RuntimeNow::approve_transfer_id(route, &payer, &token, &spender, allowance);

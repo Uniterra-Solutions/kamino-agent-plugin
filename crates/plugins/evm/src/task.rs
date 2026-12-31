@@ -16,7 +16,7 @@ use uniclaviger_data::shapes::{SafeError, SafeErrorCode};
 use uniclaviger_kernel::machine;
 
 use crate::allowance::{AllowanceObservation, decode_allowance_result};
-use crate::calldata::{build_allowance_call, validate_call_for_profile};
+use crate::calldata::{build_allowance_call, validate_call_parts};
 use crate::encode::{
     encode_hex_prefixed, parse_hex_quantity_u64, parse_hex_quantity_u128, transaction_hash,
     validate_signed_transaction_for_profile,
@@ -2156,7 +2156,7 @@ impl<'a> EstimateGasTask<'a> {
         );
         let from_text = from.as_str().to_string();
         let call_clone = call.clone();
-        let prepared = validate_call_for_profile(profile, &call_clone).map(|()| {
+        let prepared = validate_call_parts(profile, call_clone.to(), call_clone.data(), call_clone.value()).map(|()| {
             let params = json!([
                 {
                     "from": from_text,

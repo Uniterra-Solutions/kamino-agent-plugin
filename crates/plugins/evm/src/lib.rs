@@ -18,8 +18,10 @@
 //! classes, never a control retryable decision; the Host retry table selects
 //! retry versus stop.
 //!
-//! ABI/wire helpers stay crate-private; only the profiles, fixed call
-//! builders, checks, codec/receipt/event types and the RPC task are exported:
+//! ABI/wire helpers stay crate-private; only the profiles, closed operation
+//! machines (including BuildApproval/BuildBurn/BuildReceive/ValidateAsset/
+//! ValidateSpender/ValidateCall and DecodeAbiBytes), codec/receipt/event types
+//! and the RPC task are exported:
 //!
 //! ```compile_fail
 //! use uniclaviger_evm::calldata::encode_deposit_for_burn;
@@ -66,9 +68,11 @@ pub use allowance::{
     ResidualAllowance, decide_approval_flow, report_residual_allowance,
 };
 pub use calldata::{
-    EvmCall, EvmU256, SELECTOR_ALLOWANCE, SELECTOR_APPROVE, SELECTOR_DEPOSIT_FOR_BURN,
-    SELECTOR_RECEIVE_MESSAGE, build_allowance_call, build_approve_call,
-    build_deposit_for_burn_call, build_receive_message_call, validate_call_for_profile,
+    BuildApprovalInput, BuildApprovalOutcome, BuildApprovalTask, BuildBurnInput, BuildBurnOutcome,
+    BuildBurnTask, BuildReceiveInput, BuildReceiveOutcome, BuildReceiveTask, EvmCall, EvmU256,
+    ValidateCallInput, ValidateCallOutcome, ValidateCallTask, ValidateSpenderInput,
+    ValidateSpenderOutcome, ValidateSpenderTask, build_approval_flow, build_burn_flow,
+    build_receive_flow, validate_call_flow, validate_spender_flow,
 };
 pub use encode::{
     AccessListEntry, DecodedEvmTransaction, EvmTransaction, decode_transaction,
@@ -79,9 +83,9 @@ pub use endpoint::{
     EndpointPolicyMetadata, ResolvedEndpoint, resolve_endpoint, verify_endpoint_policy,
 };
 pub use event::{
-    BurnMessageEvent, DEPOSIT_FOR_BURN_TOPIC, DepositForBurnEvent, MESSAGE_RECEIVED_TOPIC,
-    MESSAGE_SENT_TOPIC, MessageReceivedEvent, extract_burn_message, extract_deposit_for_burn,
-    extract_receive_event,
+    BurnMessageEvent, DEPOSIT_FOR_BURN_TOPIC, DecodeAbiBytesOutcome, DecodeAbiBytesTask,
+    DepositForBurnEvent, MESSAGE_RECEIVED_TOPIC, MESSAGE_SENT_TOPIC, MessageReceivedEvent,
+    decode_abi_bytes_flow, extract_burn_message, extract_deposit_for_burn, extract_receive_event,
 };
 pub use nonce_gas::{EvmFeeBound, EvmFeeQuote};
 pub use profile::{ContractRole, EvmProfile};
@@ -92,7 +96,7 @@ pub use task::{
     ReadNonceOutcome, ReadNonceTask, VerifyNetworkOutcome, VerifyNetworkTask, estimate_gas_flow,
     evm_rpc_flow, read_allowance_flow, read_fee_quote_flow, read_nonce_flow, verify_network_flow,
 };
-pub use usdc::{verify_native_usdc_address, verify_native_usdc_asset, verify_native_usdc_token};
+pub use usdc::{ValidateAssetInput, ValidateAssetOutcome, ValidateAssetTask, validate_asset_flow};
 
 /// Fixed EVM plugin error codes. No variant carries raw input, endpoint
 /// credentials, transaction bytes or secret material.
