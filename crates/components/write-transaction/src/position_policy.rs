@@ -428,3 +428,344 @@ pub(crate) fn validate_measured_limits(
     }
     Ok(())
 }
+
+uniclaviger_kernel::machine! {
+    /// DepositCollateral operation: validate the typed deposit intent, the
+    /// create-new allowance, the collateral increment and the post-deposit
+    /// risk admission from protocol facts supplied by KLend PlanDeposit.
+    /// Every other cell is an explicit reject returning `None`.
+    pub deposit_collateral_flow {
+        initial: Requested;
+        states { Requested, Judging }
+        terminal {
+            DepositIntent, InsufficientAmount, InvalidTarget, InvalidIntent, RiskRejected
+        }
+        events {
+            Start, IntentAccepted, IntentRejected, TargetRejected, Insufficient,
+            RiskAccepted, RiskRejected
+        }
+        open {}
+        transitions {
+            Requested {
+                Start => Judging,
+            }
+            Judging {
+                IntentAccepted => DepositIntent,
+                IntentRejected => InvalidIntent,
+                TargetRejected => InvalidTarget,
+                Insufficient => InsufficientAmount,
+                RiskAccepted => DepositIntent,
+                RiskRejected => RiskRejected,
+            }
+        }
+        reject {
+            Requested {
+                IntentAccepted, IntentRejected, TargetRejected, Insufficient,
+                RiskAccepted, RiskRejected
+            }
+            Judging { Start }
+        }
+    }
+}
+
+/// Values the Host/component injects when starting one DepositCollateral
+/// operation: the frozen typed deposit request plus protocol facts computed
+/// by the KLend PlanDeposit operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DepositCollateralStart {
+    pub request: PositionRequest,
+    pub facts: DepositCollateralFacts,
+}
+
+/// One declared input event handed to the DepositCollateral task machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DepositCollateralInput {
+    Start(DepositCollateralStart),
+}
+
+/// Typed intent answered by the DepositCollateral operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DepositIntent {
+    requested_liquidity: u64,
+    unit: PositionUnit,
+    allow_create_new: bool,
+    collateral_increment: u64,
+    resulting_collateral: u64,
+    source_balance_after: u64,
+}
+
+impl DepositIntent {
+    pub fn requested_liquidity(&self) -> u64 {
+        self.requested_liquidity
+    }
+
+    pub fn unit(&self) -> PositionUnit {
+        self.unit
+    }
+
+    pub fn allow_create_new(&self) -> bool {
+        self.allow_create_new
+    }
+
+    pub fn collateral_increment(&self) -> u64 {
+        self.collateral_increment
+    }
+
+    pub fn resulting_collateral(&self) -> u64 {
+        self.resulting_collateral
+    }
+
+    pub fn source_balance_after(&self) -> u64 {
+        self.source_balance_after
+    }
+}
+
+/// Declared terminal answer of the DepositCollateral operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DepositCollateralOutcome {
+    DepositIntent(DepositIntent),
+    InvalidIntent(PositionError),
+    InvalidTarget(PositionError),
+    InsufficientAmount,
+    RiskRejected(PositionError),
+    Failed(PositionError),
+}
+
+impl DepositCollateralOutcome {
+    /// Typed failure attached to a non-admitted terminal answer.
+    pub fn error(self) -> Option<PositionError> {
+        match self {
+            DepositCollateralOutcome::DepositIntent(_) => None,
+            DepositCollateralOutcome::InvalidIntent(error)
+            | DepositCollateralOutcome::InvalidTarget(error)
+            | DepositCollateralOutcome::RiskRejected(error)
+            | DepositCollateralOutcome::Failed(error) => Some(error),
+            DepositCollateralOutcome::InsufficientAmount => Some(PositionError::from_write(
+                WriteErrorCode::InsufficientAmount,
+            )),
+        }
+    }
+}
+
+/// One post-deposit risk admission rejection. Codes match the existing
+/// vendor risk-error lower_snake_case vocabulary so fixture vectors stay
+/// comparable without depending on the KLend plugin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DepositRiskRejection {
+    NetValueRemainingTooSmall,
+    WorseLtvBlocked,
+    DivisionByZero,
+    Overflow,
+}
+
+/// Stateful DepositCollateral task machine. It owns only the typed intent,
+/// create-new allowance, collateral increment and risk admission judgement;
+/// protocol rounding, risk metrics, refresh and Farm instruction construction
+/// stay in KLend PlanDeposit.
+#[derive(Debug, Clone)]
+pub struct DepositCollateralSession {
+    state: deposit_collateral_flow::State,
+}
+
+impl DepositCollateralSession {
+    pub fn new() -> Self {
+        Self {
+            state: deposit_collateral_flow::State::Requested,
+        }
+    }
+
+    pub fn state(&self) -> deposit_collateral_flow::State {
+        self.state
+    }
+
+    /// Advance the DepositCollateral operation with one declared input and
+    /// return its typed terminal answer.
+    pub fn advance(&mut self, input: DepositCollateralInput) -> DepositCollateralOutcome {
+        let DepositCollateralInput::Start(start) = input;
+        let Some(judging) = self.state.step(deposit_collateral_flow::Event::Start) else {
+            return DepositCollateralOutcome::Failed(contract_violation());
+        };
+        self.state = judging;
+        match judge_deposit_collateral(&start) {
+            DepositJudgement::DepositIntent(intent) => {
+                self.state = self
+                    .state
+                    .step(deposit_collateral_flow::Event::IntentAccepted)
+                    .expect("deposit_collateral_flow declares intent acceptance");
+                DepositCollateralOutcome::DepositIntent(intent)
+            }
+            DepositJudgement::InvalidIntent(error) => {
+                self.state = self
+                    .state
+                    .step(deposit_collateral_flow::Event::IntentRejected)
+                    .expect("deposit_collateral_flow declares intent rejection");
+                DepositCollateralOutcome::InvalidIntent(error)
+            }
+            DepositJudgement::InvalidTarget(error) => {
+                self.state = self
+                    .state
+                    .step(deposit_collateral_flow::Event::TargetRejected)
+                    .expect("deposit_collateral_flow declares target rejection");
+                DepositCollateralOutcome::InvalidTarget(error)
+            }
+            DepositJudgement::Insufficient => {
+                self.state = self
+                    .state
+                    .step(deposit_collateral_flow::Event::Insufficient)
+                    .expect("deposit_collateral_flow declares insufficient amount");
+                DepositCollateralOutcome::InsufficientAmount
+            }
+            DepositJudgement::RiskRejected(error) => {
+                self.state = self
+                    .state
+                    .step(deposit_collateral_flow::Event::RiskRejected)
+                    .expect("deposit_collateral_flow declares risk rejection");
+                DepositCollateralOutcome::RiskRejected(error)
+            }
+        }
+    }
+}
+
+impl Default for DepositCollateralSession {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+enum DepositJudgement {
+    DepositIntent(DepositIntent),
+    InvalidIntent(PositionError),
+    InvalidTarget(PositionError),
+    Insufficient,
+    RiskRejected(PositionError),
+}
+
+fn judge_deposit_collateral(start: &DepositCollateralStart) -> DepositJudgement {
+    let PositionAction::Deposit(amount) = start.request.action() else {
+        return DepositJudgement::InvalidTarget(PositionError::from_write(
+            WriteErrorCode::ContractViolation,
+        ));
+    };
+    let requested = amount.get();
+    if requested == 0 || requested > MAX_POSITION_AMOUNT {
+        return DepositJudgement::InvalidIntent(PositionError::from_write(
+            WriteErrorCode::InvalidAmount,
+        ));
+    }
+    if start.facts.requested_liquidity() != requested {
+        return DepositJudgement::InvalidTarget(PositionError::from_write(
+            WriteErrorCode::InvalidAmount,
+        ));
+    }
+    let allow_create_new = start.request.obligation().is_none();
+    if start.facts.creates_new_obligation() && !allow_create_new {
+        return DepositJudgement::InvalidTarget(PositionError::from_write(
+            WriteErrorCode::ContractViolation,
+        ));
+    }
+    if start.facts.source_balance_before() < requested {
+        return DepositJudgement::Insufficient;
+    }
+    if start.facts.has_existing_obligation()
+        && let Err(error) = check_post_deposit_invariants(
+            start.facts.old_total_bf_debt_sf(),
+            start.facts.old_deposited_value_sf(),
+            start.facts.new_total_deposited_sf(),
+            start.facts.new_collateral_market_value_sf(),
+            start.facts.min_net_value_sf(),
+        )
+    {
+        let code = match error {
+            DepositRiskRejection::NetValueRemainingTooSmall => {
+                WriteErrorCode::NetValueRemainingTooSmall
+            }
+            DepositRiskRejection::WorseLtvBlocked => WriteErrorCode::WorseLtvBlocked,
+            DepositRiskRejection::DivisionByZero | DepositRiskRejection::Overflow => {
+                WriteErrorCode::SimulationFailed
+            }
+        };
+        return DepositJudgement::RiskRejected(PositionError::from_write(code));
+    }
+    let Some(collateral_increment) = start
+        .facts
+        .resulting_collateral()
+        .checked_sub(start.facts.previous_collateral())
+    else {
+        return DepositJudgement::InvalidTarget(PositionError::from_write(
+            WriteErrorCode::AmountOutOfBounds,
+        ));
+    };
+    if collateral_increment != start.facts.minted_collateral() {
+        return DepositJudgement::InvalidTarget(PositionError::from_write(
+            WriteErrorCode::ContractViolation,
+        ));
+    }
+    DepositJudgement::DepositIntent(DepositIntent {
+        requested_liquidity: requested,
+        unit: PositionUnit::LiquidityBaseUnits,
+        allow_create_new,
+        collateral_increment,
+        resulting_collateral: start.facts.resulting_collateral(),
+        source_balance_after: start.facts.source_balance_after(),
+    })
+}
+
+/// Vendor `post_deposit_obligation_invariants`: `new_ltv > old_ltv` rejects
+/// (equality passes) when the obligation previously had deposits. The
+/// increment and min-net-value admission moves here from the KLend plugin;
+/// protocol facts are supplied by PlanDeposit.
+pub(crate) fn check_post_deposit_invariants(
+    old_total_bf_debt_sf: u128,
+    old_deposited_value_sf: u128,
+    new_total_deposited_sf: u128,
+    new_collateral_asset_mv_sf: u128,
+    min_net_value_sf: u128,
+) -> Result<(), DepositRiskRejection> {
+    if new_collateral_asset_mv_sf > 0 && new_collateral_asset_mv_sf < min_net_value_sf {
+        return Err(DepositRiskRejection::NetValueRemainingTooSmall);
+    }
+    if old_deposited_value_sf != 0 {
+        let new_ltv_bits = fixed_ratio_bits(old_total_bf_debt_sf, new_total_deposited_sf)?;
+        let old_ltv_bits = fixed_ratio_bits(old_total_bf_debt_sf, old_deposited_value_sf)?;
+        if new_ltv_bits > old_ltv_bits {
+            return Err(DepositRiskRejection::WorseLtvBlocked);
+        }
+    }
+    Ok(())
+}
+
+/// Vendor U68F60 ratio bits: `floor(numerator * 2^60 / denominator)` with a
+/// full 256-bit intermediate so overflow semantics match the KLend fixed
+/// arithmetic.
+fn fixed_ratio_bits(
+    numerator_sf: u128,
+    denominator_sf: u128,
+) -> Result<u128, DepositRiskRejection> {
+    if denominator_sf == 0 {
+        return Err(DepositRiskRejection::DivisionByZero);
+    }
+    let low = numerator_sf << 60;
+    let high = numerator_sf >> 68;
+    let mut remainder = 0u128;
+    let mut quotient = 0u128;
+    for position in (0..188).rev() {
+        let bit = if position < 128 {
+            (low >> position) & 1
+        } else {
+            (high >> (position - 128)) & 1
+        };
+        let carry = remainder >> 127;
+        remainder = (remainder << 1) | bit;
+        let take = carry == 1 || remainder >= denominator_sf;
+        if take {
+            remainder = remainder.wrapping_sub(denominator_sf);
+        }
+        if take {
+            if position >= 128 {
+                return Err(DepositRiskRejection::Overflow);
+            }
+            quotient |= 1u128 << position;
+        }
+    }
+    Ok(quotient)
+}

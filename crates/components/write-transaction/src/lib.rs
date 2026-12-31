@@ -79,10 +79,12 @@ pub mod position_task;
 pub mod write_task;
 
 pub use position_task::{
-    MAX_PRE_SIGN_REBUILDS, MAX_SAME_BYTES_RESENDS, PositionExecutionAuthority,
-    PositionPolicyDecision, PositionPolicyEvent, PositionPolicyOutcome, PositionPolicySession,
-    PositionPreview, PositionTask, PositionTaskRequirement, PositionTaskStep,
-    position_confirmation_flow, position_execution_flow, position_policy_flow,
+    DepositCollateralInput, DepositCollateralOutcome, DepositCollateralSession,
+    DepositCollateralStart, DepositIntent, MAX_PRE_SIGN_REBUILDS, MAX_SAME_BYTES_RESENDS,
+    PositionExecutionAuthority, PositionPolicyDecision, PositionPolicyEvent, PositionPolicyOutcome,
+    PositionPolicySession, PositionPreview, PositionTask, PositionTaskRequirement,
+    PositionTaskStep, deposit_collateral_flow, position_confirmation_flow, position_execution_flow,
+    position_policy_flow,
 };
 pub use write_task::{
     ConfirmationEvent, ConfirmationTask, ExecutionEvent, ExecutionOutcome, ExecutionTask,

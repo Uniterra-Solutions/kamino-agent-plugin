@@ -2477,25 +2477,3 @@ pub(crate) fn check_post_repay_invariants(
     }
     Ok(())
 }
-
-/// Vendor `post_deposit_obligation_invariants`: `new_ltv > old_ltv` rejects
-/// (equality passes) when the obligation previously had deposits.
-pub(crate) fn check_post_deposit_invariants(
-    old_total_bf_debt_sf: u128,
-    old_deposited_value_sf: u128,
-    new_total_deposited_sf: u128,
-    new_collateral_asset_mv_sf: u128,
-    min_net_value_sf: u128,
-) -> Result<(), RiskError> {
-    if new_collateral_asset_mv_sf > 0 && new_collateral_asset_mv_sf < min_net_value_sf {
-        return Err(RiskError::NetValueRemainingTooSmall);
-    }
-    if old_deposited_value_sf != 0 {
-        let new_ltv = fixed_ratio(old_total_bf_debt_sf, new_total_deposited_sf)?;
-        let old_ltv = fixed_ratio(old_total_bf_debt_sf, old_deposited_value_sf)?;
-        if new_ltv.bits > old_ltv.bits {
-            return Err(RiskError::WorseLtvBlocked);
-        }
-    }
-    Ok(())
-}

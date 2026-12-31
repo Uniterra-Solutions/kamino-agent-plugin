@@ -36,7 +36,6 @@ fn legacy_tasks() -> Vec<TaskDescriptor> {
         DiscoverKlendObligationsTask::descriptor(),
         ReadObligationTargetTask::descriptor(),
         PlanKlendObligationInitTask::descriptor(),
-        PlanKlendDepositCollateralTask::descriptor(),
         PlanKlendWithdrawCollateralTask::descriptor(),
         CompileTransactionTask::descriptor(),
         SimulateTransactionTask::descriptor(),
@@ -393,7 +392,7 @@ fn positive_bridge_authority_matrix_is_separate_from_every_legacy_writer() {
         );
         seen.push(task.kind);
     }
-    assert_eq!(seen.len(), 40);
+    assert_eq!(seen.len(), 39);
 
     // All read-only bridge operation tasks stay read-only.
     for task in [

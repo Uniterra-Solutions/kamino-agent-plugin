@@ -13,15 +13,15 @@ use std::collections::BTreeMap;
 use std::str::FromStr;
 
 use solana_pubkey::Pubkey;
-use uniclaviger_data::contracts::StopReason;
 use uniclaviger_data::oracle::OraclePlanEvidence;
 use uniclaviger_data::position::{
-    MAX_POSITION_AMOUNT, PlannedPosition, PositionAction, PositionDepositQuote, PositionError,
-    PositionFeeBreakdown, PositionPlan, PositionPlanUsage, PositionPolicy, PositionQuote,
-    PositionRepayQuote, PositionRequest, PositionRisk, PositionSnapshot, PositionTargetView,
+    DepositCollateralFacts, MAX_POSITION_AMOUNT, PlannedPosition, PositionAction,
+    PositionDepositQuote, PositionError, PositionFeeBreakdown, PositionPlan, PositionPlanUsage,
+    PositionPolicy, PositionQuote, PositionRepayQuote, PositionRequest, PositionRisk,
+    PositionSnapshot, PositionTargetView,
 };
 use uniclaviger_data::shapes::{
-    AccountId, ChainAccount, ExactDecimal, MintId, Scope, Slot, WalletAddress,
+    AccountId, ChainAccount, ExactDecimal, MintId, Slot, WalletAddress,
 };
 use uniclaviger_data::write::{
     AccountMetaPlan, FeeBound, InstructionPlan, ObligationResolution, QuoteBounds, RentBound,
@@ -29,8 +29,7 @@ use uniclaviger_data::write::{
 };
 
 use crate::collateral::position_risk::{
-    HealthMetrics, OracleObservation, PositionRefresh, PriceStatusFlags, RatioUndefined,
-    health_metrics,
+    HealthMetrics, OracleObservation, PositionRefresh, PriceStatusFlags, health_metrics,
 };
 use crate::collateral::refresh::refresh_position;
 use crate::collateral::snapshot::{
@@ -141,22 +140,29 @@ fn plan_with_evidence(
         crate::position_oracle::extension_usage_requirement(snapshot, &selection),
     );
     replace_selection_observations(&mut selection, observations);
-    let plan = match operation {
+    let (plan, deposit_facts) = match operation {
         RegisteredOperation::Deposit => {
-            plan_deposit_with_selection(request, snapshot, selection, policy)
+            let (plan, facts) = plan_deposit_with_selection(request, snapshot, selection, policy)?;
+            (plan, Some(facts))
         }
-        RegisteredOperation::Withdraw => {
-            plan_withdraw_with_selection(request, snapshot, selection, policy)
-        }
-        RegisteredOperation::Repay => {
-            plan_repay_with_selection(request, snapshot, selection, policy)
-        }
-        RegisteredOperation::Borrow => {
-            plan_borrow_with_selection(request, snapshot, selection, policy)
-        }
-    }?;
+        RegisteredOperation::Withdraw => (
+            plan_withdraw_with_selection(request, snapshot, selection, policy)?,
+            None,
+        ),
+        RegisteredOperation::Repay => (
+            plan_repay_with_selection(request, snapshot, selection, policy)?,
+            None,
+        ),
+        RegisteredOperation::Borrow => (
+            plan_borrow_with_selection(request, snapshot, selection, policy)?,
+            None,
+        ),
+    };
     let plan = normalize_instruction_signers(plan)?;
-    Ok(PlannedPosition::new(plan, usage))
+    Ok(match deposit_facts {
+        Some(facts) => PlannedPosition::with_deposit_facts(plan, usage, facts),
+        None => PlannedPosition::new(plan, usage),
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -419,14 +425,8 @@ fn apply_deposit_risk(
     market: &crate::layout::DecodedMarket,
     reserve: &crate::layout::DecodedReserve,
     elevation_group: Option<&crate::layout::DecodedElevationGroup>,
-    actual_liquidity: u64,
+    asset_mv: u128,
 ) -> Result<PositionRisk, PositionError> {
-    let asset_mv = crate::fixed::market_value_sf(
-        actual_liquidity,
-        reserve.market_price_sf,
-        reserve.mint_decimals,
-    )
-    .map_err(|_| write_error(WriteErrorCode::AmountOutOfBounds))?;
     let (ltv_pct, liquidation_threshold_pct) = match elevation_group {
         Some(group) => (group.ltv_pct, group.liquidation_threshold_pct),
         None => (reserve.loan_to_value_pct, reserve.liquidation_threshold_pct),
@@ -481,8 +481,10 @@ fn finish_deposit_plan_with_refresh(
     refresh: Option<&PositionRefresh>,
     market: &crate::layout::DecodedMarket,
     reserve: &crate::layout::DecodedReserve,
-) -> Result<PositionPlan, PositionError> {
+) -> Result<(PositionPlan, DepositCollateralFacts), PositionError> {
     let reserve_address = deposit_plan.reserve.clone();
+    let admission = deposit_plan.admission;
+    let asset_mv = admission.asset_market_value_sf();
     let (collateral_before, debt_before, risk) = match refresh {
         Some(refresh) => {
             let target_debt = shared_target_debt_decimal(
@@ -502,19 +504,13 @@ fn finish_deposit_plan_with_refresh(
                 market,
                 reserve,
                 refresh.elevation_group.as_ref(),
-                deposit_plan.quote.actual_liquidity,
+                asset_mv,
             )?;
             (collateral_before, target_debt, risk)
         }
         None => {
             let empty = health_metrics(0, 0, 0, 0, 0).map_err(map_risk)?;
-            let risk = apply_deposit_risk(
-                empty,
-                market,
-                reserve,
-                None,
-                deposit_plan.quote.actual_liquidity,
-            )?;
+            let risk = apply_deposit_risk(empty, market, reserve, None, asset_mv)?;
             (0, zero_decimal()?, risk)
         }
     };
@@ -549,7 +545,7 @@ fn finish_deposit_plan_with_refresh(
         fees,
     )
     .map_err(|_| contract())?;
-    PositionPlan::new(
+    let plan = PositionPlan::new(
         request.scope().clone(),
         wallet.clone(),
         wallet.clone(),
@@ -570,7 +566,8 @@ fn finish_deposit_plan_with_refresh(
         risk,
         policy,
     )
-    .map_err(|_| contract())
+    .map_err(|_| contract())?;
+    Ok((plan, admission))
 }
 fn map_observed_risk(error: crate::collateral::position_risk::RiskError) -> PositionError {
     use crate::collateral::position_risk::RiskError as R;
@@ -587,7 +584,7 @@ fn plan_deposit_with_selection(
     snapshot: &PositionSnapshot,
     selection: ObservedSelection,
     policy: PositionPolicy,
-) -> Result<PositionPlan, PositionError> {
+) -> Result<(PositionPlan, DepositCollateralFacts), PositionError> {
     let wallet = wallet_of(request)?;
     let requested = match request.action() {
         PositionAction::Deposit(amount) => amount.get(),
@@ -990,14 +987,3 @@ fn plan_borrow_with_selection(
     };
     position_borrow::plan_borrow_refreshed(&mut source, &position, &refresh, net, &borrow_request)
 }
-
-// Keep the unused aliases and refresh type intentionally referenced so the
-// shared private module graph stays explicit without widening visibility.
-#[allow(dead_code)]
-fn _private_type_anchors(_: Option<PositionRefresh>, _: Option<RatioUndefined>) {}
-
-#[allow(dead_code)]
-fn _unused_instruction_anchor(_: &[InstructionPlan], _: &Scope) {}
-
-#[allow(dead_code)]
-fn _stop_reason_anchor(_: Option<StopReason>) {}
