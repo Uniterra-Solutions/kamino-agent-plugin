@@ -4,9 +4,10 @@ use uniclaviger_data::contracts::{OutputMode, ProcessResult, RenderedOutput};
 use uniclaviger_data::position::*;
 use uniclaviger_data::shapes::*;
 use uniclaviger_data::write::*;
+use uniclaviger_terminal::task::historical_write_confirmation_flow;
 use uniclaviger_terminal::{
-    OutputWriteTask, PositionReportProjectionTask, TerminalIo, historical_write_confirmation_flow,
-    output_write_flow, position_report_exit_code,
+    OutputWriteTask, PositionReportProjectionTask, TerminalIo, output_write_flow,
+    position_report_exit_code,
 };
 
 const WALLET: &str = "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r";

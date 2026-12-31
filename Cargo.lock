@@ -1033,7 +1033,6 @@ version = "0.2.0"
 dependencies = [
  "serde_json",
  "sha2",
- "uniclaviger-component-task-contract",
  "uniclaviger-data",
  "uniclaviger-kernel",
 ]
@@ -1070,7 +1069,6 @@ dependencies = [
  "ed25519-dalek",
  "serde_json",
  "sha2",
- "sha3",
  "solana-pubkey",
  "uniclaviger-cctp",
  "uniclaviger-component-bridge-transfer",

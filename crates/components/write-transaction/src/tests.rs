@@ -7,7 +7,7 @@ use uniclaviger_data::shapes::{
 use uniclaviger_data::write::*;
 use uniclaviger_kernel::validate_machine;
 
-use crate::execute::historical_write_execution_flow as write_execution_flow;
+use crate::write_task::historical::historical_write_execution_flow as write_execution_flow;
 use crate::intent::historical_write_intent_flow as write_intent_flow;
 use crate::write_task::historical::{
     HistoricalConfirmationEvent as ConfirmationEvent,
@@ -149,7 +149,7 @@ fn both_state_machines_validate_and_declare_every_cell() {
 
 #[test]
 fn execution_machine_never_returns_to_simulating_or_awaiting_signature() {
-    use crate::execute::historical_write_execution_flow::{Event, State};
+    use crate::write_task::historical::historical_write_execution_flow::{Event, State};
     let post_sign = [
         State::Signed,
         State::Submitted,
@@ -708,7 +708,7 @@ fn bounded_exhaustive_sequences_keep_declared_states_and_terminal_lock() {
         }
     }
 
-    use crate::execute::historical_write_execution_flow::{Event as ExecEvent, State as ExecState};
+    use crate::write_task::historical::historical_write_execution_flow::{Event as ExecEvent, State as ExecState};
     let mut total = 0;
     for event_a in ExecEvent::ALL {
         let first = ExecState::Ready.step(*event_a).unwrap();

@@ -81,6 +81,9 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
         "pub mod digest;",
         "pub mod intent;",
         "pub mod execute;",
+        "mod execute;",
+        "pub fn valid_self_transition",
+        "pub fn begin(",
         "pub mod write_task;",
         "pub use write_task::",
         "pub use crate::intent::write_intent_flow;",
@@ -133,12 +136,11 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
     let lib_source = fs::read_to_string(root.join("src/lib.rs")).expect("read lib.rs");
     let write_task_source =
         fs::read_to_string(root.join("src/write_task.rs")).expect("read write_task.rs");
-    let execute_source =
-        fs::read_to_string(root.join("src/execute.rs")).expect("read execute.rs");
     let intent_source =
         fs::read_to_string(root.join("src/intent.rs")).expect("read intent.rs");
     assert!(lib_source.contains("#[cfg(test)]\nmod write_task;"));
-    assert!(lib_source.contains("#[cfg(test)]\nmod execute;"));
+    assert!(!lib_source.contains("mod execute;"));
+    assert!(!root.join("src/execute.rs").exists());
     assert!(!lib_source.contains("pub mod write_task"));
     assert!(!lib_source.contains("pub use write_task"));
     assert!(write_task_source.contains("#[cfg(test)]\npub(crate) mod historical {"));
@@ -146,12 +148,12 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
     assert!(write_task_source.contains("pub(crate) struct HistoricalConfirmationInput"));
     assert!(write_task_source.contains("pub(crate) enum HistoricalExecutionEvent"));
     assert!(write_task_source.contains("pub(crate) struct HistoricalExecutionInput"));
-    assert!(!write_task_source.contains("pub use crate::execute::"));
+    assert!(write_task_source.contains("pub(crate) historical_write_execution_flow {"));
+    assert!(write_task_source.contains("pub(crate) fn valid_self_transition("));
     assert!(!write_task_source.contains("pub use crate::intent::"));
     assert!(!write_task_source.contains("pub struct ExecutionTask"));
     assert!(!write_task_source.contains("pub enum ExecutionEvent"));
-    assert!(execute_source.contains("pub(crate) historical_write_execution_flow {"));
-    assert!(!execute_source.contains("pub write_execution_flow {"));
+    assert!(!write_task_source.contains("pub write_execution_flow {"));
     assert!(intent_source.contains("pub(crate) historical_write_intent_flow {"));
     assert!(!intent_source.contains("pub write_intent_flow {"));
 
@@ -212,14 +214,10 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
     assert!(task_source.contains("claim_result("));
     assert!(task_source.contains("signature_verified(\n        &mut self,\n        signature: SignatureBytes,\n        signer_public_key: SignerPublicKey,\n    )"));
 
-    // Component depends only on kernel, data, task-contract and non-layer
-    // support crates (sha2); no plugin, host or sibling component impl crate.
+    // Component depends only on kernel, data and non-layer support crates
+    // (sha2); no task-contract, plugin, host or sibling component impl crate.
     let cargo = fs::read_to_string(root.join("Cargo.toml")).expect("read Cargo.toml");
-    let allowed = [
-        "uniclaviger-component-task-contract",
-        "uniclaviger-data",
-        "uniclaviger-kernel",
-    ];
+    let allowed = ["uniclaviger-data", "uniclaviger-kernel"];
     for line in cargo.lines().map(str::trim) {
         if !line.starts_with("uniclaviger-") {
             continue;

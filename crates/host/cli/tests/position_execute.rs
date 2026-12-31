@@ -29,7 +29,7 @@ use std::rc::Rc;
 use base64::Engine as _;
 use serde_json::{Value, json};
 use uniclaviger_component_task_contract::contracts::{
-    PreviewStoreTask, SubmitTransactionTask, TaskContract, TaskDescriptor, TaskKind,
+    PreviewStoreTask, TaskContract, TaskDescriptor, TaskKind,
 };
 use uniclaviger_component_wallet_binding::binding_task::{
     BindingTaskInput, BindingTaskOutcome, UnbindBindingInput, UnbindBindingOutcome,
@@ -48,12 +48,12 @@ use uniclaviger_data::position::{
     PreviewState,
 };
 use uniclaviger_data::shapes::{
-    AccountId, RequestId, RequestId as Rid, Revision, SafeError, Scope, Slot, Timestamp,
+    AccountId, RequestId, RequestId as Rid, Revision, Scope, Slot, Timestamp,
     WalletAddress,
 };
 use uniclaviger_data::signer::{SignMessageRequest, SignedMessage};
 use uniclaviger_data::write::{
-    ConfirmationDigest, MessageDigest, SignatureBytes, SignedTransaction, SignerPublicKey,
+    ConfirmationDigest, SignatureBytes, SignedTransaction, SignerPublicKey,
     SignerSocketPath, UnsignedMessage,
 };
 use uniclaviger_host::{
@@ -879,105 +879,7 @@ fn formal_configuration_stays_closed_without_runtime_elevation() {
         .unwrap_err(),
         PositionError::ExecutionDisabled
     );
-    // V1 bare sign/submit/resend entries are fixed refused.
-    let dummy = SignedTransaction::new(
-        vec![1u8; 100],
-        SignatureBytes::from_bytes([0x22; 64]),
-        MessageDigest::from_bytes([0x44; 32]),
-    )
-    .unwrap();
-    assert_eq!(
-        HostTasks::sign_message(
-            &mut runner,
-            uniclaviger_component_task_contract::contracts::SignMessageTask::descriptor(),
-            Rid(FIXED_REQUEST_ID.to_string()),
-            &UnsignedMessage::new(vec![0x80, 1]).unwrap(),
-            "ctx",
-            &SignerPublicKey::from_bytes([0x33; 32])
-        )
-        .unwrap_err(),
-        uniclaviger_data::write::WriteErrorCode::UnsupportedOperation
-    );
-    assert_eq!(
-        HostTasks::submit_transaction(&mut runner, SubmitTransactionTask::descriptor(), &dummy)
-            .unwrap_err(),
-        uniclaviger_data::write::WriteErrorCode::UnsupportedOperation
-    );
-    assert_eq!(
-        HostTasks::resend_transaction(&mut runner, &dummy).unwrap_err(),
-        uniclaviger_data::write::WriteErrorCode::UnsupportedOperation
-    );
-    assert_eq!(
-        HostTasks::signature_status(
-            &mut runner,
-            uniclaviger_component_task_contract::contracts::CheckSignatureStatusTask::descriptor(),
-            &SignatureBytes::from_bytes([0x22; 64])
-        )
-        .unwrap_err(),
-        uniclaviger_data::write::WriteErrorCode::UnsupportedOperation
-    );
-    assert_eq!(
-        HostTasks::assemble_signed_transaction(
-            &mut runner,
-            uniclaviger_solana_tx::AssembleRequest {
-                unsigned_message: UnsignedMessage::new(vec![0x80, 1]).unwrap(),
-                signature: SignatureBytes::from_bytes([0x22; 64]),
-                signer_public_key: SignerPublicKey::from_bytes([0x33; 32]),
-                expected_fee_payer: AccountId::new(harness_wallet_text()),
-            }
-        )
-        .unwrap_err(),
-        uniclaviger_data::write::WriteErrorCode::UnsupportedOperation
-    );
-    assert_eq!(
-        HostTasks::signer_identity(
-            &mut runner,
-            &SignerSocketPath::parse("/tmp/t18-never-opened.sock").unwrap()
-        )
-        .unwrap_err(),
-        uniclaviger_data::write::WriteErrorCode::UnsupportedOperation
-    );
-    // Even the reviewed production runner keeps the v1 bare sign/submit/
-    // resend/status entries fixed refused; v2 only runs through the execution
-    // port.
-    assert_eq!(
-        HostTasks::sign_message(
-            &mut production_runner,
-            uniclaviger_component_task_contract::contracts::SignMessageTask::descriptor(),
-            Rid(FIXED_REQUEST_ID.to_string()),
-            &UnsignedMessage::new(vec![0x80, 1]).unwrap(),
-            "ctx",
-            &SignerPublicKey::from_bytes([0x33; 32])
-        )
-        .unwrap_err(),
-        uniclaviger_data::write::WriteErrorCode::UnsupportedOperation
-    );
-    assert_eq!(
-        HostTasks::submit_transaction(
-            &mut production_runner,
-            SubmitTransactionTask::descriptor(),
-            &dummy
-        )
-        .unwrap_err(),
-        uniclaviger_data::write::WriteErrorCode::UnsupportedOperation
-    );
-    assert_eq!(
-        HostTasks::resend_transaction(&mut production_runner, &dummy).unwrap_err(),
-        uniclaviger_data::write::WriteErrorCode::UnsupportedOperation
-    );
-    assert_eq!(
-        HostTasks::signature_status(
-            &mut production_runner,
-            uniclaviger_component_task_contract::contracts::CheckSignatureStatusTask::descriptor(),
-            &SignatureBytes::from_bytes([0x22; 64])
-        )
-        .unwrap_err(),
-        uniclaviger_data::write::WriteErrorCode::UnsupportedOperation
-    );
-}
 
-fn harness_wallet_text() -> String {
-    RuntimeKey::generate().wallet().as_str().to_string()
 }
 
 #[test]

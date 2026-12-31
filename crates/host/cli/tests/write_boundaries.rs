@@ -302,4 +302,79 @@ fn workspace_has_no_secret_material_in_fixtures_or_repository_files() {
     let schema_text = fs::read_to_string(bridge_schema).unwrap();
     assert!(!schema_text.contains("PRIVATE KEY"));
     assert!(!schema_text.contains("passphrase"));
+
+    // I20d removed the legacy v1 HostTasks/RealTaskRunner empty pass-through
+    // entries and the unused Cargo edges; the separated binding/preview/
+    // record/signer/broadcast capability ports and store authority stay.
+    let tasks_source = fs::read_to_string(root.join("crates/host/cli/src/host/tasks.rs")).unwrap();
+    for forbidden in [
+        "fn signer_identity(",
+        "fn sign_message(",
+        "fn assemble_signed_transaction(",
+        "fn submit_transaction(",
+        "fn resend_transaction(",
+        "fn signature_status(",
+        "fn freeze_target(",
+        "Err(WriteErrorCode::UnsupportedOperation)",
+    ] {
+        assert!(
+            !tasks_source.contains(forbidden),
+            "RealTaskRunner must not keep empty or forwarding-only legacy entry {forbidden}"
+        );
+    }
+    let mod_source = fs::read_to_string(root.join("crates/host/cli/src/host/mod.rs")).unwrap();
+    for forbidden in [
+        "fn signer_identity(",
+        "fn sign_message(",
+        "fn assemble_signed_transaction(",
+        "fn submit_transaction(",
+        "fn resend_transaction(",
+        "fn signature_status(",
+    ] {
+        assert!(
+            !mod_source.contains(forbidden),
+            "HostTasks must not keep legacy v1 pass-through entry {forbidden}"
+        );
+    }
+    for required in [
+        "fn binding_task(&mut self",
+        "fn view_binding(&mut self",
+        "fn unbind_binding(&mut self",
+        "fn read_binding(&mut self",
+        "fn store_binding(&mut self",
+        "fn position_load_preview(",
+        "fn position_claim_preview(",
+        "fn position_signer_identity(",
+        "fn position_signer_request(",
+        "fn position_sign_message(",
+        "fn position_assemble_signed(",
+        "fn position_record_signature(",
+        "fn position_broadcast(",
+        "fn position_delivery(",
+    ] {
+        assert!(
+            mod_source.contains(required),
+            "HostTasks must keep separated Host capability {required}"
+        );
+    }
+    let host_manifest = fs::read_to_string(root.join("crates/host/cli/Cargo.toml")).unwrap();
+    assert!(
+        !host_manifest.contains("sha3.workspace = true"),
+        "CLI Host must keep no unused sha3 Cargo edge"
+    );
+    let write_manifest = fs::read_to_string(
+        root.join("crates/components/write-transaction/Cargo.toml"),
+    )
+    .unwrap();
+    assert!(
+        !write_manifest.contains("uniclaviger-component-task-contract"),
+        "write-transaction keeps no unused task-contract Cargo edge"
+    );
+    let task_contract =
+        fs::read_to_string(root.join("crates/components/task-contract/src/contracts.rs")).unwrap();
+    assert_eq!(task_contract.matches("pub struct SignMessageTask;").count(), 1);
+    assert_eq!(
+        task_contract.matches("pub struct SubmitTransactionTask;").count(),
+        1
+    );
 }

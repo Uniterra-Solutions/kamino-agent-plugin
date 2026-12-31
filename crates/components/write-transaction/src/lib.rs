@@ -29,7 +29,7 @@
 //! ```
 //!
 //! ```compile_fail
-//! use uniclaviger_component_write_transaction::execute::valid_self_transition;
+//! use uniclaviger_component_write_transaction::execute::historical_write_execution_flow;
 //! ```
 //!
 //! ```compile_fail
@@ -71,12 +71,8 @@
 //! use uniclaviger_component_write_transaction::write_execution_flow;
 //! ```
 
-use uniclaviger_component_task_contract as _;
-
 #[cfg(test)]
 mod digest;
-#[cfg(test)]
-mod execute;
 #[cfg(test)]
 mod intent;
 mod position_digest;

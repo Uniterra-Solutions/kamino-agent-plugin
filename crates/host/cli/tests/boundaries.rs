@@ -230,6 +230,9 @@ fn host_has_no_direct_pure_function_dependency_edges() {
             "UnbindRequested",
             "UnbindBound",
             "UnbindAlreadyUnbound",
+            // I20b/I20d removed the legacy v1 write task entries.
+            "fn write_execution_flow(",
+            "pub struct ExecutionTask",
         ],
     );
     // Host calls only declared tasks: the shared-write descriptor is used once
@@ -237,6 +240,60 @@ fn host_has_no_direct_pure_function_dependency_edges() {
     // decision functions directly.
     let host_mod =
         fs::read_to_string(workspace_root().join("crates/host/cli/src/host/mod.rs")).unwrap();
+    // I20d withdrew the legacy v1 HostTasks/RealTaskRunner signer/broadcast
+    // pass-through entries; v2 position capabilities stay separated.
+    let host_tasks_trait = &host_mod[host_mod.find("pub trait HostTasks {").expect("HostTasks trait")
+        ..host_mod.find("/// Terminal status of one Host invocation.").expect("trait end")];
+    for forbidden in [
+        "fn signer_identity(",
+        "fn sign_message(",
+        "fn assemble_signed_transaction(",
+        "fn submit_transaction(",
+        "fn resend_transaction(",
+        "fn signature_status(",
+    ] {
+        assert!(
+            !host_tasks_trait.contains(forbidden),
+            "HostTasks must not keep legacy v1 pass-through entry {forbidden}"
+        );
+    }
+    for required in [
+        "fn binding_task(&mut self, input: BindingTaskInput) -> BindingTaskOutcome;",
+        "fn view_binding(&mut self, input: ViewBindingInput) -> ViewBindingOutcome;",
+        "fn unbind_binding(&mut self, input: UnbindBindingInput) -> UnbindBindingOutcome;",
+        "fn read_binding(&mut self, input: Scope) -> StoreReadOutcome;",
+        "fn store_binding(&mut self, input: ConditionalWriteProposal) -> StoreTaskOutcome;",
+        "fn position_load_preview(",
+        "fn position_claim_preview(",
+        "fn position_signer_identity(",
+        "fn position_signer_request(",
+        "fn position_sign_message(",
+        "fn position_assemble_signed(",
+        "fn position_record_signature(",
+        "fn position_broadcast(",
+        "fn position_delivery(",
+    ] {
+        assert!(
+            host_tasks_trait.contains(required),
+            "HostTasks must keep separated Host capability {required}"
+        );
+    }
+    let host_tasks_runner =
+        fs::read_to_string(workspace_root().join("crates/host/cli/src/host/tasks.rs")).unwrap();
+    for forbidden in [
+        "fn signer_identity(",
+        "fn sign_message(",
+        "fn assemble_signed_transaction(",
+        "fn submit_transaction(",
+        "fn resend_transaction(",
+        "fn signature_status(",
+        "fn freeze_target(",
+    ] {
+        assert!(
+            !host_tasks_runner.contains(forbidden),
+            "RealTaskRunner must not keep empty or forwarding-only entry {forbidden}"
+        );
+    }
     assert!(!host_mod.contains("StoreBindingTask"));
     assert_eq!(
         host_mod.matches("StoreBindingTask::descriptor()").count(),
@@ -907,6 +964,18 @@ fn position_management_crates_keep_normal_dependency_direction_and_no_cross_plug
         "uniclaviger-component-bridge-transfer",
     ];
 
+    let write_transaction_cargo =
+        fs::read_to_string(workspace_root().join("crates/components/write-transaction/Cargo.toml"))
+            .unwrap();
+    assert!(
+        !write_transaction_cargo.contains("uniclaviger-component-task-contract"),
+        "write-transaction must not keep the unused task-contract Cargo edge"
+    );
+    let host_cargo = fs::read_to_string(workspace_root().join("crates/host/cli/Cargo.toml")).unwrap();
+    assert!(
+        !host_cargo.contains("sha3.workspace = true"),
+        "CLI Host must not keep the unused sha3 Cargo edge"
+    );
     for crate_dir in component_dirs.iter().chain(plugin_dirs.iter()) {
         let cargo =
             fs::read_to_string(workspace_root().join(crate_dir).join("Cargo.toml")).unwrap();
@@ -1025,8 +1094,8 @@ fn position_management_machines_keep_no_new_scheduling_words() {
     // transport/time result names. Any *new* machine state or event containing
     // scheduling vocabulary fails; the frozen baseline cannot grow here.
     let expected: Vec<String> = [
-        "crates/components/write-transaction/src/execute.rs:AwaitingSignature",
-        "crates/components/write-transaction/src/execute.rs:PollTimeout",
+        "crates/components/write-transaction/src/write_task.rs:AwaitingSignature",
+        "crates/components/write-transaction/src/write_task.rs:PollTimeout",
         "crates/plugins/rpc/src/task.rs:ReachTimeout",
         "crates/plugins/rpc/src/task.rs:TransportTimedOut",
         "crates/plugins/rpc/src/task.rs:UnavailableTimeout",

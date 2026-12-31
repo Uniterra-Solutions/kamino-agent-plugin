@@ -133,8 +133,7 @@ pub use position_output::{PositionReportProjectionTask, position_report_exit_cod
 pub use render::OutputProjectionTask;
 pub use task::{
     AddressInputOutcome, ConfirmRebindOutcome, OutputProjectionOutcome, OutputWriteOutcome,
-    address_input_flow, confirm_rebind_flow, historical_write_confirmation_flow,
-    output_projection_flow, output_write_flow,
+    address_input_flow, confirm_rebind_flow, output_projection_flow, output_write_flow,
 };
 
 use uniclaviger_data::bridge::BridgeCommand;

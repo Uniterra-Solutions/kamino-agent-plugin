@@ -24,10 +24,10 @@ use uniclaviger_data::position::{PositionError, PositionStatus, PreviewRecord};
 use uniclaviger_data::positions::{FieldCatalog, MintDecimalsCatalog};
 use uniclaviger_data::shapes::*;
 
-use uniclaviger_data::signer::{SignedMessage, SignerIdentity};
+use uniclaviger_data::signer::SignedMessage;
 use uniclaviger_data::write::{
     ConfirmationDigest, SignatureBytes, SignedTransaction, SignerPublicKey, SignerSocketPath,
-    UnsignedMessage, WriteErrorCode,
+    UnsignedMessage,
 };
 use uniclaviger_klend::{
     AccountResponse, AccountScanQuery, KlendAccountSource, KlendTask, ScanPage,
@@ -38,12 +38,11 @@ use uniclaviger_metrics::{
 };
 use uniclaviger_portfolio::{HttpTransport, PortfolioConfig, PortfolioTask};
 use uniclaviger_rpc::{PositionReadEndpoint, RpcTransport};
-use uniclaviger_solana_tx::AssembleRequest;
 use uniclaviger_store::{
     LocalStore, StoreReadOutcome, StoreReadTask, StoreTaskOutcome, StoreWriteTask,
 };
 use uniclaviger_terminal::{ConfirmRebindTask, OutputProjectionTask, StdioTerminal, TerminalIo};
-use uniclaviger_tx_submit::{SendOutcome, SignatureStatus, SolanaRpcTransport};
+use uniclaviger_tx_submit::{SendOutcome, SolanaRpcTransport};
 
 use super::endpoint::{self, EndpointSetting};
 use super::http;
@@ -326,10 +325,6 @@ impl HostTasks for RealTaskRunner {
         self.unbind_session.advance(input)
     }
 
-    fn freeze_target(&mut self, input: FreezeTargetInput) -> FreezeTargetOutcome {
-        FreezeTargetSession::new().advance(input)
-    }
-
     fn query_task(&mut self, _task: TaskDescriptor, input: QueryTaskInput) -> QueryTaskOutcome {
         self.query_session.advance(input)
     }
@@ -398,52 +393,6 @@ impl HostTasks for RealTaskRunner {
         OutputProjectionTask::run(input).result
     }
 
-    fn signer_identity(
-        &mut self,
-        _socket: &SignerSocketPath,
-    ) -> Result<SignerIdentity, WriteErrorCode> {
-        Err(WriteErrorCode::UnsupportedOperation)
-    }
-    fn sign_message(
-        &mut self,
-        _task: TaskDescriptor,
-        _request_id: RequestId,
-        _message: &UnsignedMessage,
-        _context: &str,
-        _expected_signer: &SignerPublicKey,
-    ) -> Result<SignedMessage, WriteErrorCode> {
-        Err(WriteErrorCode::UnsupportedOperation)
-    }
-
-    fn assemble_signed_transaction(
-        &mut self,
-        _request: AssembleRequest,
-    ) -> Result<SignedTransaction, WriteErrorCode> {
-        Err(WriteErrorCode::UnsupportedOperation)
-    }
-
-    fn submit_transaction(
-        &mut self,
-        _task: TaskDescriptor,
-        _signed: &SignedTransaction,
-    ) -> Result<SendOutcome, WriteErrorCode> {
-        Err(WriteErrorCode::UnsupportedOperation)
-    }
-
-    fn resend_transaction(
-        &mut self,
-        _signed: &SignedTransaction,
-    ) -> Result<SendOutcome, WriteErrorCode> {
-        Err(WriteErrorCode::UnsupportedOperation)
-    }
-
-    fn signature_status(
-        &mut self,
-        _task: TaskDescriptor,
-        _signature: &SignatureBytes,
-    ) -> Result<SignatureStatus, WriteErrorCode> {
-        Err(WriteErrorCode::UnsupportedOperation)
-    }
     fn position_execution_authority(&self) -> PositionExecutionAuthority {
         self.execution_wiring.authority()
     }
