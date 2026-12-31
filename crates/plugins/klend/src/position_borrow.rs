@@ -359,7 +359,14 @@ fn validate_reserve_for_borrow(
             WriteErrorCode::ReserveEmergencyMode,
         ));
     }
-    if reserve.stale {
+    if super::collateral::position_farm::admit_stale_reserve(
+        reserve.stale,
+        super::collateral::position_farm::ReserveOracle::ScopeSingleSegment,
+        false,
+        super::collateral::position_farm::ReserveRelation::Target,
+    )
+    .is_err()
+    {
         return Err(PositionError::from_write(WriteErrorCode::ReserveStale));
     }
     if reserve.lending_market != market.as_str() {

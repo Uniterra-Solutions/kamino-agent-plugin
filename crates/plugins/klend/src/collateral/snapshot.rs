@@ -39,6 +39,10 @@ use super::super::observed::{
     obligation_owner_filter,
 };
 use super::super::rpc::{AccountResponse, KlendAccountSource, ScanPage};
+use super::position_farm::{
+    ContractFailure, ReserveOracle, admit_stale_obligation, admit_stale_reserve,
+    admit_stale_warehouse,
+};
 use super::position_risk::{
     ChainClock, OracleConfidence, OracleKind, OracleObservation, OracleQuote, PositionReserve,
     RiskError, ScopeRole, reserve_scope_config,
@@ -327,7 +331,7 @@ where
     if obligation.lending_market != request.market.as_str() {
         return Err(WriteErrorCode::ObligationMarketMismatch);
     }
-    if obligation.stale && !allow_observed_extension {
+    if admit_stale_obligation(obligation.stale, allow_observed_extension).is_err() {
         return Err(WriteErrorCode::ObligationStale);
     }
     if obligation.pending_owner != Pubkey::default().to_string()
@@ -403,7 +407,19 @@ where
         if decoded.emergency_mode {
             return Err(WriteErrorCode::ReserveEmergencyMode);
         }
-        if decoded.stale && !allow_observed_extension {
+        let relation = if address == request.target_reserve.as_str() {
+            super::position_farm::ReserveRelation::Target
+        } else {
+            super::position_farm::ReserveRelation::NonTarget
+        };
+        if admit_stale_reserve(
+            decoded.stale,
+            ReserveOracle::ScopeSingleSegment,
+            allow_observed_extension,
+            relation,
+        )
+        .is_err()
+        {
             return Err(WriteErrorCode::ReserveStale);
         }
         if decoded.market_price_sf == 0 && !allow_observed_extension {
@@ -1311,21 +1327,41 @@ fn plan_extension(
     let has_scope = scope_by_address.values().any(|single| *single);
     let base_eligible = existing && action_side.is_some() && has_scope;
 
-    // Preserve the old stale rejection codes outside the restricted branch.
-    if obligation_stale && !base_eligible {
-        return Err(observed_verify_error(WriteErrorCode::ObligationStale));
-    }
-    for entry in reserves {
-        if !entry.reserve.stale {
-            continue;
-        }
-        let single_segment = scope_by_address
-            .get(&entry.address)
-            .copied()
-            .unwrap_or(false);
-        if !base_eligible || !single_segment {
-            return Err(observed_verify_error(WriteErrorCode::ReserveStale));
-        }
+    // Preserve the old stale rejection codes outside the restricted branch;
+    // the private stale admission rule is shared with the contract owner.
+    let target_oracle = if scope_by_address
+        .get(target.address.as_str())
+        .copied()
+        .unwrap_or(false)
+    {
+        ReserveOracle::ScopeSingleSegment
+    } else {
+        ReserveOracle::NonScope
+    };
+    if let Err(failure) = admit_stale_warehouse(
+        obligation_stale,
+        base_eligible,
+        (target.reserve.stale, target_oracle),
+        reserves
+            .iter()
+            .filter(|entry| entry.address != target_reserve.as_str())
+            .map(|entry| {
+                let oracle = if scope_by_address
+                    .get(entry.address.as_str())
+                    .copied()
+                    .unwrap_or(false)
+                {
+                    ReserveOracle::ScopeSingleSegment
+                } else {
+                    ReserveOracle::NonScope
+                };
+                (entry.reserve.stale, oracle)
+            }),
+    ) {
+        return Err(observed_verify_error(match failure {
+            ContractFailure::ObligationStaleUnsupported => WriteErrorCode::ObligationStale,
+            _ => WriteErrorCode::ReserveStale,
+        }));
     }
 
     let target_collateral = target.reserve.farm_collateral.as_deref();
@@ -1711,7 +1747,14 @@ fn verify_observed_create(
     if reserve.emergency_mode {
         return Err(observed_verify_error(WriteErrorCode::ReserveEmergencyMode));
     }
-    if reserve.stale {
+    if admit_stale_reserve(
+        reserve.stale,
+        ReserveOracle::ScopeSingleSegment,
+        false,
+        super::position_farm::ReserveRelation::Target,
+    )
+    .is_err()
+    {
         return Err(observed_verify_error(WriteErrorCode::ReserveStale));
     }
     if reserve.farm_collateral.is_some() {
