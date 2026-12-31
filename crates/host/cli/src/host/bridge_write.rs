@@ -41,7 +41,10 @@ use uniclaviger_store::{
     BridgePreviewOutcome, BridgePreviewSignatureStage, BridgePreviewTask, BridgeRecordTask,
 };
 use uniclaviger_terminal::{BridgeCommandInput, BridgeExecutionMode, ParsedBridgeCommand};
-use uniclaviger_tx_submit::{SendOutcome, SignatureStatus, SignatureStatuses, TxSubmitTask};
+use uniclaviger_tx_submit::{
+    ReadBlockhashRequest, ReadBlockhashTask, SendOutcome, SignatureStatus, SignatureStatuses,
+    TxSubmitTask,
+};
 
 use super::bridge_read::{
     MESSAGE_TRANSMITTER_PROGRAM, TOKEN_MESSENGER_PROGRAM, USDC_MINT, derive_usdc_ata,
@@ -664,17 +667,15 @@ fn compile_burn_plan(
     };
     let config = solana_tx_config(deps)?;
     let tx_task = TxSubmitTask::new(deps.solana_transport, &config);
-    let blockhash = match retry_solana(deps, || tx_task.get_latest_blockhash()) {
-        uniclaviger_tx_submit::TxSubmitOutcome {
-            result: Some(value),
-            ..
-        } => value,
-        uniclaviger_tx_submit::TxSubmitOutcome {
-            error: Some(error), ..
-        } => {
-            return Err(tx_error(error, BridgeStage::Burn).into());
-        }
-        _ => return Err(unsupported_stage(BridgeStage::Burn).into()),
+    let blockhash = match retry_solana(deps, || {
+        ReadBlockhashTask::new(deps.solana_transport, &config).run(&ReadBlockhashRequest {
+            min_context_slot: None,
+        })
+    })
+    .into_result()
+    {
+        Ok(value) => value,
+        Err(error) => return Err(tx_error(error, BridgeStage::Burn).into()),
     };
     let planner = SolanaCctpTask::new();
     let placeholder_fee = Fact::Known(1u64);
@@ -1137,17 +1138,15 @@ fn solana_compiled_receive(
     let usdc_mint_account = read_mint_account(deps)?;
     let config = solana_tx_config(deps)?;
     let tx_task = TxSubmitTask::new(deps.solana_transport, &config);
-    let blockhash = match retry_solana(deps, || tx_task.get_latest_blockhash()) {
-        uniclaviger_tx_submit::TxSubmitOutcome {
-            result: Some(value),
-            ..
-        } => value,
-        uniclaviger_tx_submit::TxSubmitOutcome {
-            error: Some(error), ..
-        } => {
-            return Err(tx_error(error, BridgeStage::Receive));
-        }
-        _ => return Err(unsupported_stage(BridgeStage::Receive)),
+    let blockhash = match retry_solana(deps, || {
+        ReadBlockhashTask::new(deps.solana_transport, &config).run(&ReadBlockhashRequest {
+            min_context_slot: None,
+        })
+    })
+    .into_result()
+    {
+        Ok(value) => value,
+        Err(error) => return Err(tx_error(error, BridgeStage::Receive)),
     };
     let planner = SolanaCctpTask::new();
     let placeholder_fee = Fact::Known(1u64);

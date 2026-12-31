@@ -8,10 +8,11 @@
 //! empty success.
 
 use uniclaviger_data::contracts::ProcessResult;
+use uniclaviger_data::shapes::Slot;
 use uniclaviger_data::write::SimulationOutcome;
 use uniclaviger_kernel::machine;
 
-use crate::TxSubmitError;
+use crate::{Blockhash, SolanaRpcTransport, TxSubmitConfig, TxSubmitError};
 
 machine! {
     /// One mainnet RPC call: accepted -> dispatch -> receive -> decode ->
@@ -104,6 +105,148 @@ machine! {
                 TransportTimeout, TransportFailed, TransportReset
             }
         }
+    }
+}
+
+machine! {
+    /// ReadBlockhash operation: one mainnet getLatestBlockhash exchange with
+    /// an explicit optional minimum context floor. Non-mainnet stops before
+    /// any dispatch; a response context below the floor is ContextTooOld and
+    /// every other chain/transport/decode failure is ChainFailed with the
+    /// unchanged typed result classification. Every other cell is an explicit
+    /// reject returning `None`.
+    pub read_blockhash_flow {
+        initial: Accepted;
+        states { Accepted, Dispatching, Receiving, Decoding, Finalizing }
+        terminal { Blockhash, ContextTooOld, ChainFailed }
+        events {
+            Accept, RejectUnsupported, Refuse, Dispatch, Receive, DecodeOk,
+            DecodeFailed, DecodeContextTooOld, HttpRateLimited,
+            HttpServerFailed, HttpRefused, TransportTimeout, TransportFailed,
+            TransportReset, ReachBlockhash, ReachContextTooOld, ReachChainFailed
+        }
+        open {}
+        transitions {
+            Accepted {
+                Accept => Dispatching,
+                RejectUnsupported => Finalizing,
+            }
+            Dispatching {
+                Dispatch => Receiving,
+                Refuse => Finalizing,
+                TransportTimeout => Finalizing,
+                TransportFailed => Finalizing,
+                TransportReset => Finalizing,
+            }
+            Receiving {
+                Receive => Decoding,
+                HttpRateLimited => Finalizing,
+                HttpServerFailed => Finalizing,
+                HttpRefused => Finalizing,
+            }
+            Decoding {
+                DecodeOk => Finalizing,
+                DecodeFailed => Finalizing,
+                DecodeContextTooOld => Finalizing,
+            }
+            Finalizing {
+                ReachBlockhash => Blockhash,
+                ReachContextTooOld => ContextTooOld,
+                ReachChainFailed => ChainFailed,
+            }
+        }
+        reject {
+            Accepted {
+                Refuse, Dispatch, Receive, DecodeOk, DecodeFailed,
+                DecodeContextTooOld, HttpRateLimited, HttpServerFailed,
+                HttpRefused, TransportTimeout, TransportFailed, TransportReset,
+                ReachBlockhash, ReachContextTooOld, ReachChainFailed
+            }
+            Dispatching {
+                Accept, RejectUnsupported, Receive, DecodeOk, DecodeFailed,
+                DecodeContextTooOld, HttpRateLimited, HttpServerFailed,
+                HttpRefused, ReachBlockhash, ReachContextTooOld, ReachChainFailed
+            }
+            Receiving {
+                Accept, RejectUnsupported, Refuse, Dispatch, DecodeOk,
+                DecodeFailed, DecodeContextTooOld, TransportTimeout,
+                TransportFailed, TransportReset, ReachBlockhash,
+                ReachContextTooOld, ReachChainFailed
+            }
+            Decoding {
+                Accept, RejectUnsupported, Refuse, Dispatch, Receive,
+                HttpRateLimited, HttpServerFailed, HttpRefused,
+                TransportTimeout, TransportFailed, TransportReset,
+                ReachBlockhash, ReachContextTooOld, ReachChainFailed
+            }
+            Finalizing {
+                Accept, RejectUnsupported, Refuse, Dispatch, Receive, DecodeOk,
+                DecodeFailed, DecodeContextTooOld, HttpRateLimited,
+                HttpServerFailed, HttpRefused, TransportTimeout,
+                TransportFailed, TransportReset
+            }
+        }
+    }
+}
+
+/// Input to one ReadBlockhash operation. The minimum context floor is
+/// explicit: `None` requests no `minContextSlot` (bridge path), `Some(slot)`
+/// carries the floor and rejects a zero slot locally before any request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ReadBlockhashRequest {
+    pub min_context_slot: Option<Slot>,
+}
+
+/// Outcome of one ReadBlockhash operation. The terminal state answers
+/// `Blockhash`, `ContextTooOld` or `ChainFailed`; `result_class` and `error`
+/// retain the unchanged typed classification for the Host retry table and
+/// surrounding error mapping.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadBlockhashOutcome {
+    pub terminal: read_blockhash_flow::State,
+    pub result_class: TxSubmitResultClass,
+    pub blockhash: Option<Blockhash>,
+    pub error: Option<TxSubmitError>,
+}
+
+impl ReadBlockhashOutcome {
+    pub fn result_class(&self) -> TxSubmitResultClass {
+        self.result_class
+    }
+
+    pub fn into_result(self) -> Result<Blockhash, TxSubmitError> {
+        match (self.blockhash, self.error) {
+            (Some(blockhash), _) => Ok(blockhash),
+            (None, Some(error)) => Err(error),
+            (None, None) => Err(TxSubmitError::MalformedResponse),
+        }
+    }
+
+    pub fn into_process_result(self) -> ProcessResult<Blockhash> {
+        match (self.blockhash, self.error) {
+            (Some(blockhash), _) => ProcessResult::Completed(blockhash),
+            (None, Some(error)) => error.into_process_result(),
+            (None, None) => TxSubmitError::MalformedResponse.into_process_result(),
+        }
+    }
+}
+
+/// The single public ReadBlockhash operation handle: one closed machine
+/// performs one `getLatestBlockhash` exchange with an explicit context floor
+/// and answers `Blockhash`, `ContextTooOld` or `ChainFailed`.
+pub struct ReadBlockhashTask<'a> {
+    transport: &'a dyn SolanaRpcTransport,
+    config: &'a TxSubmitConfig,
+}
+
+impl<'a> ReadBlockhashTask<'a> {
+    pub fn new(transport: &'a dyn SolanaRpcTransport, config: &'a TxSubmitConfig) -> Self {
+        Self { transport, config }
+    }
+
+    /// Execute one ReadBlockhash operation through its declared state machine.
+    pub fn run(&self, request: &ReadBlockhashRequest) -> ReadBlockhashOutcome {
+        crate::rpc::read_blockhash(self.transport, self.config, request.min_context_slot)
     }
 }
 

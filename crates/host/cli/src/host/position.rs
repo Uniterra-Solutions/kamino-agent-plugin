@@ -36,7 +36,10 @@ use uniclaviger_rpc::{PositionReadEndpoint, RpcTransport};
 use uniclaviger_solana_tx::{CompilePositionInput, CompilePositionTask};
 use uniclaviger_store::{LocalStore, PreviewSignatureStage, PreviewStoreTask as StorePreview};
 use uniclaviger_terminal::PositionReportProjectionTask;
-use uniclaviger_tx_submit::{PositionRpcTask, SendOutcome, SolanaRpcTransport, TxSubmitError};
+use uniclaviger_tx_submit::{
+    PositionRpcTask, ReadBlockhashRequest, ReadBlockhashTask, SendOutcome, SolanaRpcTransport,
+    TxSubmitError,
+};
 
 use super::machine::host_position_flow;
 use super::rpc::HostPositionTransports;
@@ -661,8 +664,12 @@ impl<'a> HostPositionSession<'a> {
             Some(review) => base_floor.max(review),
             None => base_floor,
         };
-        let rpc = PositionRpcTask::new(self.transports.tx_transport(), &config);
-        let blockhash = match rpc.get_latest_blockhash_at(floor) {
+        let outcome = ReadBlockhashTask::new(self.transports.tx_transport(), &config).run(
+            &ReadBlockhashRequest {
+                min_context_slot: Some(floor),
+            },
+        );
+        let blockhash = match outcome.into_position_result() {
             PositionTaskResult::Completed(blockhash) => blockhash,
             PositionTaskResult::Failed(failure) => {
                 run.leave();

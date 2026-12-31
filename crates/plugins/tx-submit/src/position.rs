@@ -15,7 +15,7 @@ use uniclaviger_data::shapes::{Network, Slot, WalletAddress};
 use uniclaviger_data::write::{MessageDigest, SignatureBytes, SignedTransaction, UnsignedMessage};
 
 use crate::rpc;
-use crate::task::TxSubmitOutcome;
+use crate::task::{ReadBlockhashOutcome, TxSubmitOutcome};
 use crate::{
     Blockhash, FeeQuote, RentExemption, SendOutcome, SignatureStatus, SignatureStatuses,
     SolanaRpcTransport, TxSubmitConfig, TxSubmitError, TxSubmitTask, WalletBalance,
@@ -72,6 +72,18 @@ fn position_outcome<T>(outcome: TxSubmitOutcome<T>) -> PositionTaskResult<T> {
     }
 }
 
+impl ReadBlockhashOutcome {
+    /// Convert one typed ReadBlockhash answer into the position-shaped result
+    /// using the operation's own unchanged error classification. Host callers
+    /// never re-map or guess blockhash errors.
+    pub fn into_position_result(self) -> PositionTaskResult<Blockhash> {
+        match self.into_result() {
+            Ok(value) => PositionTaskResult::Completed(value),
+            Err(error) => PositionTaskResult::Failed(position_failure(error)),
+        }
+    }
+}
+
 struct FrozenSubmission {
     signed: SignedTransaction,
     resends: u8,
@@ -95,10 +107,6 @@ impl<'a> PositionRpcTask<'a> {
 
     pub fn config(&self) -> &TxSubmitConfig {
         self.config
-    }
-
-    pub fn get_latest_blockhash(&self) -> TxSubmitOutcome<Blockhash> {
-        TxSubmitTask::new(self.transport, self.config).get_latest_blockhash()
     }
 
     /// Latest context floor from the prepared snapshot batch slot, an optional
@@ -128,35 +136,6 @@ impl<'a> PositionRpcTask<'a> {
                 .max(review)
                 .max(blockhash_context_slot.get()),
         ))
-    }
-
-    /// Read the latest blockhash with an explicit minimum context slot and
-    /// reject any response whose observed context predates the floor.
-    pub fn get_latest_blockhash_at(&self, min_context_slot: Slot) -> PositionTaskResult<Blockhash> {
-        if min_context_slot.get() == 0 {
-            return PositionTaskResult::Failed(position_failure(TxSubmitError::InvalidRequest));
-        }
-        let transport = self.transport;
-        let config = self.config;
-        let commitment = config.commitment();
-        let outcome = rpc::call(
-            transport,
-            config,
-            move || {
-                Ok((
-                    "getLatestBlockhash",
-                    rpc::latest_blockhash_params_with_floor(commitment, Some(min_context_slot)),
-                ))
-            },
-            move |root| {
-                let blockhash = rpc::parse_latest_blockhash(root)?;
-                if blockhash.context_slot.get() < min_context_slot.get() {
-                    return Err(TxSubmitError::MalformedResponse);
-                }
-                Ok(blockhash)
-            },
-        );
-        position_outcome(outcome)
     }
 
     pub fn get_balance(&self, wallet: &WalletAddress) -> TxSubmitOutcome<WalletBalance> {

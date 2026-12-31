@@ -97,11 +97,36 @@ fn private_module_holds_no_public_declarations_and_no_sleep_or_retry_loop() {
             "position.rs must not expose raw wire helpers: {raw_helper}"
         );
     }
+    let lib = fs::read_to_string(root.join("lib.rs")).expect("read lib.rs");
     assert!(
-        !fs::read_to_string(root.join("lib.rs"))
-            .unwrap()
-            .contains("pub mod position"),
+        !lib.contains("pub mod position"),
         "position module must stay private; only declared boundary items are re-exported"
+    );
+    assert!(
+        !lib.contains("fn get_latest_blockhash("),
+        "ReadBlockhash is the sole blockhash entry; remove TxSubmitTask default context delegation"
+    );
+    for removed in ["fn get_latest_blockhash(", "fn get_latest_blockhash_at("] {
+        assert!(
+            !position.contains(removed),
+            "PositionRpcTask must not keep a duplicate blockhash entry: {removed}"
+        );
+    }
+    let task = fs::read_to_string(root.join("task.rs")).expect("read task.rs");
+    for required in [
+        "pub read_blockhash_flow",
+        "pub struct ReadBlockhashTask",
+        "pub struct ReadBlockhashRequest",
+        "pub struct ReadBlockhashOutcome",
+    ] {
+        assert!(
+            task.contains(required),
+            "task.rs must declare the ReadBlockhash operation boundary: {required}"
+        );
+    }
+    assert!(
+        !rpc.contains("latest_blockhash_params_with_floor"),
+        "rpc.rs must not keep the duplicate default-context blockhash builder"
     );
     let mut files = Vec::new();
     rust_sources(&root, &mut files);

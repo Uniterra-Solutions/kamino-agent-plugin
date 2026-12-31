@@ -16,10 +16,10 @@ use uniclaviger_kernel::{IGNORE_TARGET, MachineSpec, REJECT_TARGET, validate_mac
 
 use crate::task::TxSubmitResultClass;
 use crate::{
-    CHECK_SIGNATURE_STATUS_TASK_KIND, Commitment, RpcHttpRequest, RpcHttpResponse,
-    RpcTransportError, SIMULATE_TRANSACTION_TASK_KIND, SUBMIT_TRANSACTION_TASK_KIND, SendOutcome,
-    SignatureStatus, SolanaRpcTransport, TxSubmitConfig, TxSubmitError, TxSubmitTask,
-    tx_submit_flow,
+    CHECK_SIGNATURE_STATUS_TASK_KIND, Commitment, ReadBlockhashRequest, ReadBlockhashTask,
+    RpcHttpRequest, RpcHttpResponse, RpcTransportError, SIMULATE_TRANSACTION_TASK_KIND,
+    SUBMIT_TRANSACTION_TASK_KIND, SendOutcome, SignatureStatus, SolanaRpcTransport, TxSubmitConfig,
+    TxSubmitError, TxSubmitTask, read_blockhash_flow, tx_submit_flow,
 };
 
 fn fixture(name: &str) -> Value {
@@ -147,11 +147,12 @@ fn latest_blockhash_uses_explicit_commitment_and_parses_context() {
     let doc = scripted_responses();
     let transport = ScriptedTransport::from_names(&doc, &["latest_blockhash"]);
     let cfg = mainnet();
-    let task = TxSubmitTask::new(&transport, &cfg);
-    let outcome = task.get_latest_blockhash();
-    assert_eq!(outcome.terminal, tx_submit_flow::State::Complete);
+    let outcome = ReadBlockhashTask::new(&transport, &cfg).run(&ReadBlockhashRequest {
+        min_context_slot: None,
+    });
+    assert_eq!(outcome.terminal, read_blockhash_flow::State::Blockhash);
     assert_eq!(outcome.result_class, TxSubmitResultClass::Complete);
-    let blockhash = outcome.result.unwrap();
+    let blockhash = outcome.blockhash.unwrap();
     assert_eq!(
         blockhash.blockhash,
         "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
@@ -165,11 +166,15 @@ fn latest_blockhash_uses_explicit_commitment_and_parses_context() {
     let body = request_json(&requests[0]);
     assert_eq!(body["method"], "getLatestBlockhash");
     assert_eq!(body["params"][0]["commitment"], "confirmed");
+    assert!(body["params"][0].get("minContextSlot").is_none());
 
     let finalized_transport = ScriptedTransport::from_names(&doc, &["latest_blockhash"]);
     let finalized = config(Network::MainnetBeta, Commitment::Finalized);
-    let task = TxSubmitTask::new(&finalized_transport, &finalized);
-    assert!(task.get_latest_blockhash().result.is_some());
+    let finalized_outcome =
+        ReadBlockhashTask::new(&finalized_transport, &finalized).run(&ReadBlockhashRequest {
+            min_context_slot: None,
+        });
+    assert!(finalized_outcome.blockhash.is_some());
     assert_eq!(
         request_json(&finalized_transport.requests()[0])["params"][0]["commitment"],
         "finalized"
@@ -186,7 +191,11 @@ fn non_mainnet_is_rejected_with_zero_requests_for_every_method() {
         let cfg = config(network, Commitment::Confirmed);
         let mut task = TxSubmitTask::new(&transport, &cfg);
         let outcomes = [
-            task.get_latest_blockhash().error,
+            ReadBlockhashTask::new(&transport, &cfg)
+                .run(&ReadBlockhashRequest {
+                    min_context_slot: None,
+                })
+                .error,
             task.simulate_transaction(&unsigned()).error,
             task.send_transaction(&signed).error,
             task.resend_same_bytes(&signed).error,
@@ -262,13 +271,18 @@ fn rpc_failure_classes_never_become_empty_success() {
     for (name, class, error) in cases {
         let transport = ScriptedTransport::from_names(&doc, &[name]);
         let cfg = mainnet();
-        let task = TxSubmitTask::new(&transport, &cfg);
-        let outcome = task.get_latest_blockhash();
+        let outcome = ReadBlockhashTask::new(&transport, &cfg).run(&ReadBlockhashRequest {
+            min_context_slot: None,
+        });
         assert_eq!(outcome.result_class, class, "{name}");
-        assert_eq!(outcome.terminal, class.terminal_state(), "{name}");
+        assert_eq!(
+            outcome.terminal,
+            read_blockhash_flow::State::ChainFailed,
+            "{name}"
+        );
         assert_eq!(outcome.error, Some(error), "{name}");
         assert!(
-            outcome.result.is_none(),
+            outcome.blockhash.is_none(),
             "{name}: failure must not yield a result"
         );
         assert_eq!(transport.requests().len(), 1, "{name}");
@@ -944,6 +958,53 @@ fn task_machine_and_error_mappings_are_consistent() {
             assert_eq!(class.terminal_state(), *state);
         }
     }
+    let blockhash_spec = &read_blockhash_flow::SPEC;
+    validate_machine(blockhash_spec).unwrap();
+    assert!(
+        blockhash_spec.open.is_empty(),
+        "read_blockhash_flow must close open states with explicit reject cells"
+    );
+    for state in read_blockhash_flow::State::ALL {
+        for event in read_blockhash_flow::Event::ALL {
+            let declared = declared_target(blockhash_spec, state.name(), event.name());
+            if !blockhash_spec.terminal.contains(&state.name()) {
+                assert!(
+                    declared.is_some(),
+                    "missing explicit cell ({}, {})",
+                    state.name(),
+                    event.name()
+                );
+            }
+            assert_eq!(
+                state.step(*event).map(read_blockhash_flow::State::name),
+                declared.and_then(declared_step),
+                "cell ({}, {}) disagrees with declaration",
+                state.name(),
+                event.name()
+            );
+            if blockhash_spec.terminal.contains(&state.name()) {
+                assert_eq!(
+                    state.step(*event),
+                    None,
+                    "terminal state {} must not accept {}",
+                    state.name(),
+                    event.name()
+                );
+            }
+        }
+    }
+    assert_eq!(
+        read_blockhash_flow::State::Accepted.step(read_blockhash_flow::Event::Accept),
+        Some(read_blockhash_flow::State::Dispatching)
+    );
+    assert_eq!(
+        read_blockhash_flow::State::Decoding.step(read_blockhash_flow::Event::DecodeContextTooOld),
+        Some(read_blockhash_flow::State::Finalizing)
+    );
+    assert_eq!(
+        read_blockhash_flow::State::Finalizing.step(read_blockhash_flow::Event::ReachContextTooOld),
+        Some(read_blockhash_flow::State::ContextTooOld)
+    );
     assert_eq!(
         SIMULATE_TRANSACTION_TASK_KIND,
         TaskKind::SimulateTransaction

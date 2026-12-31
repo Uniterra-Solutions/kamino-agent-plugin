@@ -1,11 +1,11 @@
 //! Solana JSON-RPC transaction-submit plugin.
 //!
-//! Wraps `getLatestBlockhash`, `simulateTransaction`, `sendTransaction`,
-//! `getSignatureStatuses`, `getBlockHeight`, `getMinimumBalanceForRentExemption`
-//! and `getFeeForMessage` behind an injected [`SolanaRpcTransport`]. The plugin
-//! is mainnet-only (other networks issue zero requests), never sleeps, retries,
-//! polls or backs off, and only sends the exact frozen `SignedTransaction`
-//! bytes it is given.
+//! Wraps the single ReadBlockhash operation (`getLatestBlockhash`) and the
+//! remaining `simulateTransaction`, `sendTransaction`, `getSignatureStatuses`,
+//! `getBlockHeight`, `getMinimumBalanceForRentExemption` and `getFeeForMessage`
+//! calls behind an injected [`SolanaRpcTransport`]. The plugin is mainnet-only
+//! (other networks issue zero requests), never sleeps, retries, polls or backs
+//! off, and only sends the exact frozen `SignedTransaction` bytes it is given.
 //!
 //! Wire, JSON and classification helpers stay crate private:
 //!
@@ -48,6 +48,32 @@
 //! }
 //! ```
 
+//! ReadBlockhash keeps its handle fields private and is the only blockhash
+//! entry; the old default-context methods are gone:
+//!
+//! ```compile_fail
+//! use uniclaviger_tx_submit::{ReadBlockhashTask, SolanaRpcTransport, TxSubmitConfig};
+//! fn main(transport: &dyn SolanaRpcTransport, config: &TxSubmitConfig) {
+//!     let _ = ReadBlockhashTask { transport, config };
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_tx_submit::{SolanaRpcTransport, TxSubmitConfig, TxSubmitTask};
+//! fn main(transport: &dyn SolanaRpcTransport, config: &TxSubmitConfig) {
+//!     let _ = TxSubmitTask::new(transport, config).get_latest_blockhash();
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_tx_submit::{PositionRpcTask, SolanaRpcTransport, TxSubmitConfig};
+//! fn main(transport: &dyn SolanaRpcTransport, config: &TxSubmitConfig) {
+//!     let _ = PositionRpcTask::new(transport, config).get_latest_blockhash_at(
+//!         uniclaviger_data::shapes::Slot(1),
+//!     );
+//! }
+//! ```
+
 use uniclaviger_component_task_contract::contracts::{
     CheckSignatureStatusTask, SimulateTransactionTask, SubmitTransactionTask, TaskContract,
     TaskKind,
@@ -70,7 +96,8 @@ pub use position::PositionRpcTask;
 pub mod task;
 
 pub use task::{
-    SimulationCallOutcome, SimulationDiagnostic, TxSubmitOutcome, TxSubmitResultClass,
+    ReadBlockhashOutcome, ReadBlockhashRequest, ReadBlockhashTask, SimulationCallOutcome,
+    SimulationDiagnostic, TxSubmitOutcome, TxSubmitResultClass, read_blockhash_flow,
     tx_submit_flow,
 };
 
@@ -354,23 +381,6 @@ impl<'a> TxSubmitTask<'a> {
             config,
             frozen: None,
         }
-    }
-
-    pub fn get_latest_blockhash(&self) -> TxSubmitOutcome<Blockhash> {
-        let transport = self.transport;
-        let config = self.config;
-        let commitment = config.commitment();
-        rpc::call(
-            transport,
-            config,
-            move || {
-                Ok((
-                    "getLatestBlockhash",
-                    rpc::latest_blockhash_params(commitment),
-                ))
-            },
-            rpc::parse_latest_blockhash,
-        )
     }
 
     pub fn simulate_transaction(

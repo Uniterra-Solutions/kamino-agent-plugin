@@ -20,9 +20,10 @@ use uniclaviger_data::write::{
     WriteErrorCode,
 };
 use uniclaviger_tx_submit::{
-    Commitment, PositionRpcTask, RpcHttpRequest, RpcHttpResponse, RpcTransportError, SendOutcome,
-    SolanaRpcTransport, TxSubmitConfig, TxSubmitError, TxSubmitOutcome, TxSubmitResultClass,
-    TxSubmitTask, WalletBalance,
+    Commitment, PositionRpcTask, ReadBlockhashRequest, ReadBlockhashTask, RpcHttpRequest,
+    RpcHttpResponse, RpcTransportError, SendOutcome, SolanaRpcTransport, TxSubmitConfig,
+    TxSubmitError, TxSubmitOutcome, TxSubmitResultClass, TxSubmitTask, WalletBalance,
+    read_blockhash_flow,
 };
 
 const ENDPOINT: &str = "https://rpc.position-rpc.test/rpc";
@@ -1208,7 +1209,11 @@ fn non_mainnet_and_invalid_endpoints_issue_zero_requests() {
         let transport = ScriptedTransport::new(Vec::new());
         let mut task = PositionRpcTask::new(&transport, &cfg);
         let outcomes = [
-            task.get_latest_blockhash().error,
+            ReadBlockhashTask::new(&transport, &cfg)
+                .run(&ReadBlockhashRequest {
+                    min_context_slot: None,
+                })
+                .error,
             task.get_balance(&wallet()).error,
             task.quote_position_rent(1032).error,
             task.quote_position_fee(&message).error,
@@ -1257,7 +1262,23 @@ fn position_context_floor_is_carried_through_blockhash_fee_simulation_and_valida
     // Counterexample: zero floors are refused locally with zero requests.
     let transport = ScriptedTransport::new(Vec::new());
     let task = PositionRpcTask::new(&transport, &cfg);
-    assert!(task.get_latest_blockhash_at(Slot(0)).failure().is_some());
+    let zero_blockhash = ReadBlockhashTask::new(&transport, &cfg)
+        .run(&ReadBlockhashRequest {
+            min_context_slot: Some(Slot(0)),
+        })
+        .into_position_result();
+    assert_eq!(
+        zero_blockhash.failure().unwrap().code(),
+        "ContractViolation"
+    );
+    assert_eq!(
+        ReadBlockhashTask::new(&transport, &cfg)
+            .run(&ReadBlockhashRequest {
+                min_context_slot: Some(Slot(0)),
+            })
+            .terminal,
+        read_blockhash_flow::State::ChainFailed
+    );
     assert!(
         task.quote_position_fee_at(&message, Slot(0))
             .failure()
@@ -1296,9 +1317,14 @@ fn position_context_floor_is_carried_through_blockhash_fee_simulation_and_valida
         }))
     };
     let transport = ScriptedTransport::new(vec![blockhash_body(119)]);
-    let task = PositionRpcTask::new(&transport, &cfg);
-    let early = task.get_latest_blockhash_at(Slot(120));
-    assert_eq!(early.failure().unwrap().code(), "SimulationFailed");
+    let early = ReadBlockhashTask::new(&transport, &cfg).run(&ReadBlockhashRequest {
+        min_context_slot: Some(Slot(120)),
+    });
+    assert_eq!(early.terminal, read_blockhash_flow::State::ContextTooOld);
+    assert_eq!(
+        early.into_position_result().failure().unwrap().code(),
+        "SimulationFailed"
+    );
     assert_eq!(transport.request_json(0)["method"], "getLatestBlockhash");
     assert_eq!(
         transport.request_json(0)["params"][0]["minContextSlot"],
@@ -1306,11 +1332,11 @@ fn position_context_floor_is_carried_through_blockhash_fee_simulation_and_valida
     );
 
     let transport = ScriptedTransport::new(vec![blockhash_body(120)]);
-    let task = PositionRpcTask::new(&transport, &cfg);
-    let blockhash = task
-        .get_latest_blockhash_at(Slot(120))
-        .completed()
-        .expect("blockhash at floor");
+    let outcome = ReadBlockhashTask::new(&transport, &cfg).run(&ReadBlockhashRequest {
+        min_context_slot: Some(Slot(120)),
+    });
+    assert_eq!(outcome.terminal, read_blockhash_flow::State::Blockhash);
+    let blockhash = outcome.blockhash.expect("blockhash at floor");
     assert_eq!(blockhash.context_slot, Slot(120));
     assert_eq!(transport.requests().len(), 1);
     assert_eq!(transport.requests()[0].url, ENDPOINT);
@@ -1429,7 +1455,14 @@ fn position_context_floor_is_carried_through_blockhash_fee_simulation_and_valida
         )),
     ]);
     let task = PositionRpcTask::new(&transport, &cfg);
-    assert!(task.get_latest_blockhash().result.is_some());
+    assert!(
+        ReadBlockhashTask::new(&transport, &cfg)
+            .run(&ReadBlockhashRequest {
+                min_context_slot: None,
+            })
+            .blockhash
+            .is_some()
+    );
     assert!(task.quote_position_fee(&message).result.is_some());
     assert!(
         task.simulate_position_transaction(&message, digest, &before)
