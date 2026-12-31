@@ -2,11 +2,14 @@
 
 use uniclaviger_data::contracts::StopReason;
 use uniclaviger_data::shapes::{AccountFilter, AccountId, ChainAccount, Slot};
+use uniclaviger_data::write::SignatureBytes;
 use uniclaviger_kernel::{MachineSpec, validate_machine};
 use uniclaviger_rpc::{
-    DataSlice, ReadAccountError, ReadAccountOutcome, ReadAccountRequest, ReadAccountResultClass,
-    ReadBatchError, ReadBatchOutcome, ReadBatchResultClass, RpcHttpRequest, RpcHttpResponse,
-    RpcTransport, RpcTransportError, ScanAccountsRequest, read_account_flow, read_batch_flow,
+    CheckNetworkOutcome, CheckNetworkRequest, CheckNetworkResultClass, DataSlice, ReadAccountError,
+    ReadAccountOutcome, ReadAccountRequest, ReadAccountResultClass, ReadBatchError,
+    ReadBatchOutcome, ReadBatchResultClass, ReadTransactionRequest, ReadTransactionResultClass,
+    RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTransportError, ScanAccountsRequest,
+    check_network_flow, read_account_flow, read_batch_flow, read_transaction_flow,
     scan_accounts_flow,
 };
 
@@ -332,4 +335,168 @@ fn declared_query_outcome_and_transport_types_are_importable_and_round_trip() {
         })
         .unwrap();
     assert_eq!(response.status, 200);
+}
+
+#[test]
+fn check_network_and_read_transaction_machines_are_closed_and_bounded() {
+    assert!(
+        check_network_flow::SPEC.open.is_empty(),
+        "check_network_flow must close open states with explicit reject cells"
+    );
+    validate_machine(&check_network_flow::SPEC).unwrap();
+    assert_machine(
+        "check_network_flow",
+        &check_network_flow::SPEC,
+        &["Accept", "Send", "Receive", "Decode", "ReachComplete"],
+        &[
+            "Accepted",
+            "Sending",
+            "Receiving",
+            "Decoding",
+            "Finalizing",
+            "Complete",
+        ],
+    );
+    assert_machine(
+        "check_network_flow",
+        &check_network_flow::SPEC,
+        &[
+            "Accept",
+            "TransportTimedOut",
+            "Receive",
+            "DecodeFailed",
+            "ReachTimeout",
+        ],
+        &[
+            "Accepted",
+            "Sending",
+            "Receiving",
+            "Decoding",
+            "Finalizing",
+            "UnavailableTimeout",
+        ],
+    );
+    assert!(
+        read_transaction_flow::SPEC.open.is_empty(),
+        "read_transaction_flow must close open states with explicit reject cells"
+    );
+    validate_machine(&read_transaction_flow::SPEC).unwrap();
+    assert_machine(
+        "read_transaction_flow",
+        &read_transaction_flow::SPEC,
+        &["Accept", "Send", "Receive", "Decode", "ReachComplete"],
+        &[
+            "Accepted",
+            "Sending",
+            "Receiving",
+            "Decoding",
+            "Finalizing",
+            "Complete",
+        ],
+    );
+    assert_machine(
+        "read_transaction_flow",
+        &read_transaction_flow::SPEC,
+        &[
+            "Accept",
+            "TransportTimedOut",
+            "Receive",
+            "DecodeFailed",
+            "ReachTimeout",
+        ],
+        &[
+            "Accepted",
+            "Sending",
+            "Receiving",
+            "Decoding",
+            "Finalizing",
+            "UnavailableTimeout",
+        ],
+    );
+    for state in check_network_flow::SPEC
+        .states
+        .iter()
+        .chain(check_network_flow::SPEC.events.iter())
+        .chain(read_transaction_flow::SPEC.states.iter())
+        .chain(read_transaction_flow::SPEC.events.iter())
+    {
+        let lower = state.to_ascii_lowercase();
+        for forbidden in ["wait", "retry", "backoff", "sleep", "poll"] {
+            assert!(
+                !lower.contains(forbidden),
+                "rpc machine must not contain scheduling state or event {state}"
+            );
+        }
+    }
+    for class in [
+        CheckNetworkResultClass::Complete,
+        CheckNetworkResultClass::UnavailableTimeout,
+        CheckNetworkResultClass::Refused,
+        CheckNetworkResultClass::StoppedByBudget,
+        CheckNetworkResultClass::Failed,
+        CheckNetworkResultClass::Unsupported,
+    ] {
+        let terminal = class.terminal_state();
+        assert_eq!(
+            CheckNetworkResultClass::from_terminal(terminal),
+            Some(class)
+        );
+    }
+    for class in [
+        ReadTransactionResultClass::Complete,
+        ReadTransactionResultClass::UnavailableTimeout,
+        ReadTransactionResultClass::Refused,
+        ReadTransactionResultClass::StoppedByBudget,
+        ReadTransactionResultClass::Failed,
+        ReadTransactionResultClass::Unsupported,
+    ] {
+        let terminal = class.terminal_state();
+        assert_eq!(
+            ReadTransactionResultClass::from_terminal(terminal),
+            Some(class)
+        );
+    }
+    for nonterminal in [
+        check_network_flow::State::Accepted,
+        check_network_flow::State::Sending,
+        check_network_flow::State::Receiving,
+        check_network_flow::State::Decoding,
+        check_network_flow::State::Finalizing,
+    ] {
+        assert_eq!(CheckNetworkResultClass::from_terminal(nonterminal), None);
+    }
+    for nonterminal in [
+        read_transaction_flow::State::Accepted,
+        read_transaction_flow::State::Sending,
+        read_transaction_flow::State::Receiving,
+        read_transaction_flow::State::Decoding,
+        read_transaction_flow::State::Finalizing,
+    ] {
+        assert_eq!(ReadTransactionResultClass::from_terminal(nonterminal), None);
+    }
+    let network = CheckNetworkRequest {
+        url: "https://example.invalid/rpc".to_string(),
+    };
+    let network_encoded = serde_json::to_string(&network).unwrap();
+    assert_eq!(
+        serde_json::from_str::<CheckNetworkRequest>(&network_encoded).unwrap(),
+        network
+    );
+    let transaction = ReadTransactionRequest {
+        url: "https://example.invalid/rpc".to_string(),
+        signature: SignatureBytes::from_bytes([7; 64]),
+    };
+    let transaction_encoded = serde_json::to_string(&transaction).unwrap();
+    assert_eq!(
+        serde_json::from_str::<ReadTransactionRequest>(&transaction_encoded).unwrap(),
+        transaction
+    );
+    let outcome = CheckNetworkOutcome {
+        terminal: check_network_flow::State::Finalizing,
+        result_class: CheckNetworkResultClass::Failed,
+        genesis_hash: None,
+        stop_reason: Some(StopReason::SourceFailed),
+        error: None,
+    };
+    assert_eq!(outcome.result_class, CheckNetworkResultClass::Failed);
 }

@@ -5,11 +5,14 @@ use std::cell::RefCell;
 use serde_json::Value;
 use uniclaviger_data::contracts::StopReason;
 use uniclaviger_data::shapes::{AccountFilter, AccountId, ChainAccount, Slot};
+use uniclaviger_data::write::SignatureBytes;
 use uniclaviger_rpc::{
-    DataSlice, ReadAccountOutcome, ReadAccountRequest, ReadAccountResultClass, ReadAccountTask,
+    CheckNetworkError, CheckNetworkRequest, CheckNetworkResultClass, CheckNetworkTask, DataSlice,
+    ReadAccountOutcome, ReadAccountRequest, ReadAccountResultClass, ReadAccountTask,
+    ReadTransactionError, ReadTransactionRequest, ReadTransactionResultClass, ReadTransactionTask,
     RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTransportError, ScanAccount,
     ScanAccountsOutcome, ScanAccountsRequest, ScanAccountsResultClass, ScanAccountsTask,
-    scan_accounts_flow,
+    check_network_flow, read_transaction_flow, scan_accounts_flow,
 };
 
 const PROGRAM_ID: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
@@ -481,4 +484,209 @@ fn every_invocation_issues_exactly_one_transport_call() {
         assert_eq!(transport.calls(), 1, "{error:?}");
         assert_ne!(outcome.result_class, ScanAccountsResultClass::Complete);
     }
+}
+
+fn check_network(url: &str) -> CheckNetworkRequest {
+    CheckNetworkRequest {
+        url: url.to_string(),
+    }
+}
+
+fn transaction_request(url: &str, signature: SignatureBytes) -> ReadTransactionRequest {
+    ReadTransactionRequest {
+        url: url.to_string(),
+        signature,
+    }
+}
+
+fn run_check_network(
+    request: &CheckNetworkRequest,
+    transport: &dyn RpcTransport,
+) -> uniclaviger_rpc::CheckNetworkOutcome {
+    let outcome = CheckNetworkTask::new(transport).run(request);
+    assert_eq!(outcome.terminal, outcome.result_class.terminal_state());
+    outcome
+}
+
+fn run_transaction(
+    request: &ReadTransactionRequest,
+    transport: &dyn RpcTransport,
+) -> uniclaviger_rpc::ReadTransactionOutcome {
+    let outcome = ReadTransactionTask::new(transport).run(request);
+    assert_eq!(outcome.terminal, outcome.result_class.terminal_state());
+    outcome
+}
+
+#[test]
+fn check_network_replays_mainnet_genesis_and_classifies_mismatch_and_faults() {
+    const MAINNET_GENESIS: &str = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
+    let body = format!(r#"{{"jsonrpc":"2.0","id":1,"result":"{MAINNET_GENESIS}"}}"#);
+    let transport = ScriptedTransport::ok(&body);
+    let outcome = run_check_network(&check_network(MAINNET_URL), &transport);
+    assert_eq!(outcome.terminal, check_network_flow::State::Complete);
+    assert_eq!(outcome.result_class, CheckNetworkResultClass::Complete);
+    assert_eq!(outcome.genesis_hash, Some(AccountId::new(MAINNET_GENESIS)));
+    assert_eq!(outcome.error, None);
+    let sent = transport.only_request();
+    let request_body: Value = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(request_body["method"], "getGenesisHash");
+    assert_eq!(request_body["params"], serde_json::json!([]));
+
+    let mismatch = ScriptedTransport::ok(
+        r#"{"jsonrpc":"2.0","id":1,"result":"g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT"}"#,
+    );
+    let outcome = run_check_network(&check_network(MAINNET_URL), &mismatch);
+    assert_eq!(outcome.result_class, CheckNetworkResultClass::Unsupported);
+    assert_eq!(outcome.error, Some(CheckNetworkError::NetworkMismatch));
+    assert_eq!(
+        outcome.genesis_hash,
+        Some(AccountId::new(
+            "g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT"
+        ))
+    );
+    assert_eq!(outcome.stop_reason, Some(StopReason::Unsupported));
+
+    let malformed = ScriptedTransport::ok(r#"{"jsonrpc":"2.0","id":1,"result":7}"#);
+    let outcome = run_check_network(&check_network(MAINNET_URL), &malformed);
+    assert_eq!(outcome.result_class, CheckNetworkResultClass::Failed);
+    assert_eq!(outcome.error, Some(CheckNetworkError::GenesisHashInvalid));
+    assert_eq!(outcome.genesis_hash, None);
+
+    let timeout = ScriptedTransport::new(Err(RpcTransportError::Timeout));
+    let outcome = run_check_network(&check_network(MAINNET_URL), &timeout);
+    assert_eq!(
+        outcome.terminal,
+        check_network_flow::State::UnavailableTimeout
+    );
+    assert_eq!(outcome.error, Some(CheckNetworkError::TransportTimeout));
+
+    let redirect = ScriptedTransport::status(302, "{}");
+    let outcome = run_check_network(&check_network(MAINNET_URL), &redirect);
+    assert_eq!(outcome.result_class, CheckNetworkResultClass::Refused);
+    assert_eq!(outcome.error, Some(CheckNetworkError::Redirected));
+
+    let jsonrpc_error = ScriptedTransport::ok(
+        r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Method not found"}}"#,
+    );
+    let outcome = run_check_network(&check_network(MAINNET_URL), &jsonrpc_error);
+    assert_eq!(outcome.result_class, CheckNetworkResultClass::Unsupported);
+    assert_eq!(outcome.error, Some(CheckNetworkError::UnsupportedMethod));
+
+    let devnet = ScriptedTransport::ok(&body);
+    let outcome = run_check_network(&check_network("https://api.devnet.solana.com"), &devnet);
+    assert_eq!(outcome.result_class, CheckNetworkResultClass::Unsupported);
+    assert_eq!(outcome.error, Some(CheckNetworkError::WrongNetwork));
+    assert_eq!(devnet.calls(), 0);
+}
+
+#[test]
+fn read_transaction_decodes_observed_transaction_and_explicit_absence() {
+    let signature = SignatureBytes::from_bytes([9; 64]);
+    let body = r#"{
+      "jsonrpc":"2.0",
+      "id":1,
+      "result":{
+        "slot":4242,
+        "meta":{"err":null},
+        "transaction":{"message":{
+          "accountKeys":[
+            "g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT",
+            {"pubkey":"4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a"}
+          ],
+          "instructions":[
+            {"programIdIndex":1,"accounts":[0,1]},
+            {"accounts":[0]}
+          ]
+        }}
+      }
+    }"#;
+    let transport = ScriptedTransport::ok(body);
+    let outcome = run_transaction(&transaction_request(MAINNET_URL, signature), &transport);
+    assert_eq!(outcome.terminal, read_transaction_flow::State::Complete);
+    assert_eq!(outcome.result_class, ReadTransactionResultClass::Complete);
+    let transaction = outcome.transaction.expect("decoded transaction");
+    assert_eq!(transaction.slot, Some(Slot(4242)));
+    assert!(!transaction.failed);
+    assert_eq!(
+        transaction.account_keys,
+        vec![
+            "g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT".to_string(),
+            "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a".to_string(),
+        ]
+    );
+    assert_eq!(transaction.instructions.len(), 1);
+    assert_eq!(transaction.instructions[0].program_id_index, 1);
+    assert_eq!(transaction.instructions[0].accounts, vec![Some(0), Some(1)]);
+    let sent = transport.only_request();
+    let request_body: Value = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(request_body["method"], "getTransaction");
+    assert_eq!(request_body["params"][0], signature.to_base58());
+    assert_eq!(request_body["params"][1]["encoding"], "json");
+    assert_eq!(
+        request_body["params"][1]["maxSupportedTransactionVersion"],
+        0
+    );
+
+    let absent = ScriptedTransport::ok(r#"{"jsonrpc":"2.0","id":1,"result":null}"#);
+    let outcome = run_transaction(&transaction_request(MAINNET_URL, signature), &absent);
+    assert_eq!(outcome.result_class, ReadTransactionResultClass::Complete);
+    assert_eq!(outcome.transaction, None);
+
+    let failed = ScriptedTransport::ok(
+        r#"{"jsonrpc":"2.0","id":1,"result":{"slot":7,"meta":{"err":{"InstructionError":[0,"Custom"]}}}}"#,
+    );
+    let outcome = run_transaction(&transaction_request(MAINNET_URL, signature), &failed);
+    assert_eq!(outcome.result_class, ReadTransactionResultClass::Complete);
+    let transaction = outcome.transaction.expect("failed transaction observation");
+    assert_eq!(transaction.slot, Some(Slot(7)));
+    assert!(transaction.failed);
+    assert!(transaction.account_keys.is_empty());
+    assert!(transaction.instructions.is_empty());
+
+    let missing_meta =
+        ScriptedTransport::ok(r#"{"jsonrpc":"2.0","id":1,"result":{"transaction":{}}}"#);
+    let outcome = run_transaction(&transaction_request(MAINNET_URL, signature), &missing_meta);
+    assert_eq!(outcome.result_class, ReadTransactionResultClass::Failed);
+    assert_eq!(
+        outcome.error,
+        Some(ReadTransactionError::MetadataUnavailable)
+    );
+
+    let missing_message = ScriptedTransport::ok(
+        r#"{"jsonrpc":"2.0","id":1,"result":{"meta":{"err":null},"transaction":{}}}"#,
+    );
+    let outcome = run_transaction(
+        &transaction_request(MAINNET_URL, signature),
+        &missing_message,
+    );
+    assert_eq!(outcome.result_class, ReadTransactionResultClass::Failed);
+    assert_eq!(
+        outcome.error,
+        Some(ReadTransactionError::MessageUnavailable)
+    );
+
+    let malformed = ScriptedTransport::ok("{not json");
+    let outcome = run_transaction(&transaction_request(MAINNET_URL, signature), &malformed);
+    assert_eq!(outcome.result_class, ReadTransactionResultClass::Failed);
+    assert_eq!(outcome.error, Some(ReadTransactionError::MalformedResponse));
+
+    let timeout = ScriptedTransport::new(Err(RpcTransportError::Timeout));
+    let outcome = run_transaction(&transaction_request(MAINNET_URL, signature), &timeout);
+    assert_eq!(
+        outcome.terminal,
+        read_transaction_flow::State::UnavailableTimeout
+    );
+    assert_eq!(outcome.error, Some(ReadTransactionError::TransportTimeout));
+
+    let devnet = ScriptedTransport::ok(body);
+    let outcome = run_transaction(
+        &transaction_request("https://api.devnet.solana.com", signature),
+        &devnet,
+    );
+    assert_eq!(
+        outcome.result_class,
+        ReadTransactionResultClass::Unsupported
+    );
+    assert_eq!(outcome.error, Some(ReadTransactionError::WrongNetwork));
+    assert_eq!(devnet.calls(), 0);
 }
