@@ -21,7 +21,7 @@ use uniclaviger_data::signer::{
     SignerSignEventAccountRequest, SignerSlotIdentity,
 };
 use uniclaviger_evm::{EvmError, EvmOutcome, EvmResultClass, ResolvedEndpoint};
-use uniclaviger_signer_client::SignerClientError;
+use uniclaviger_signer_client::{SignerClient, SignerClientError};
 use uniclaviger_store::LocalStore;
 use uniclaviger_tx_submit::{
     SendOutcome, SimulationDiagnostic, TxSubmitError, TxSubmitOutcome, TxSubmitResultClass,
@@ -107,20 +107,93 @@ pub trait BridgeSignerPort {
     }
 }
 
-/// Production signer port backed by the existing signer socket client.
-pub struct SignerClientPort {
-    client: Option<uniclaviger_signer_client::SignerClient>,
+fn signer_unavailable() -> BridgeError {
+    bridge_error(
+        BridgeErrorCode::SignerUnavailable,
+        BridgeStage::Sign,
+        false,
+        "start the independent signer host and expose its sign socket",
+    )
 }
 
-impl SignerClientPort {
-    pub fn from_client(client: uniclaviger_signer_client::SignerClient) -> Self {
-        Self {
-            client: Some(client),
-        }
+/// Production signer port implemented directly on the signer socket client;
+/// there is no forwarding-only wrapper type or duplicate identity/slot map.
+impl BridgeSignerPort for SignerClient {
+    fn slot_identity(&mut self, slot: SignerKeySlot) -> Result<SignerSlotIdentity, BridgeError> {
+        self.get_slot_identity(slot).map_err(signer_error)
     }
 
-    pub fn unavailable() -> Self {
-        Self { client: None }
+    fn sign_message_v2(
+        &mut self,
+        request: &SignMessageRequestV2,
+    ) -> Result<SignedMessageV2, BridgeError> {
+        SignerClient::sign_message_v2(self, request).map_err(signer_error)
+    }
+
+    fn allocate_event_account(
+        &mut self,
+        request: &SignerAllocateEventAccountRequest,
+    ) -> Result<SignerEventAccountAllocation, BridgeError> {
+        SignerClient::allocate_event_account(self, request).map_err(signer_error)
+    }
+
+    fn sign_event_account_digest(
+        &mut self,
+        request: &SignerSignEventAccountRequest,
+    ) -> Result<SignerEventAccountSignature, BridgeError> {
+        SignerClient::sign_event_account_digest(self, request).map_err(signer_error)
+    }
+
+    fn retire_event_account(
+        &mut self,
+        request: &SignerRetireEventAccountRequest,
+    ) -> Result<SignerEventAccountRetirement, BridgeError> {
+        SignerClient::retire_event_account(self, request).map_err(signer_error)
+    }
+}
+
+/// Explicit unavailable signer port used when no execute command or no signer
+/// socket is selected; every call fails closed without contacting a socket.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UnavailableSignerPort;
+
+impl UnavailableSignerPort {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl BridgeSignerPort for UnavailableSignerPort {
+    fn slot_identity(&mut self, _slot: SignerKeySlot) -> Result<SignerSlotIdentity, BridgeError> {
+        Err(signer_unavailable())
+    }
+
+    fn sign_message_v2(
+        &mut self,
+        _request: &SignMessageRequestV2,
+    ) -> Result<SignedMessageV2, BridgeError> {
+        Err(signer_unavailable())
+    }
+
+    fn allocate_event_account(
+        &mut self,
+        _request: &SignerAllocateEventAccountRequest,
+    ) -> Result<SignerEventAccountAllocation, BridgeError> {
+        Err(signer_unavailable())
+    }
+
+    fn sign_event_account_digest(
+        &mut self,
+        _request: &SignerSignEventAccountRequest,
+    ) -> Result<SignerEventAccountSignature, BridgeError> {
+        Err(signer_unavailable())
+    }
+
+    fn retire_event_account(
+        &mut self,
+        _request: &SignerRetireEventAccountRequest,
+    ) -> Result<SignerEventAccountRetirement, BridgeError> {
+        Err(signer_unavailable())
     }
 }
 
@@ -171,82 +244,6 @@ fn signer_error(error: SignerClientError) -> BridgeError {
         false,
         "check the independent signer slot, unlock state and identity",
     )
-}
-
-impl BridgeSignerPort for SignerClientPort {
-    fn slot_identity(&mut self, slot: SignerKeySlot) -> Result<SignerSlotIdentity, BridgeError> {
-        let Some(client) = self.client.as_ref() else {
-            return Err(bridge_error(
-                BridgeErrorCode::SignerUnavailable,
-                BridgeStage::Sign,
-                false,
-                "start the independent signer host and expose its sign socket",
-            ));
-        };
-        client.get_slot_identity(slot).map_err(signer_error)
-    }
-
-    fn sign_message_v2(
-        &mut self,
-        request: &SignMessageRequestV2,
-    ) -> Result<SignedMessageV2, BridgeError> {
-        let Some(client) = self.client.as_ref() else {
-            return Err(bridge_error(
-                BridgeErrorCode::SignerUnavailable,
-                BridgeStage::Sign,
-                false,
-                "start the independent signer host and expose its sign socket",
-            ));
-        };
-        client.sign_message_v2(request).map_err(signer_error)
-    }
-
-    fn allocate_event_account(
-        &mut self,
-        request: &SignerAllocateEventAccountRequest,
-    ) -> Result<SignerEventAccountAllocation, BridgeError> {
-        let Some(client) = self.client.as_ref() else {
-            return Err(bridge_error(
-                BridgeErrorCode::SignerUnavailable,
-                BridgeStage::Sign,
-                false,
-                "start the independent signer host and expose its sign socket",
-            ));
-        };
-        client.allocate_event_account(request).map_err(signer_error)
-    }
-
-    fn sign_event_account_digest(
-        &mut self,
-        request: &SignerSignEventAccountRequest,
-    ) -> Result<SignerEventAccountSignature, BridgeError> {
-        let Some(client) = self.client.as_ref() else {
-            return Err(bridge_error(
-                BridgeErrorCode::SignerUnavailable,
-                BridgeStage::Sign,
-                false,
-                "start the independent signer host and expose its sign socket",
-            ));
-        };
-        client
-            .sign_event_account_digest(request)
-            .map_err(signer_error)
-    }
-
-    fn retire_event_account(
-        &mut self,
-        request: &SignerRetireEventAccountRequest,
-    ) -> Result<SignerEventAccountRetirement, BridgeError> {
-        let Some(client) = self.client.as_ref() else {
-            return Err(bridge_error(
-                BridgeErrorCode::SignerUnavailable,
-                BridgeStage::Sign,
-                false,
-                "start the independent signer host and expose its sign socket",
-            ));
-        };
-        client.retire_event_account(request).map_err(signer_error)
-    }
 }
 
 /// Host runner retry, status polling and Iris waiting bounds. All scheduling

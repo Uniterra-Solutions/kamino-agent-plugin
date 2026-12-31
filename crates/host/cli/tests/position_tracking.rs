@@ -15,8 +15,8 @@ use std::str::FromStr;
 
 use serde_json::json;
 use uniclaviger_component_task_contract::contracts::{
-    CheckPositionSignatureStatusTask, PrepareSignRequestTask, PreviewStoreTask, SignMessageTask,
-    SubmitTransactionTask, TaskContract,
+    CheckPositionSignatureStatusTask, PreviewStoreTask, SignMessageTask,
+    SubmitTransactionTask, TaskContract, TaskKind,
 };
 use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::position::{PositionStatus, PreviewState};
@@ -121,7 +121,7 @@ fn build_fixture(prefix: &str) -> TrackingFixture {
 
     let message = signed_message_for(&key);
     let request = execution::prepare_signer_request(
-        PrepareSignRequestTask::descriptor(),
+        TaskKind::PrepareSignRequest,
         (
             message.clone(),
             RequestId(FIXED_REQUEST_ID.to_string()),

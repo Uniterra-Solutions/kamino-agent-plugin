@@ -13,20 +13,18 @@ use std::thread;
 use std::time::Duration;
 
 use support::{DynamicEvmKey, DynamicKey, TempDir, write_key_file};
-use uniclaviger_component_task_contract::contracts::{
-    PrepareSignRequestTask as PrepareSignRequestContract, TaskContract,
-};
-use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::shapes::{Network, RequestId};
 use uniclaviger_data::signer::{
     EvmAddress, EvmPublicKey, SignMessageRequestV2, SignatureScheme, SignerCapability, SignerChain,
     SignerConnectionConfig, SignerKeySlot, SignerProtocolError, SignerProvider, SignerRequestV2,
     SignerResponseV2, SignerSlotPublicIdentity, SignerState,
 };
-use uniclaviger_data::write::{MessageDigest, SignerSocketPath, UnsignedMessage, WriteErrorCode};
+use uniclaviger_data::write::{MessageDigest, SignerSocketPath, WriteErrorCode};
 use uniclaviger_host_signer::{CONTROL_MAX_FRAME_BYTES, status_slot_command};
 use uniclaviger_openssl_signer::{verify_evm_digest, verify_message};
-use uniclaviger_signer_client::{PrepareSignRequestTask, SignerClient, SignerClientError};
+use uniclaviger_signer_client::{
+    PrepareRequestInput, PrepareRequestOutcome, PrepareRequestTask, SignerClient, SignerClientError,
+};
 
 unsafe extern "C" {
     fn kill(pid: i32, signal: i32) -> i32;
@@ -317,18 +315,14 @@ fn solana_v2_request(
 }
 
 fn v1_request(message: &[u8]) -> uniclaviger_data::signer::SignMessageRequest {
-    use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(message);
-    let mut bytes = [0u8; 32];
-    bytes.copy_from_slice(&digest);
-    uniclaviger_data::signer::SignMessageRequest::new(
-        RequestId("req-e2e-v1".to_string()),
-        message.to_vec(),
-        MessageDigest::from_bytes(bytes),
-        Network::MainnetBeta,
-        "deposit-collateral",
-    )
-    .unwrap()
+    match PrepareRequestTask::new().prepare(PrepareRequestInput::Message {
+        request_id: RequestId("req-e2e-v1".to_string()),
+        message_bytes: message.to_vec(),
+        context: "deposit-collateral".to_string(),
+    }) {
+        PrepareRequestOutcome::BoundRequest(bound) => bound.into_request(),
+        other => panic!("prepare request operation failed: {other:?}"),
+    }
 }
 
 #[test]
@@ -369,16 +363,13 @@ fn serve_unlock_sign_lock_key_change_and_sigterm() {
     assert_eq!(identity.signer_public_key(), &key.public_key);
     assert_eq!(identity.network_supported(), &[Network::MainnetBeta]);
     let message = b"complete unsigned message bytes";
-    let request = match PrepareSignRequestTask::new().prepare_sign_request(
-        PrepareSignRequestContract::descriptor(),
-        (
-            UnsignedMessage::new(message.to_vec()).unwrap(),
-            RequestId("req-e2e-1".to_string()),
-            "deposit-collateral".to_string(),
-        ),
-    ) {
-        ProcessResult::Completed(request) => request,
-        other => panic!("prepare sign request task failed: {other:?}"),
+    let request = match PrepareRequestTask::new().prepare(PrepareRequestInput::Message {
+        request_id: RequestId("req-e2e-1".to_string()),
+        message_bytes: message.to_vec(),
+        context: "deposit-collateral".to_string(),
+    }) {
+        PrepareRequestOutcome::BoundRequest(bound) => bound.into_request(),
+        other => panic!("prepare request operation failed: {other:?}"),
     };
     assert_eq!(
         client.sign_message(&request).unwrap_err(),

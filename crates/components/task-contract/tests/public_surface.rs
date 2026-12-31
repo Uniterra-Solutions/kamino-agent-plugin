@@ -79,7 +79,6 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
         "pub struct ReadPositionBlockHeightTask;",
         "pub struct PreviewStoreTask;",
         "pub struct ConfirmPositionIntentTask;",
-        "pub struct PrepareSignRequestTask;",
         "pub struct CheckPositionSignatureStatusTask;",
         "pub struct ProjectPositionOutputTask;",
         "pub struct BridgePrecheckQuoteTask;",

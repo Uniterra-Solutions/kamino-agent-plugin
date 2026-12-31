@@ -28,7 +28,7 @@ use uniclaviger_data::position::PositionStatus;
 use uniclaviger_data::shapes::*;
 use uniclaviger_data::write::SimulationOutcome;
 use uniclaviger_evm::{EvmHttpRequest, EvmHttpResponse, EvmRpcTransport, EvmTransportError};
-use uniclaviger_host::host::bridge::{BridgeRunConfig, SignerClientPort};
+use uniclaviger_host::host::bridge::{BridgeRunConfig, UnavailableSignerPort};
 use uniclaviger_host::{
     DEFAULT_CONFIG_ID, DEFAULT_MAINNET_RPC_URL, Host, HostCommand, HostConfig, HostIo, HostRequest,
     HostRetryPolicy, HostSleeper, HostStatus, RealTaskRunner, SystemClock,
@@ -991,7 +991,7 @@ fn mainnet_solana_bridge_burn_simulation_smoke_is_read_only() {
         "--json".to_string(),
     ];
     let clock = SystemClock;
-    let mut signer = SignerClientPort::unavailable();
+    let mut signer = UnavailableSignerPort::new();
     let deps = bridge_cli::HostDependencies {
         clock: &clock,
         sleeper: &SmokeSleeper,

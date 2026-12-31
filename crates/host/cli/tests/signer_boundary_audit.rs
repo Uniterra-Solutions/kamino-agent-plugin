@@ -163,6 +163,62 @@ fn assert_no_forbidden_packages(package: &str, forbidden: &[&str]) {
     }
 }
 
+/// Remove inline `#[cfg(test)] mod tests { ... }` blocks while keeping
+/// production code and all other test files covered by the scan.
+fn strip_test_modules(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut rest = source;
+    loop {
+        let Some(index) = rest.find("#[cfg(test)]") else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..index]);
+        let after = &rest[index + "#[cfg(test)]".len()..];
+        let trimmed = after.trim_start();
+        if !trimmed.starts_with("mod ") {
+            out.push_str("#[cfg(test)]");
+            rest = after;
+            continue;
+        }
+        let Some(open) = after.find('{') else {
+            rest = after;
+            continue;
+        };
+        let mut depth = 0usize;
+        let mut in_string = false;
+        let mut escaped = false;
+        let bytes = after.as_bytes();
+        let mut end = after.len();
+        for (offset, byte) in bytes.iter().enumerate().skip(open) {
+            if in_string {
+                if escaped {
+                    escaped = false;
+                } else if *byte == b'\\' {
+                    escaped = true;
+                } else if *byte == b'"' {
+                    in_string = false;
+                }
+                continue;
+            }
+            match *byte {
+                b'"' => in_string = true,
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = offset + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        rest = &after[end..];
+    }
+    out
+}
+
 #[test]
 fn cli_and_signer_client_dependency_trees_exclude_openssl_key_parsers_and_control() {
     let cli_forbidden = [
@@ -294,7 +350,7 @@ fn cli_facing_sources_have_no_secret_fields_or_control_protocol_types() {
                 continue;
             }
             let source = fs::read_to_string(&file).expect("read rust source");
-            let code = strip_comments(&source);
+            let code = strip_test_modules(&strip_comments(&source));
             // `WrongPassphrase` is the fixed public error code (and
             // `wrong_passphrase` its serialized name); it carries no secret.
             let lower = code
@@ -318,6 +374,76 @@ fn cli_facing_sources_have_no_secret_fields_or_control_protocol_types() {
     let signer_client_lib =
         fs::read_to_string(root.join("crates/plugins/signer-client/src/lib.rs")).unwrap();
     assert!(signer_client_lib.contains("compile_fail"));
+    let signer_client_lib_code = strip_comments(&signer_client_lib);
+    assert!(
+        !signer_client_lib_code.contains("prepare_sign_request")
+            && !signer_client_lib_code.contains("PrepareSignRequestTask"),
+        "signer-client must withdraw the old bare prepare helper and descriptor wrapper"
+    );
+    for required in [
+        "PrepareRequestTask",
+        "DecodeRequestTask",
+        "EncodeReplyTask",
+        "ValidateReplyTask",
+        "prepare_request_flow",
+        "decode_request_flow",
+        "encode_reply_flow",
+        "validate_reply_flow",
+    ] {
+        assert!(
+            signer_client_lib.contains(required),
+            "signer-client must export the single v1 codec/binding operation {required}"
+        );
+    }
+    let signer_client_client =
+        fs::read_to_string(root.join("crates/plugins/signer-client/src/client.rs")).unwrap();
+    assert!(
+        !signer_client_client.contains("prepare_sign_request")
+            && !signer_client_client.contains("PrepareSignRequestTask"),
+        "signer-client client must not keep the bare prepare path or descriptor wrapper"
+    );
+    let signer_client_protocol =
+        fs::read_to_string(root.join("crates/plugins/signer-client/src/protocol.rs")).unwrap();
+    for required in [
+        "pub prepare_request_flow {",
+        "pub decode_request_flow {",
+        "pub encode_reply_flow {",
+        "pub validate_reply_flow {",
+    ] {
+        assert!(
+            signer_client_protocol.contains(required),
+            "signer-client protocol must declare {required}"
+        );
+    }
+    assert_eq!(
+        signer_client_protocol.matches("open {}").count(),
+        4,
+        "all four v1 codec/binding operation machines must close open explicitly"
+    );
+    let host_bridge =
+        fs::read_to_string(root.join("crates/host/cli/src/host/bridge.rs")).unwrap();
+    assert!(
+        !host_bridge.contains("SignerClientPort"),
+        "Host bridge must not keep the forwarding-only SignerClientPort wrapper"
+    );
+    assert!(
+        host_bridge.contains("impl BridgeSignerPort for SignerClient {"),
+        "Host bridge must implement the signer port directly on the signer client"
+    );
+    let host_execution =
+        fs::read_to_string(root.join("crates/host/cli/src/host/tasks/execution.rs")).unwrap();
+    assert!(
+        !host_execution.contains("identity.protocol_version() != SIGNER_PROTOCOL_VERSION")
+            && !host_execution.contains("identity.scheme() != SignatureScheme::Ed25519")
+            && !host_execution.contains("identity.network_supported().contains(&Network::MainnetBeta)"),
+        "Host execution must not duplicate the signer-client identity validation"
+    );
+    assert!(
+        host_execution.contains("PrepareRequestTask")
+            && !host_execution.contains("prepare_sign_request(")
+            && !host_execution.contains("PrepareSignRequestTask"),
+        "Host execution must prepare v1 requests only through the PrepareRequest operation"
+    );
 
     // The shared signer-socket grammar, path validation and execute-only
     // environment resolution live once in the terminal crate; the Host CLI

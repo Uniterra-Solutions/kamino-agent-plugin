@@ -443,7 +443,7 @@ impl HostTasks for RealTaskRunner {
 
     fn position_signer_request(
         &mut self,
-        task: TaskDescriptor,
+        task: TaskKind,
         input: (UnsignedMessage, RequestId, String),
     ) -> Result<uniclaviger_data::signer::SignMessageRequest, PositionError> {
         if self.execution.is_none() {

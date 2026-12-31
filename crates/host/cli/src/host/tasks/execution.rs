@@ -11,21 +11,19 @@
 use uniclaviger_component_task_contract::contracts::{
     CheckPositionSignatureStatusTask, PreviewStoreTask as PreviewStoreContract,
     ReadPositionBlockHeightTask, SignMessageTask, SubmitTransactionTask, TaskContract,
-    TaskDescriptor,
+    TaskDescriptor, TaskKind,
 };
-use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::position::{PositionError, PositionStatus, PreviewRecord, PreviewState};
 use uniclaviger_data::shapes::{Network, Revision, SafeError, SafeErrorCode, Slot, Timestamp};
 use uniclaviger_data::signer::{
-    SIGNER_PROTOCOL_VERSION, SignMessageRequest, SignatureScheme, SignedMessage,
-    SignerConnectionConfig, SignerProvider, SignerState,
+    SignMessageRequest, SignedMessage, SignerConnectionConfig, SignerProvider, SignerState,
 };
 use uniclaviger_data::write::{
     ConfirmationDigest, MAX_SIGNER_FRAME_BYTES, SignatureBytes, SignedTransaction,
     SignerPublicKey, SignerSocketPath, UnsignedMessage, WriteErrorCode,
 };
 use uniclaviger_signer_client::{
-    PrepareSignRequestTask as SignerPrepareSignRequestTask, SignerClient,
+    PrepareRequestInput, PrepareRequestOutcome, PrepareRequestTask, SignerClient,
 };
 use uniclaviger_solana_tx::{TransactionError, VerifyFrozenInput, VerifyFrozenTask};
 use uniclaviger_store::{
@@ -261,15 +259,6 @@ impl PositionExecutionState {
     }
 }
 
-fn map_safe_error(error: SafeError, default: PositionError) -> PositionError {
-    match error.code {
-        SafeErrorCode::ContractViolation => contract(),
-        SafeErrorCode::InvalidInput => raw(WriteErrorCode::InvalidAmount),
-        SafeErrorCode::UnsupportedSource => raw(WriteErrorCode::UnsupportedNetwork),
-        _ => default,
-    }
-}
-
 fn map_load_record_error(reason: LoadPositionPreviewReason) -> PositionError {
     match reason {
         LoadPositionPreviewReason::Expired | LoadPositionPreviewReason::BackwardsClock => {
@@ -450,12 +439,6 @@ pub(super) fn signer_identity(
     let socket = require_socket(socket)?;
     let config = signer_config(socket)?;
     let identity = SignerClient::new(config).get_identity().map_err(raw)?;
-    if identity.protocol_version() != SIGNER_PROTOCOL_VERSION
-        || identity.scheme() != SignatureScheme::Ed25519
-        || !identity.network_supported().contains(&Network::MainnetBeta)
-    {
-        return Err(contract());
-    }
     match identity.provider() {
         SignerProvider::OpenSsl => {}
         SignerProvider::Hardware => {
@@ -471,15 +454,30 @@ pub(super) fn signer_identity(
 /// Prepare one exact signer request through the J task encapsulation without
 /// touching the signer socket.
 pub(super) fn prepare_signer_request(
-    task: TaskDescriptor,
+    task: TaskKind,
     input: (UnsignedMessage, uniclaviger_data::shapes::RequestId, String),
 ) -> Result<SignMessageRequest, PositionError> {
-    let prepared = SignerPrepareSignRequestTask::new().prepare_sign_request(task, input);
-    match prepared {
-        ProcessResult::Completed(request) => Ok(request),
-        ProcessResult::Refused(error)
-        | ProcessResult::Unavailable(error)
-        | ProcessResult::Failed(error) => Err(map_safe_error(error, contract())),
+    if task != TaskKind::PrepareSignRequest {
+        return Err(contract());
+    }
+    let (message, request_id, context) = input;
+    match PrepareRequestTask::new().prepare(PrepareRequestInput::Message {
+        request_id,
+        message_bytes: message.bytes().to_vec(),
+        context,
+    }) {
+        PrepareRequestOutcome::BoundRequest(bound) => Ok(bound.into_request()),
+        PrepareRequestOutcome::Rejected(code) => Err(map_prepare_request_error(code)),
+    }
+}
+
+fn map_prepare_request_error(code: WriteErrorCode) -> PositionError {
+    match code {
+        WriteErrorCode::UnsupportedNetwork => raw(WriteErrorCode::UnsupportedNetwork),
+        WriteErrorCode::InvalidAmount
+        | WriteErrorCode::AmountOutOfBounds
+        | WriteErrorCode::UnsupportedOperation => raw(WriteErrorCode::InvalidAmount),
+        _ => contract(),
     }
 }
 

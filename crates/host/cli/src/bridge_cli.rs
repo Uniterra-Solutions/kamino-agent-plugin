@@ -15,7 +15,7 @@ use uniclaviger_data::write::MAX_SIGNER_FRAME_BYTES;
 use uniclaviger_evm::{EvmHttpRequest, EvmHttpResponse, EvmRpcTransport, EvmTransportError};
 use uniclaviger_host::host::bridge::{
     BridgeDependencies, BridgeEndpoints, BridgeHostOutcome, BridgeRunConfig, BridgeSignerPort,
-    SignerClientPort,
+    UnavailableSignerPort,
 };
 use uniclaviger_host::{HostClock, HostSleeper, RuntimeNow};
 use uniclaviger_rpc::{RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTransportError};
@@ -285,19 +285,19 @@ impl IrisHttpTransport for UreqTransport {
 fn signer_port_from_socket(
     execution: BridgeExecutionMode,
     signer_socket: Option<SignerSocketPath>,
-) -> Result<SignerClientPort, &'static str> {
+) -> Result<Box<dyn BridgeSignerPort>, &'static str> {
     match execution {
-        BridgeExecutionMode::Simulate => Ok(SignerClientPort::unavailable()),
+        BridgeExecutionMode::Simulate => Ok(Box::new(UnavailableSignerPort::new())),
         BridgeExecutionMode::Execute(_) => {
             let Some(socket) = signer_socket else {
-                return Ok(SignerClientPort::unavailable());
+                return Ok(Box::new(UnavailableSignerPort::new()));
             };
             let config = SignerConnectionConfig::new(
                 socket,
                 u32::try_from(MAX_SIGNER_FRAME_BYTES).unwrap_or(u32::MAX),
             )
             .map_err(|_| "invalid signer connection configuration")?;
-            Ok(SignerClientPort::from_client(SignerClient::new(config)))
+            Ok(Box::new(SignerClient::new(config)))
         }
     }
 }
@@ -361,7 +361,7 @@ pub(super) fn run_from_env(argv: &[String]) -> ExitCode {
         ethereum_transport: &ethereum,
         arbitrum_transport: &arbitrum,
         iris_transport: &iris,
-        signer: &mut signer,
+        signer: signer.as_mut(),
         solana_rpc_url: None,
         config: BridgeRunConfig::default(),
     };

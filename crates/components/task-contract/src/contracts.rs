@@ -342,16 +342,6 @@ impl TaskContract for ConfirmPositionIntentTask {
     const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
 }
 
-/// Prepares one exact signer request from the final simulated unsigned message,
-/// request id and public context. It never contacts the signer or signs.
-pub struct PrepareSignRequestTask;
-impl TaskContract for PrepareSignRequestTask {
-    type Input = (UnsignedMessage, RequestId, String);
-    type Output = ProcessResult<SignMessageRequest>;
-    const KIND: TaskKind = TaskKind::PrepareSignRequest;
-    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
-}
-
 /// Classifies one v2 position transaction signature status without
 /// re-signing, rebuilding or broadcasting bytes.
 pub struct CheckPositionSignatureStatusTask;

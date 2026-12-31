@@ -15,9 +15,6 @@ use std::time::Duration;
 use base64::Engine as _;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use uniclaviger_component_task_contract::contracts::{
-    PrepareSignRequestTask as PrepareSignRequestContract, TaskContract,
-};
 use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::shapes::{Network, RequestId, SafeErrorCode};
 use uniclaviger_data::signer::{
@@ -31,7 +28,9 @@ use uniclaviger_data::write::{
     MessageDigest, SignatureBytes, SignerPublicKey, UnsignedMessage, WriteErrorCode,
 };
 use uniclaviger_signer_client::{
-    PrepareSignRequestTask, SignerClient, SignerClientError, prepare_sign_request,
+    DecodeRequestOutcome, DecodeRequestTask, EncodeReplyOutcome, EncodeReplyTask,
+    PrepareRequestInput, PrepareRequestOutcome, PrepareRequestTask, SignReply, SignerClient,
+    SignerClientError, ValidateReplyExpectation, ValidateReplyOutcome, ValidateReplyTask,
 };
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -153,12 +152,14 @@ fn identity(
 }
 
 fn request_for(message: &[u8]) -> SignMessageRequest {
-    prepare_sign_request(
-        RequestId("req-1".to_string()),
-        message,
-        "deposit-collateral",
-    )
-    .unwrap()
+    match PrepareRequestTask::new().prepare(PrepareRequestInput::Message {
+        request_id: RequestId("req-1".to_string()),
+        message_bytes: message.to_vec(),
+        context: "deposit-collateral".to_string(),
+    }) {
+        PrepareRequestOutcome::BoundRequest(bound) => bound.into_request(),
+        other => panic!("prepare request failed: {other:?}"),
+    }
 }
 
 fn json_signed(
@@ -357,7 +358,14 @@ fn public_key_mismatch_and_request_validation_fail_closed() {
     );
 
     // Empty message bytes cannot be constructed as a request.
-    assert!(prepare_sign_request(RequestId("r".to_string()), &[], "ctx").is_err());
+    assert_eq!(
+        PrepareRequestTask::new().prepare(PrepareRequestInput::Message {
+            request_id: RequestId("r".to_string()),
+            message_bytes: Vec::new(),
+            context: "ctx".to_string(),
+        }),
+        PrepareRequestOutcome::Rejected(WriteErrorCode::ContractViolation)
+    );
 }
 
 #[test]
@@ -521,56 +529,254 @@ fn client_crate_has_no_openssl_or_control_dependency() {
 }
 
 #[test]
-fn prepare_sign_request_task_wraps_descriptor_and_validation() {
-    let task = PrepareSignRequestTask::new();
-    let run = PrepareSignRequestTask::prepare_sign_request;
+fn prepare_request_operation_binds_v1_request_and_validation() {
     let message = UnsignedMessage::new(b"exact task message bytes".to_vec()).unwrap();
-    match run(
-        &task,
-        PrepareSignRequestContract::descriptor(),
-        (
-            message.clone(),
-            RequestId("req-task-1".to_string()),
-            "repay".to_string(),
-        ),
-    ) {
-        ProcessResult::Completed(request) => {
-            assert_eq!(request.request_id().0, "req-task-1");
-            assert_eq!(request.message_bytes(), message.bytes());
-            assert_eq!(request.context(), "repay");
-            assert_eq!(request.network(), Network::MainnetBeta);
-            let digest = Sha256::digest(message.bytes());
-            assert_eq!(request.message_digest().bytes(), digest.as_slice());
+    let input = PrepareRequestInput::Message {
+        request_id: RequestId("req-task-1".to_string()),
+        message_bytes: message.bytes().to_vec(),
+        context: "repay".to_string(),
+    };
+    let bound = match PrepareRequestTask::new().prepare(input.clone()) {
+        PrepareRequestOutcome::BoundRequest(bound) => bound,
+        other => panic!("valid request was refused: {other:?}"),
+    };
+    let request = bound.request();
+    assert_eq!(request.request_id().0, "req-task-1");
+    assert_eq!(request.message_bytes(), message.bytes());
+    assert_eq!(request.context(), "repay");
+    assert_eq!(request.network(), Network::MainnetBeta);
+    let digest = Sha256::digest(message.bytes());
+    assert_eq!(request.message_digest().bytes(), digest.as_slice());
+    assert_eq!(bound.frame().version(), 1);
+    assert_eq!(bound.frame().kind(), 2);
+    let decoded = DecodeRequestTask::new().decode_request(
+        bound.frame().version(),
+        bound.frame().kind(),
+        bound.frame().body(),
+    );
+    assert_eq!(decoded, DecodeRequestOutcome::Request(request.clone()));
+    assert_eq!(bound.clone().into_request(), request.clone());
+
+    // The old bare helper/descriptor wrapper is withdrawn; validation remains
+    // fail-closed with the same fixed safe-error classification.
+    assert_eq!(
+        PrepareRequestTask::new()
+            .prepare(input)
+            .into_process_result(),
+        ProcessResult::Completed(request.clone())
+    );
+    assert_eq!(
+        PrepareRequestTask::new().prepare(PrepareRequestInput::Message {
+            request_id: RequestId("req-task-1".to_string()),
+            message_bytes: message.bytes().to_vec(),
+            context: "x".repeat(257),
+        }),
+        PrepareRequestOutcome::Rejected(WriteErrorCode::ContractViolation)
+    );
+    match PrepareRequestTask::new()
+        .prepare(PrepareRequestInput::Message {
+            request_id: RequestId("req-task-1".to_string()),
+            message_bytes: message.bytes().to_vec(),
+            context: "x".repeat(257),
+        })
+        .into_process_result()
+    {
+        ProcessResult::Refused(error) => {
+            assert_eq!(error.code, SafeErrorCode::ContractViolation)
         }
-        other => panic!("valid task request was refused: {other:?}"),
-    }
-
-    let wrong = uniclaviger_component_task_contract::contracts::SignMessageTask::descriptor();
-    match run(
-        &task,
-        wrong,
-        (
-            message.clone(),
-            RequestId("req-task-1".to_string()),
-            "repay".to_string(),
-        ),
-    ) {
-        ProcessResult::Refused(error) => assert_eq!(error.code, SafeErrorCode::ContractViolation),
-        other => panic!("wrong descriptor must be refused: {other:?}"),
-    }
-
-    match run(
-        &task,
-        PrepareSignRequestContract::descriptor(),
-        (
-            message,
-            RequestId("req-task-1".to_string()),
-            "x".repeat(257),
-        ),
-    ) {
-        ProcessResult::Refused(error) => assert_eq!(error.code, SafeErrorCode::ContractViolation),
         other => panic!("oversized context must be refused: {other:?}"),
     }
+    assert_eq!(
+        PrepareRequestTask::new().prepare(PrepareRequestInput::Message {
+            request_id: RequestId(String::new()),
+            message_bytes: message.bytes().to_vec(),
+            context: "repay".to_string(),
+        }),
+        PrepareRequestOutcome::Rejected(WriteErrorCode::ContractViolation)
+    );
+    let bad_digest = SignMessageRequest::new(
+        RequestId("bad".to_string()),
+        message.bytes().to_vec(),
+        MessageDigest::from_bytes([0u8; 32]),
+        Network::MainnetBeta,
+        "context",
+    )
+    .unwrap();
+    assert_eq!(
+        PrepareRequestTask::new().prepare(PrepareRequestInput::Validate(bad_digest)),
+        PrepareRequestOutcome::Rejected(WriteErrorCode::ContractViolation)
+    );
+
+    // DecodeRequest owns version/kind/wire decoding and request binding.
+    assert_eq!(
+        DecodeRequestTask::new().decode_request(2, 2, bound.frame().body()),
+        DecodeRequestOutcome::BadVersion
+    );
+    assert_eq!(
+        DecodeRequestTask::new().decode_request(1, 1, bound.frame().body()),
+        DecodeRequestOutcome::BadFrame(WriteErrorCode::ContractViolation)
+    );
+    assert_eq!(
+        DecodeRequestTask::new().decode_request(1, 2, b"not-json"),
+        DecodeRequestOutcome::BadFrame(WriteErrorCode::ContractViolation)
+    );
+    let devnet_body = serde_json::to_vec(&serde_json::json!({
+        "request_id": "req-1",
+        "message_bytes": base64::engine::general_purpose::STANDARD.encode(b"message"),
+        "message_digest": MessageDigest::from_bytes([0u8; 32]),
+        "network": Network::Devnet,
+        "context": "ctx",
+    }))
+    .unwrap();
+    assert_eq!(
+        DecodeRequestTask::new().decode_request(1, 2, &devnet_body),
+        DecodeRequestOutcome::BindingMismatch(WriteErrorCode::UnsupportedNetwork)
+    );
+    let bad_digest_body = serde_json::to_vec(&serde_json::json!({
+        "request_id": "req-1",
+        "message_bytes": base64::engine::general_purpose::STANDARD.encode(b"message"),
+        "message_digest": MessageDigest::from_bytes([0u8; 32]),
+        "network": Network::MainnetBeta,
+        "context": "ctx",
+    }))
+    .unwrap();
+    assert_eq!(
+        DecodeRequestTask::new().decode_request(1, 2, &bad_digest_body),
+        DecodeRequestOutcome::BindingMismatch(WriteErrorCode::ContractViolation)
+    );
+
+    // EncodeReply and ValidateReply own reply framing and request binding.
+    let fixture = protocol_fixture();
+    let identity: SignerIdentity =
+        serde_json::from_value(fixture["v1"]["identity"].clone()).unwrap();
+    let encoded = match EncodeReplyTask::new().encode_reply(
+        &SignReply::Identity(identity.clone()),
+        65_536,
+    ) {
+        EncodeReplyOutcome::Frame(frame) => frame,
+        other => panic!("identity reply must encode: {other:?}"),
+    };
+    assert_eq!(encoded.version(), 1);
+    assert_eq!(encoded.kind(), 1);
+    assert_eq!(
+        ValidateReplyTask::new().validate_reply(
+            encoded.version(),
+            encoded.kind(),
+            encoded.body(),
+            &ValidateReplyExpectation::Identity,
+        ),
+        ValidateReplyOutcome::Matched(SignReply::Identity(identity))
+    );
+    assert_eq!(
+        ValidateReplyTask::new().validate_reply(
+            2,
+            encoded.kind(),
+            encoded.body(),
+            &ValidateReplyExpectation::Identity,
+        ),
+        ValidateReplyOutcome::BadVersion
+    );
+    assert_eq!(
+        ValidateReplyTask::new().validate_reply(
+            1,
+            2,
+            encoded.body(),
+            &ValidateReplyExpectation::Identity,
+        ),
+        ValidateReplyOutcome::BadFrame(WriteErrorCode::ContractViolation)
+    );
+    let error_frame = match EncodeReplyTask::new()
+        .encode_reply(&SignReply::Error(WriteErrorCode::SignerLocked), 65_536)
+    {
+        EncodeReplyOutcome::Frame(frame) => frame,
+        other => panic!("error reply must encode: {other:?}"),
+    };
+    assert_eq!(error_frame.version(), 1);
+    assert_eq!(error_frame.kind(), 3);
+    assert_eq!(
+        ValidateReplyTask::new().validate_reply(
+            error_frame.version(),
+            error_frame.kind(),
+            error_frame.body(),
+            &ValidateReplyExpectation::Identity,
+        ),
+        ValidateReplyOutcome::Matched(SignReply::Error(WriteErrorCode::SignerLocked))
+    );
+    assert_eq!(
+        EncodeReplyTask::new().encode_reply(
+            &SignReply::Error(WriteErrorCode::SignerLocked),
+            3,
+        ),
+        EncodeReplyOutcome::BadFrame(WriteErrorCode::ContractViolation)
+    );
+    let public_key = SignerPublicKey::from_bytes([9u8; 32]);
+    let signed = SignedMessage::new(
+        RequestId("req-1".to_string()),
+        SignatureBytes::from_bytes([7u8; 64]),
+        public_key.clone(),
+    )
+    .unwrap();
+    let signed_frame =
+        match EncodeReplyTask::new().encode_reply(&SignReply::Signed(signed.clone()), 65_536) {
+            EncodeReplyOutcome::Frame(frame) => frame,
+            other => panic!("signed reply must encode: {other:?}"),
+        };
+    assert_eq!(signed_frame.kind(), 2);
+    let signed_expectation = ValidateReplyExpectation::Signed {
+        request: request_for(b"message"),
+        expected_public_key: Some(public_key.clone()),
+    };
+    assert_eq!(
+        ValidateReplyTask::new().validate_reply(
+            signed_frame.version(),
+            signed_frame.kind(),
+            signed_frame.body(),
+            &signed_expectation,
+        ),
+        ValidateReplyOutcome::Matched(SignReply::Signed(signed))
+    );
+    assert_eq!(
+        ValidateReplyTask::new().validate_reply(
+            signed_frame.version(),
+            signed_frame.kind(),
+            signed_frame.body(),
+            &ValidateReplyExpectation::Signed {
+                request: request_for(b"message"),
+                expected_public_key: Some(SignerPublicKey::from_bytes([8u8; 32])),
+            },
+        ),
+        ValidateReplyOutcome::BindingMismatch(WriteErrorCode::SignerIdentityMismatch)
+    );
+    let wrong_request_signed = SignedMessage::new(
+        RequestId("other-id".to_string()),
+        SignatureBytes::from_bytes([7u8; 64]),
+        public_key,
+    )
+    .unwrap();
+    let wrong_frame = match EncodeReplyTask::new()
+        .encode_reply(&SignReply::Signed(wrong_request_signed), 65_536)
+    {
+        EncodeReplyOutcome::Frame(frame) => frame,
+        other => panic!("signed reply must encode: {other:?}"),
+    };
+    assert_eq!(
+        ValidateReplyTask::new().validate_reply(
+            wrong_frame.version(),
+            wrong_frame.kind(),
+            wrong_frame.body(),
+            &signed_expectation,
+        ),
+        ValidateReplyOutcome::BindingMismatch(WriteErrorCode::ContractViolation)
+    );
+    assert_eq!(
+        ValidateReplyTask::new().validate_reply(
+            1,
+            3,
+            b"not-json",
+            &signed_expectation,
+        ),
+        ValidateReplyOutcome::BadFrame(WriteErrorCode::ContractViolation)
+    );
 }
 
 const PROTOCOL_FIXTURE: &str =

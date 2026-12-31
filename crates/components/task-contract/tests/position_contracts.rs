@@ -216,7 +216,6 @@ fn all_tasks() -> Vec<TaskDescriptor> {
         ReadPositionBlockHeightTask::descriptor(),
         PreviewStoreTask::descriptor(),
         ConfirmPositionIntentTask::descriptor(),
-        PrepareSignRequestTask::descriptor(),
         CheckPositionSignatureStatusTask::descriptor(),
         ProjectPositionOutputTask::descriptor(),
     ]
@@ -613,7 +612,7 @@ fn positive_authority_matrix_has_single_exclusive_writers_and_designated_sign_su
         );
         seen.push(task.kind);
     }
-    assert_eq!(seen.len(), 21);
+    assert_eq!(seen.len(), 20);
     assert!(!seen.contains(&TaskKind::CallRpc));
     assert!(!seen.contains(&TaskKind::BindingTask));
     assert!(!seen.contains(&TaskKind::QueryTask));
@@ -636,11 +635,6 @@ fn positive_position_task_io_matches_the_frozen_t02_shapes() {
     assert_io::<PreviewStoreTask, (PreviewRecord, Revision, Timestamp), ProcessResult<PreviewRecord>>(
     );
     assert_io::<ConfirmPositionIntentTask, PreviewRecord, ProcessResult<ConfirmationDigest>>();
-    assert_io::<
-        PrepareSignRequestTask,
-        (UnsignedMessage, RequestId, String),
-        ProcessResult<SignMessageRequest>,
-    >();
     assert_io::<CheckPositionSignatureStatusTask, SignatureBytes, ProcessResult<PositionStatus>>();
     assert_io::<ProjectPositionOutputTask, PositionReport, ProcessResult<RenderedOutput>>();
 
@@ -724,7 +718,6 @@ fn positive_position_task_io_matches_the_frozen_t02_shapes() {
         PositionPlannerTask::descriptor(),
         ReadPositionBlockHeightTask::descriptor(),
         ConfirmPositionIntentTask::descriptor(),
-        PrepareSignRequestTask::descriptor(),
         CheckPositionSignatureStatusTask::descriptor(),
         ProjectPositionOutputTask::descriptor(),
     ] {

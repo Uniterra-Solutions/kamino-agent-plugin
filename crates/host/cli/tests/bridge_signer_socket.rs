@@ -224,4 +224,16 @@ fn bridge_cli_consumes_runtime_resource_ids_and_signer_handles_without_minting()
     assert!(write.contains("allocation.handle().clone()"));
     assert!(!write.contains("Handle::parse"));
     assert!(!write.contains("event-fake-"));
+
+    // The forwarding-only SignerClientPort wrapper is withdrawn; the signer
+    // port is implemented directly on the signer client and execute/simulate
+    // selection uses the explicit unavailable port without any socket contact.
+    let bridge = files
+        .iter()
+        .find(|(name, _)| name == "host/bridge.rs")
+        .map(|(_, text)| text)
+        .expect("bridge host source present");
+    assert!(!bridge.contains("SignerClientPort"));
+    assert!(bridge.contains("impl BridgeSignerPort for SignerClient {"));
+    assert!(bridge.contains("pub struct UnavailableSignerPort;"));
 }

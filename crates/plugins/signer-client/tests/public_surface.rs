@@ -104,10 +104,6 @@ fn signer_client_public_surface_matches_frozen_allowlist() {
             "client.rs",
             "pub const DEFAULT_IO_TIMEOUT: Duration = Duration::from_secs(10);",
         ),
-        ("client.rs", concat!("pub fn ", "prepare_sign_request", "(")),
-        ("client.rs", "pub struct PrepareSignRequestTask;"),
-        ("client.rs", "pub fn new() -> Self {"),
-        ("client.rs", concat!("pub fn ", "prepare_sign_request", "(")),
         ("client.rs", "pub struct SignerClient {"),
         ("client.rs", "pub enum SignerClientError {"),
         (
@@ -139,7 +135,81 @@ fn signer_client_public_surface_matches_frozen_allowlist() {
         ),
         ("client.rs", "pub fn sign_message("),
         ("client.rs", "pub fn sign_message_expecting("),
-        ("lib.rs", "pub use client::{"),
+        (
+            "lib.rs",
+            "pub use client::{DEFAULT_IO_TIMEOUT, SignerClient, SignerClientError};",
+        ),
+        ("lib.rs", "pub use protocol::{"),
+        ("protocol.rs", "pub struct Frame {"),
+        ("protocol.rs", "pub fn version(&self) -> u16 {"),
+        ("protocol.rs", "pub fn kind(&self) -> u8 {"),
+        ("protocol.rs", "pub fn body(&self) -> &[u8] {"),
+        ("protocol.rs", "pub fn to_bytes(&self) -> Vec<u8> {"),
+        ("protocol.rs", "pub prepare_request_flow {"),
+        ("protocol.rs", "pub enum PrepareRequestInput {"),
+        ("protocol.rs", "pub struct BoundRequest {"),
+        (
+            "protocol.rs",
+            "pub fn request(&self) -> &SignMessageRequest {",
+        ),
+        ("protocol.rs", "pub fn frame(&self) -> &Frame {"),
+        (
+            "protocol.rs",
+            "pub fn into_request(self) -> SignMessageRequest {",
+        ),
+        ("protocol.rs", "pub enum PrepareRequestOutcome {"),
+        (
+            "protocol.rs",
+            "pub fn terminal_state(&self) -> prepare_request_flow::State {",
+        ),
+        (
+            "protocol.rs",
+            "pub fn into_process_result(self) -> ProcessResult<SignMessageRequest> {",
+        ),
+        ("protocol.rs", "pub struct PrepareRequestTask;"),
+        ("protocol.rs", "pub fn new() -> Self {"),
+        (
+            "protocol.rs",
+            "pub fn prepare(&self, input: PrepareRequestInput) -> PrepareRequestOutcome {",
+        ),
+        ("protocol.rs", "pub decode_request_flow {"),
+        ("protocol.rs", "pub enum DecodeRequestOutcome {"),
+        (
+            "protocol.rs",
+            "pub fn terminal_state(&self) -> decode_request_flow::State {",
+        ),
+        ("protocol.rs", "pub fn error_code(&self) -> Option<WriteErrorCode> {"),
+        ("protocol.rs", "pub struct DecodeRequestTask;"),
+        ("protocol.rs", "pub fn new() -> Self {"),
+        (
+            "protocol.rs",
+            "pub fn decode_request(&self, version: u16, kind: u8, body: &[u8]) -> DecodeRequestOutcome {",
+        ),
+        ("protocol.rs", "pub encode_reply_flow {"),
+        ("protocol.rs", "pub enum SignReply {"),
+        ("protocol.rs", "pub enum EncodeReplyOutcome {"),
+        (
+            "protocol.rs",
+            "pub fn terminal_state(&self) -> encode_reply_flow::State {",
+        ),
+        ("protocol.rs", "pub fn error_code(&self) -> Option<WriteErrorCode> {"),
+        ("protocol.rs", "pub struct EncodeReplyTask;"),
+        ("protocol.rs", "pub fn new() -> Self {"),
+        (
+            "protocol.rs",
+            "pub fn encode_reply(&self, reply: &SignReply, max_frame_bytes: u32) -> EncodeReplyOutcome {",
+        ),
+        ("protocol.rs", "pub validate_reply_flow {"),
+        ("protocol.rs", "pub enum ValidateReplyExpectation {"),
+        ("protocol.rs", "pub enum ValidateReplyOutcome {"),
+        (
+            "protocol.rs",
+            "pub fn terminal_state(&self) -> validate_reply_flow::State {",
+        ),
+        ("protocol.rs", "pub fn error_code(&self) -> Option<WriteErrorCode> {"),
+        ("protocol.rs", "pub struct ValidateReplyTask;"),
+        ("protocol.rs", "pub fn new() -> Self {"),
+        ("protocol.rs", "pub fn validate_reply("),
     ]
     .into_iter()
     .map(|(file, text): (&str, &str)| (file.to_string(), text.to_string()))
@@ -153,38 +223,89 @@ fn signer_client_public_surface_matches_frozen_allowlist() {
     let lib = fs::read_to_string(source_root.join("lib.rs")).unwrap();
     assert!(lib.contains("compile_fail"));
     assert!(!lib.contains("pub mod control"));
-    let use_block = lib
-        .split_once("pub use client::{")
-        .expect("lib re-exports the frozen client surface")
-        .1
-        .split_once("};")
-        .expect("lib re-export block is terminated")
-        .0;
-    let mut exports: Vec<&str> = use_block
-        .split(',')
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .collect();
+    let mut exports: Vec<&str> = Vec::new();
+    let mut remaining = lib.as_str();
+    while let Some((_, tail)) = remaining.split_once("pub use ") {
+        let (block, rest) = tail
+            .split_once("};")
+            .expect("lib re-export block is terminated");
+        if let Some((_, names)) = block.split_once("::{") {
+            exports.extend(
+                names
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty()),
+            );
+        }
+        remaining = rest;
+    }
     exports.sort();
     assert_eq!(
         exports,
         vec![
+            "BoundRequest",
             "DEFAULT_IO_TIMEOUT",
-            "PrepareSignRequestTask",
+            "DecodeRequestOutcome",
+            "DecodeRequestTask",
+            "EncodeReplyOutcome",
+            "EncodeReplyTask",
+            "Frame",
+            "PrepareRequestInput",
+            "PrepareRequestOutcome",
+            "PrepareRequestTask",
+            "SignReply",
             "SignerClient",
             "SignerClientError",
-            "prepare_sign_request",
+            "ValidateReplyExpectation",
+            "ValidateReplyOutcome",
+            "ValidateReplyTask",
+            "decode_request_flow",
+            "encode_reply_flow",
+            "prepare_request_flow",
+            "validate_reply_flow",
         ],
-        "only the frozen plus additive v2 signer-client exports may be public"
+        "only the single v1 codec/binding operations and plus additive v2 signer-client exports may be public"
     );
     let client = fs::read_to_string(source_root.join("client.rs")).unwrap();
     let code = strip_comments(&client);
     assert!(
-        code.contains(concat!("pub struct ", "PrepareSignRequestTask")),
-        "task encapsulation type must remain public"
+        !code.contains(concat!("prepare_sign_request")),
+        "bare legacy prepare helper and task wrapper must stay withdrawn"
     );
     assert!(
-        code.contains(concat!("pub fn ", "prepare_sign_request")),
-        "legacy preparation helper remains frozen on the public surface"
+        !code.contains(concat!("PrepareSignRequestTask")),
+        "old descriptor task wrapper must stay withdrawn from signer-client"
+    );
+    let protocol = fs::read_to_string(source_root.join("protocol.rs")).unwrap();
+    let protocol_code = strip_comments(&protocol);
+    for required in [
+        concat!("pub struct ", "PrepareRequestTask;"),
+        concat!("pub struct ", "DecodeRequestTask;"),
+        concat!("pub struct ", "EncodeReplyTask;"),
+        concat!("pub struct ", "ValidateReplyTask;"),
+        concat!("pub fn ", "prepare("),
+        concat!("pub fn ", "decode_request("),
+        concat!("pub fn ", "encode_reply("),
+        concat!("pub fn ", "validate_reply("),
+    ] {
+        assert!(
+            protocol_code.contains(required),
+            "v1 codec/binding operation entry must be public: {required}"
+        );
+    }
+    for flow in [
+        concat!("pub ", "prepare_request_flow {"),
+        concat!("pub ", "decode_request_flow {"),
+        concat!("pub ", "encode_reply_flow {"),
+        concat!("pub ", "validate_reply_flow {"),
+    ] {
+        assert!(
+            protocol_code.contains(flow),
+            "closed operation machine must be declared: {flow}"
+        );
+    }
+    assert!(
+        protocol_code.matches("open {}").count() >= 4,
+        "every new operation machine must close open with an explicit empty open cell"
     );
 }

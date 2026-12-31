@@ -457,7 +457,7 @@ impl HostTasks for AuthorizedTasks {
     }
     fn position_signer_request(
         &mut self,
-        task: TaskDescriptor,
+        task: TaskKind,
         input: (UnsignedMessage, Rid, String),
     ) -> Result<SignMessageRequest, PositionError> {
         execution::prepare_signer_request(task, input)
@@ -860,7 +860,7 @@ fn formal_configuration_stays_closed_without_runtime_elevation() {
     assert_eq!(
         HostTasks::position_signer_request(
             &mut runner,
-            uniclaviger_component_task_contract::contracts::PrepareSignRequestTask::descriptor(),
+            uniclaviger_component_task_contract::contracts::TaskKind::PrepareSignRequest,
             (
                 message,
                 Rid(FIXED_REQUEST_ID.to_string()),
