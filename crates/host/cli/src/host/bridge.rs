@@ -33,7 +33,8 @@ use uniclaviger_evm::{
 use uniclaviger_signer_client::{SignerClient, SignerClientError};
 use uniclaviger_store::{LegacyCleanupPermission, LocalStore};
 use uniclaviger_tx_submit::{
-    SendFrozenOutcome, SendOutcome, SimulationDiagnostic, TxSubmitError, TxSubmitResultClass,
+    QuoteFeeOutcome, QuoteRentOutcome, ReadBlockhashOutcome, SendFrozenOutcome, SendOutcome,
+    SimulationDiagnostic, TxSubmitError, TxSubmitOutcome, TxSubmitResultClass,
 };
 
 #[path = "bridge_read.rs"]
@@ -289,6 +290,56 @@ impl BridgeRunConfig {
             status_poll_interval: Duration::ZERO,
         }
     }
+
+    fn schedule(&self) -> BridgeRuntimeSchedule {
+        BridgeRuntimeSchedule {
+            retry_policy: self.retry_policy,
+            status_poll: BridgeStatusPollSchedule {
+                max_attempts: self.status_max_attempts,
+                interval: self.status_poll_interval,
+            },
+            iris_wait: BridgeIrisWaitSchedule {
+                max_wait_ms: self.iris_max_wait_ms,
+                interval: self.iris_poll_interval,
+            },
+        }
+    }
+}
+
+/// Runtime-only status polling table: bounded attempts and interval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BridgeStatusPollSchedule {
+    max_attempts: usize,
+    interval: Duration,
+}
+
+/// Runtime-only Iris wait table: bounded wait deadline and poll interval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BridgeIrisWaitSchedule {
+    max_wait_ms: i64,
+    interval: Duration,
+}
+
+/// Runtime-only retry/backoff and polling schedule. Every attempt count,
+/// interval and deadline is derived here from `BridgeRunConfig`; no task
+/// machine state or plugin outcome carries scheduling fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BridgeRuntimeSchedule {
+    retry_policy: HostRetryPolicy,
+    status_poll: BridgeStatusPollSchedule,
+    iris_wait: BridgeIrisWaitSchedule,
+}
+
+impl BridgeRuntimeSchedule {
+    fn retry_delay(&self, retry_index: usize) -> Duration {
+        let shift = u32::try_from(retry_index.min(31)).unwrap_or(31);
+        let multiplier = 1u32.checked_shl(shift).unwrap_or(u32::MAX);
+        self.retry_policy
+            .initial_backoff()
+            .checked_mul(multiplier)
+            .unwrap_or_else(|| self.retry_policy.max_backoff())
+            .min(self.retry_policy.max_backoff())
+    }
 }
 
 /// Host retry decision for one single-endpoint EVM RPC outcome. The EVM plugin
@@ -444,6 +495,102 @@ pub(crate) fn legacy_record_cleanup_permission() -> LegacyCleanupPermission {
     LegacyCleanupPermission::Permitted
 }
 
+/// Single Host runtime retry loop shared by bridge EVM, Solana and Iris reads.
+/// Retry classification belongs to the Host retry tables; every attempt
+/// re-dispatches the same request on the same endpoint with the configured
+/// bounded backoff and the final typed outcome is returned unchanged.
+pub(crate) fn schedule_retry<T>(
+    config: &BridgeRunConfig,
+    sleeper: &dyn HostSleeper,
+    mut call: impl FnMut() -> T,
+    retry: impl Fn(&T) -> bool,
+) -> T {
+    let schedule = config.schedule();
+    let max_attempts = schedule.retry_policy.max_attempts();
+    let mut attempt = 1usize;
+    loop {
+        let outcome = call();
+        if !retry(&outcome) || attempt >= max_attempts {
+            return outcome;
+        }
+        sleeper.sleep(schedule.retry_delay(attempt - 1));
+        attempt += 1;
+    }
+}
+
+/// Single Host runtime status polling loop driven by the runtime polling table.
+/// Returns the first settled observation, or `None` when the pending attempt
+/// budget is exhausted.
+pub(crate) fn poll_with_schedule<T>(
+    config: &BridgeRunConfig,
+    sleeper: &dyn HostSleeper,
+    mut poll: impl FnMut() -> T,
+    pending: impl Fn(&T) -> bool,
+) -> Option<T> {
+    let schedule = config.schedule();
+    let max_attempts = schedule.status_poll.max_attempts;
+    let mut attempts = 0usize;
+    loop {
+        let observation = poll();
+        if !pending(&observation) {
+            return Some(observation);
+        }
+        attempts += 1;
+        if attempts >= max_attempts {
+            return None;
+        }
+        sleeper.sleep(schedule.status_poll.interval);
+    }
+}
+
+/// Bridge EVM read retry through the single runtime scheduler.
+pub(crate) fn retry_evm<O: EvmOutcomeInfo>(
+    deps: &BridgeDependencies<'_>,
+    call: impl FnMut() -> O,
+) -> O {
+    schedule_retry(&deps.config, deps.sleeper, call, |outcome| {
+        retry_evm_outcome(outcome.evm_result_class()).retries()
+    })
+}
+
+pub(crate) trait SolanaOutcomeClass {
+    fn result_class(&self) -> TxSubmitResultClass;
+}
+
+impl<T> SolanaOutcomeClass for TxSubmitOutcome<T> {
+    fn result_class(&self) -> TxSubmitResultClass {
+        self.result_class
+    }
+}
+
+impl SolanaOutcomeClass for ReadBlockhashOutcome {
+    fn result_class(&self) -> TxSubmitResultClass {
+        self.result_class
+    }
+}
+
+impl SolanaOutcomeClass for QuoteFeeOutcome {
+    fn result_class(&self) -> TxSubmitResultClass {
+        self.result_class
+    }
+}
+
+impl SolanaOutcomeClass for QuoteRentOutcome {
+    fn result_class(&self) -> TxSubmitResultClass {
+        self.result_class
+    }
+}
+
+/// Bridge Solana read retry through the single runtime scheduler.
+pub(crate) fn retry_solana<O: SolanaOutcomeClass>(
+    deps: &BridgeDependencies<'_>,
+    call: impl FnMut() -> O,
+) -> O {
+    schedule_retry(&deps.config, deps.sleeper, call, |outcome| {
+        retry_solana_outcome(outcome.result_class()).retries()
+    })
+}
+
 /// All injected dependencies for one bridge command Host invocation.
 pub struct BridgeDependencies<'a> {
     pub clock: &'a dyn HostClock,
@@ -515,27 +662,13 @@ pub(crate) fn iris_fee_facts(
     deps: &BridgeDependencies<'_>,
     route: BridgeRoute,
     mode: BridgeMode,
-) -> (
-    Fact<uniclaviger_cctp::CctpFeeBps>,
-    Fact<CctpUsdcAllowance>,
-    Option<u64>,
-) {
-    let mut retry_after = None;
-    let mut attempts = 0usize;
-    let schedule = loop {
-        let outcome = iris_read_fees(deps, route);
-        if let Some(retry) = outcome.retry_after_seconds {
-            retry_after = Some(retry);
-        }
-        if outcome.schedule.is_some() || attempts + 1 >= deps.config.retry_policy.max_attempts() {
-            break outcome;
-        }
-        attempts += 1;
-        deps.sleeper.sleep(bridge_read::retry_delay(
-            &deps.config,
-            attempts.saturating_sub(1),
-        ));
-    };
+) -> (Fact<uniclaviger_cctp::CctpFeeBps>, Fact<CctpUsdcAllowance>) {
+    let schedule = schedule_retry(
+        &deps.config,
+        deps.sleeper,
+        || iris_read_fees(deps, route),
+        |outcome| outcome.schedule.is_none(),
+    );
     let fee_bps = match schedule.schedule {
         Some(entry) => Fact::Known(if mode == BridgeMode::Fast {
             entry.fast_fee_bps
@@ -550,30 +683,20 @@ pub(crate) fn iris_fee_facts(
         })),
     };
     let allowance = if mode == BridgeMode::Fast {
-        let mut attempts = 0usize;
-        loop {
-            let outcome = iris_read_fast_allowance(deps);
-            if let Some(retry) = outcome.retry_after_seconds {
-                retry_after = Some(retry);
-            }
-            if outcome.allowance.is_some()
-                || attempts + 1 >= deps.config.retry_policy.max_attempts()
-            {
-                break match outcome.allowance {
-                    Some(value) => Fact::Known(value),
-                    None => Fact::Unknown(outcome.reason.unwrap_or_else(|| {
-                        bridge_read::unknown_reason(
-                            UnknownReasonCode::SourceUnavailable,
-                            "Iris Fast allowance is unavailable",
-                        )
-                    })),
-                };
-            }
-            attempts += 1;
-            deps.sleeper.sleep(bridge_read::retry_delay(
-                &deps.config,
-                attempts.saturating_sub(1),
-            ));
+        let outcome = schedule_retry(
+            &deps.config,
+            deps.sleeper,
+            || iris_read_fast_allowance(deps),
+            |outcome| outcome.allowance.is_none(),
+        );
+        match outcome.allowance {
+            Some(value) => Fact::Known(value),
+            None => Fact::Unknown(outcome.reason.unwrap_or_else(|| {
+                bridge_read::unknown_reason(
+                    UnknownReasonCode::SourceUnavailable,
+                    "Iris Fast allowance is unavailable",
+                )
+            })),
         }
     } else {
         Fact::Unknown(bridge_read::unknown_reason(
@@ -581,7 +704,7 @@ pub(crate) fn iris_fee_facts(
             "Standard mode does not use the Fast allowance",
         ))
     };
-    (fee_bps, allowance, retry_after)
+    (fee_bps, allowance)
 }
 
 /// Result of one Host-owned bounded Iris attestation wait.
@@ -639,6 +762,7 @@ pub(crate) fn query_iris_attestation_with_wait(
     allow_fallback: bool,
     accept_fallback: impl Fn(&IrisAttestationOutcome) -> bool,
 ) -> IrisAttestationQuery {
+    let schedule = deps.config.schedule();
     let runtime = RuntimeNow::new(deps.clock);
     let mut observed_now = runtime.now().max(start);
     loop {
@@ -673,10 +797,13 @@ pub(crate) fn query_iris_attestation_with_wait(
             IrisAttestationResultClass::Pending | IrisAttestationResultClass::RateLimited
         );
         let waited = effective_now.as_millis().saturating_sub(start.as_millis());
-        if !pending || waited >= deps.config.iris_max_wait_ms || deps.config.iris_max_wait_ms <= 0 {
+        if !pending
+            || waited >= schedule.iris_wait.max_wait_ms
+            || schedule.iris_wait.max_wait_ms <= 0
+        {
             return last;
         }
-        deps.sleeper.sleep(deps.config.iris_poll_interval);
+        deps.sleeper.sleep(schedule.iris_wait.interval);
         let after = runtime.now();
         if after.as_millis() <= effective_now.as_millis() {
             return last;

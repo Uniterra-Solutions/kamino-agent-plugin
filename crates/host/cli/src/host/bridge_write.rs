@@ -64,15 +64,15 @@ use super::bridge_read::{
     load_record_by_id, parse_observed_message, read_allowance_task, read_evm_transaction_nonce,
     read_fee_quote_task, read_nonce_task, read_receipt_task, read_solana_account,
     recipient_from_input, record_burn_expectation, resolve_observed_message,
-    resolve_recipient_address, resolve_record_evidence, resolved_effective_message_id, retry_evm,
-    retry_solana, solana_tx_config, verify_attested_message_binding, verify_network_task,
+    resolve_recipient_address, resolve_record_evidence, resolved_effective_message_id,
+    solana_tx_config, verify_attested_message_binding, verify_network_task,
 };
 use super::{
     BridgeDependencies, EvmOutcomeInfo, EvmResultOutcome, RuntimeNow, bridge_error,
     bridge_evm_diagnostics, bridge_simulation_diagnostics_from_tx_error,
     bridge_simulation_diagnostics_from_write_error, bridge_submit_solana_diagnostics, evm_error,
-    from_safe_result, legacy_record_cleanup_permission, query_iris_attestation_with_wait,
-    submit_raw_task, tx_error,
+    from_safe_result, legacy_record_cleanup_permission, poll_with_schedule,
+    query_iris_attestation_with_wait, retry_evm, retry_solana, submit_raw_task, tx_error,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2767,33 +2767,30 @@ fn execute_task_with_ops<O: StepExecutionOps>(
             }
             BridgeTaskStep::NextTask(requirement) => {
                 // One logical requirement event reads the runtime clock once.
-                // Status polling owns its observation sampling point after
-                // the bounded poll loop; every other requirement samples at
-                // the requirement boundary before dispatch.
+                // The runtime status polling table owns observation retries
+                // and intervals; every other requirement samples at the
+                // requirement boundary before dispatch.
                 let status_observation = match &requirement {
                     BridgeTaskRequirement::CheckStepStatus { step: _, tx } => {
-                        let mut attempts = 0usize;
-                        Some(loop {
-                            let observed = ops.poll_status(deps, &task, tx);
-                            if observed.kind != StepOutcomeKind::Pending {
-                                break observed;
-                            }
-                            attempts += 1;
-                            if attempts >= deps.config.status_max_attempts {
-                                break StatusObservation {
-                                    kind: StepOutcomeKind::Unknown,
-                                    message_id: None,
-                                    verified: None,
-                                    error: Some(bridge_error(
-                                        BridgeErrorCode::SubmitUnknown,
-                                        BridgeStage::Submit,
-                                        true,
-                                        "query the submitted transaction status later; never re-burn",
-                                    )),
-                                };
-                            }
-                            deps.sleeper.sleep(deps.config.status_poll_interval);
-                        })
+                        let config = deps.config;
+                        let sleeper = deps.sleeper;
+                        let observed = poll_with_schedule(
+                            &config,
+                            sleeper,
+                            || ops.poll_status(deps, &task, tx),
+                            |observation| observation.kind == StepOutcomeKind::Pending,
+                        );
+                        Some(observed.unwrap_or_else(|| StatusObservation {
+                            kind: StepOutcomeKind::Unknown,
+                            message_id: None,
+                            verified: None,
+                            error: Some(bridge_error(
+                                BridgeErrorCode::SubmitUnknown,
+                                BridgeStage::Submit,
+                                true,
+                                "query the submitted transaction status later; never re-burn",
+                            )),
+                        }))
                     }
                     _ => None,
                 };

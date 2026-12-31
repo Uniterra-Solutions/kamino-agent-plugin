@@ -950,6 +950,92 @@ fn bridge_preview_nonce_and_evm_nonce_request_have_single_runtime_entries() {
 }
 
 #[test]
+fn bridge_polling_tables_and_retry_scheduling_live_only_in_host_runtime() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let host_src = root.join("src/host");
+    let bridge = std::fs::read_to_string(host_src.join("bridge.rs")).unwrap();
+    for required in [
+        "pub struct BridgeRunConfig {",
+        "pub iris_max_wait_ms: i64,",
+        "pub iris_poll_interval: Duration,",
+        "pub status_max_attempts: usize,",
+        "pub status_poll_interval: Duration,",
+        "iris_max_wait_ms: 300_000,",
+        "iris_poll_interval: Duration::from_secs(5),",
+        "status_max_attempts: 3,",
+        "status_poll_interval: Duration::from_millis(500),",
+        "fn schedule_retry<T>(",
+        "fn poll_with_schedule<T>(",
+        "pub(crate) fn retry_evm<",
+        "pub(crate) fn retry_solana<",
+        "pub(crate) fn query_iris_attestation_with_wait(",
+    ] {
+        assert!(
+            bridge.contains(required),
+            "host/bridge.rs must own the runtime polling table and retry schedule: {required}"
+        );
+    }
+    for entry in ["bridge_read.rs", "bridge_write.rs"] {
+        let source = std::fs::read_to_string(host_src.join(entry)).unwrap();
+        for forbidden in [
+            "iris_max_wait_ms",
+            "iris_poll_interval",
+            "status_max_attempts",
+            "status_poll_interval",
+            "retry_policy.max_attempts()",
+            "sleeper.sleep(",
+            "from_millis(500)",
+            "from_secs(5)",
+        ] {
+            assert!(
+                !source.contains(forbidden),
+                "{entry} must consume the runtime polling/retry schedule, not {forbidden:?}"
+            );
+        }
+    }
+    let component = root.join("../../components/bridge-transfer/src");
+    for entry in ["task.rs", "status.rs"] {
+        let source = std::fs::read_to_string(component.join(entry)).unwrap();
+        for forbidden in [
+            "std::time",
+            "Duration",
+            "sleep(",
+            "backoff",
+            "retry_policy",
+            "status_max_attempts",
+            "status_poll_interval",
+            "iris_max_wait_ms",
+            "iris_poll_interval",
+        ] {
+            assert!(
+                !source.contains(forbidden),
+                "component {entry} must keep scheduling out of machine state: {forbidden:?}"
+            );
+        }
+    }
+    let cctp = root.join("../../plugins/cctp/src");
+    for entry in ["task.rs", "iris.rs"] {
+        let source = std::fs::read_to_string(cctp.join(entry)).unwrap();
+        for forbidden in [
+            "std::time",
+            "Duration",
+            "sleep(",
+            "backoff",
+            "retry_policy",
+            "status_max_attempts",
+            "status_poll_interval",
+            "iris_max_wait_ms",
+            "iris_poll_interval",
+        ] {
+            assert!(
+                !source.contains(forbidden),
+                "cctp {entry} must keep scheduling out of machine state/outcomes: {forbidden:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn approve_write_step_and_broadcast_operations_own_host_boundaries() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/host");
     let bridge = std::fs::read_to_string(root.join("bridge.rs")).unwrap();
