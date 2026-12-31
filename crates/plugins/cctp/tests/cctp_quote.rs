@@ -7,17 +7,14 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 use uniclaviger_cctp::{
-    CctpErrorCode, CctpFeeBps, CctpModeInput, CctpModeResult, CctpQuoteInput,
-    CctpQuoteResultClass, CctpQuoteTask, CctpUsdcAllowance, IrisAttestationTask, IrisConfig,
-    IrisHttpRequest, IrisHttpResponse, IrisHttpTransport, IrisTransportError,
+    CctpFeeBps, CctpModeInput, CctpModeResult, CctpQuoteInput, CctpQuoteTask,
+    CctpUsdcAllowance, IrisAttestationTask, IrisConfig, IrisHttpRequest, IrisHttpResponse,
+    IrisHttpTransport, IrisTransportError,
 };
 use uniclaviger_data::bridge::{
     BridgeChain, BridgeMode, BridgeRoute, Fact, UnknownReason, UnknownReasonCode, UsdcAmount,
     UsdcFee,
 };
-use uniclaviger_data::shapes::Timestamp;
-
-const QUOTED_AT: i64 = 1_700_000_000_000;
 
 fn fixture_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../fixtures/bridge")
@@ -157,15 +154,12 @@ fn iris_fee_and_allowance_endpoints_feed_quote_inputs() {
 fn quote_vectors_match_every_accept_boundary_and_reject_reason() {
     let fixture = load_json("quotes/cctp-quotes.json");
     let task = CctpQuoteTask::new();
-    let allowance = allowance_units();
     let mut accepts = 0;
     let mut rejects = 0;
     for vector in fixture["vectors"].as_array().unwrap() {
         let id = vector["id"].as_str().unwrap();
         let value = &vector["value"];
         let case_kind = value["caseKind"].as_str().unwrap();
-        let route = route_from_id(value["routeId"].as_str().unwrap());
-        let mode = mode_from_str(value["requestedMode"].as_str().unwrap());
         let expected = &value["expected"];
         let expected_reason = expected["reasonCode"].as_str();
         match case_kind {
@@ -176,23 +170,13 @@ fn quote_vectors_match_every_accept_boundary_and_reject_reason() {
                 let fee_bps_case = Fact::Known(
                     CctpFeeBps::parse(value["feeBps"].as_str().unwrap()).expect("fee bps"),
                 );
-                let fast_allowance = if mode == BridgeMode::Fast {
-                    Fact::Known(CctpUsdcAllowance::from_base_units(allowance))
-                } else {
-                    Fact::Known(CctpUsdcAllowance::from_base_units(0))
-                };
                 let outcome = task.quote(&CctpQuoteInput {
-                    route,
                     amount,
-                    mode,
                     fee_bps: fee_bps_case,
-                    fast_allowance,
-                    quoted_at: Timestamp::from_millis(QUOTED_AT),
                 });
-                assert_eq!(outcome.result_class, CctpQuoteResultClass::Quoted, "{id}");
                 assert_eq!(
                     outcome.terminal,
-                    cctp_quote_flow_state_quoted(),
+                    cctp_quote_flow_state_terms(),
                     "{id}: terminal"
                 );
                 assert_eq!(
@@ -205,11 +189,11 @@ fn quote_vectors_match_every_accept_boundary_and_reject_reason() {
                     Some(value["feeBps"].as_str().unwrap()),
                     "{id}: fee bps"
                 );
-                assert_eq!(outcome.route, route);
-                assert_eq!(outcome.amount, amount);
-                assert_eq!(outcome.mode, mode);
-                assert_eq!(outcome.quoted_at, Timestamp::from_millis(QUOTED_AT));
-                assert!(outcome.error_code.is_none());
+                assert_eq!(
+                    outcome.protocol_fee_base_units,
+                    Some(u64_field(value, "protocolFeeBaseUnits")),
+                    "{id}: protocol fee units"
+                );
                 assert!(expected_reason.is_none());
             }
             "reject" => {
@@ -235,18 +219,16 @@ fn quote_vectors_match_every_accept_boundary_and_reject_reason() {
                         // protocol fee terms for the same exact fixture input.
                         let amount = UsdcAmount::new(u64_field(value, "amountBaseUnits")).unwrap();
                         let outcome = task.quote(&CctpQuoteInput {
-                            route,
                             amount,
-                            mode,
                             fee_bps: Fact::Known(
                                 CctpFeeBps::parse(value["feeBps"].as_str().unwrap()).unwrap(),
                             ),
-                            fast_allowance: Fact::Known(CctpUsdcAllowance::from_base_units(
-                                allowance,
-                            )),
-                            quoted_at: Timestamp::from_millis(QUOTED_AT),
                         });
-                        assert_eq!(outcome.result_class, CctpQuoteResultClass::Quoted, "{id}");
+                        assert_eq!(
+                            outcome.terminal,
+                            cctp_quote_flow_state_terms(),
+                            "{id}"
+                        );
                         assert_eq!(
                             outcome.protocol_fee_base_units,
                             Some(u64_field(value, "protocolFeeBaseUnits")),
@@ -254,46 +236,25 @@ fn quote_vectors_match_every_accept_boundary_and_reject_reason() {
                         );
                     }
                     "FastAllowanceInsufficient" => {
+                        // Fast allowance policy moved to bridge-transfer
+                        // QuoteTransfer; cctp still computes the same protocol
+                        // fee terms for this fixture input.
                         let amount = UsdcAmount::new(u64_field(value, "amountBaseUnits")).unwrap();
-                        let available = value["fastAllowance"]["allowanceBaseUnits"]
-                            .as_str()
-                            .unwrap()
-                            .parse::<u64>()
-                            .unwrap();
                         let outcome = task.quote(&CctpQuoteInput {
-                            route,
                             amount,
-                            mode,
                             fee_bps: Fact::Known(
                                 CctpFeeBps::parse(value["feeBps"].as_str().unwrap()).unwrap(),
                             ),
-                            fast_allowance: Fact::Known(CctpUsdcAllowance::from_base_units(
-                                available,
-                            )),
-                            quoted_at: Timestamp::from_millis(QUOTED_AT),
                         });
                         assert_eq!(
-                            outcome.result_class,
-                            CctpQuoteResultClass::FastAllowanceInsufficient,
+                            outcome.terminal,
+                            cctp_quote_flow_state_terms(),
                             "{id}"
                         );
                         assert_eq!(
-                            outcome.error_code,
-                            Some(CctpErrorCode::FastAllowanceInsufficient)
-                        );
-                        let expected_alternatives: Vec<String> = value["alternatives"]
-                            .as_array()
-                            .unwrap()
-                            .iter()
-                            .map(|entry| entry.as_str().unwrap().to_string())
-                            .collect();
-                        assert_eq!(outcome.alternatives, expected_alternatives);
-                        assert!(outcome.re_quote_allowed);
-                        assert!(
-                            outcome
-                                .missing_reasons
-                                .iter()
-                                .any(|reason| reason.field() == "fastAllowance")
+                            outcome.protocol_fee_base_units,
+                            Some(u64_field(value, "protocolFeeBaseUnits")),
+                            "{id}"
                         );
                     }
                     "ProtocolFeeUnknown" => {
@@ -308,17 +269,10 @@ fn quote_vectors_match_every_accept_boundary_and_reject_reason() {
                         )
                         .unwrap();
                         let outcome = task.quote(&CctpQuoteInput {
-                            route,
                             amount,
-                            mode,
                             fee_bps: Fact::Unknown(unknown),
-                            fast_allowance: Fact::Known(CctpUsdcAllowance::from_base_units(
-                                allowance,
-                            )),
-                            quoted_at: Timestamp::from_millis(QUOTED_AT),
                         });
-                        assert_eq!(outcome.result_class, CctpQuoteResultClass::FeeUnknown);
-                        assert_eq!(outcome.error_code, Some(CctpErrorCode::ProtocolFeeUnknown));
+                        assert_eq!(outcome.terminal, cctp_quote_flow_state_fee_unknown());
                         assert!(outcome.protocol_fee.known().is_none());
                         assert_eq!(
                             outcome
@@ -327,19 +281,8 @@ fn quote_vectors_match_every_accept_boundary_and_reject_reason() {
                                 .map(|reason| reason.message().to_string()),
                             Some(failure)
                         );
+                        assert_eq!(outcome.fee_bps, None);
                         assert_eq!(outcome.protocol_fee_base_units, None);
-                        assert!(
-                            outcome
-                                .missing_reasons
-                                .iter()
-                                .any(|reason| reason.field() == "protocolFeeBaseUnits")
-                        );
-                        assert!(
-                            outcome
-                                .missing_reasons
-                                .iter()
-                                .any(|reason| reason.field() == "minReceivedBaseUnits")
-                        );
                     }
                     other => panic!("{id}: unhandled reject reason {other}"),
                 }
@@ -368,10 +311,10 @@ fn quote_vectors_match_every_accept_boundary_and_reject_reason() {
                 assert!(result.mode_mismatch);
                 assert_eq!(
                     result.mismatch_code,
-                    Some(CctpErrorCode::RequestedFastActualStandard)
+                    Some(uniclaviger_cctp::CctpErrorCode::RequestedFastActualStandard)
                 );
                 assert_eq!(
-                    result.mismatch_code.map(CctpErrorCode::as_str),
+                    result.mismatch_code.map(uniclaviger_cctp::CctpErrorCode::as_str),
                     expected_reason
                 );
                 assert!(result.must_report_both_modes);
@@ -394,63 +337,56 @@ fn quote_vectors_match_every_accept_boundary_and_reject_reason() {
     assert_eq!(rejects, 8, "all quote reject vectors covered");
 }
 
-fn cctp_quote_flow_state_quoted() -> uniclaviger_cctp::cctp_quote_flow::State {
-    uniclaviger_cctp::cctp_quote_flow::State::Quoted
+fn cctp_quote_flow_state_terms() -> uniclaviger_cctp::cctp_quote_flow::State {
+    uniclaviger_cctp::cctp_quote_flow::State::Terms
+}
+
+fn cctp_quote_flow_state_fee_unknown() -> uniclaviger_cctp::cctp_quote_flow::State {
+    uniclaviger_cctp::cctp_quote_flow::State::FeeUnknown
 }
 
 #[test]
 fn standard_quote_is_zero_fee_without_allowance_and_fast_unknown_allowance_stops() {
+    // Standard/Fast mode choice, Fast allowance capacity and unknown-cost
+    // outcome policy moved to bridge-transfer QuoteTransfer; cctp owns only
+    // the protocol fee terms calculation, which never fills an unknown rate
+    // with zero and computes a zero fee from a zero rate.
     let task = CctpQuoteTask::new();
-    let route = route_from_id("ethereum-mainnet->solana-mainnet-beta");
     let amount = UsdcAmount::new(100_000_000).unwrap();
-    let standard = task.quote(&CctpQuoteInput {
-        route,
+    let zero = task.quote(&CctpQuoteInput {
         amount,
-        mode: BridgeMode::Standard,
-        fee_bps: Fact::Unknown(
-            UnknownReason::new(UnknownReasonCode::NotApplicable, "standard is zero fee").unwrap(),
-        ),
-        fast_allowance: Fact::Unknown(
-            UnknownReason::new(UnknownReasonCode::NotApplicable, "standard is zero fee").unwrap(),
-        ),
-        quoted_at: Timestamp::from_millis(QUOTED_AT),
+        fee_bps: Fact::Known(CctpFeeBps::parse("0").unwrap()),
     });
-    assert_eq!(standard.result_class, CctpQuoteResultClass::Quoted);
+    assert_eq!(zero.terminal, cctp_quote_flow_state_terms());
     assert_eq!(
-        standard.protocol_fee.known().map(|fee| fee.base_units()),
+        zero.protocol_fee.known().map(|fee| fee.base_units()),
         Some(0)
     );
+    assert_eq!(zero.protocol_fee_base_units, Some(0));
+    assert_eq!(zero.fee_bps.as_ref().map(CctpFeeBps::as_str), Some("0"));
 
-    let fast_unknown_allowance = task.quote(&CctpQuoteInput {
-        route,
+    let unknown_reason =
+        UnknownReason::new(UnknownReasonCode::RateLimited, "fee schedule rate limited").unwrap();
+    let unknown = task.quote(&CctpQuoteInput {
         amount,
-        mode: BridgeMode::Fast,
-        fee_bps: Fact::Known(CctpFeeBps::parse("1").unwrap()),
-        fast_allowance: Fact::Unknown(
-            UnknownReason::new(UnknownReasonCode::RateLimited, "allowance rate limited").unwrap(),
-        ),
-        quoted_at: Timestamp::from_millis(QUOTED_AT),
+        fee_bps: Fact::Unknown(unknown_reason.clone()),
     });
+    assert_eq!(unknown.terminal, cctp_quote_flow_state_fee_unknown());
+    assert!(unknown.protocol_fee.known().is_none());
     assert_eq!(
-        fast_unknown_allowance.result_class,
-        CctpQuoteResultClass::ReQuoteRequired
-    );
-    assert_eq!(
-        fast_unknown_allowance.error_code,
-        Some(CctpErrorCode::QuoteUnavailable)
-    );
-    assert!(fast_unknown_allowance.re_quote_allowed);
-    assert!(
-        fast_unknown_allowance
-            .missing_reasons
-            .iter()
-            .any(|reason| reason.field() == "fastAllowance")
-    );
-    assert_eq!(
-        fast_unknown_allowance
+        unknown
             .protocol_fee
-            .known()
-            .map(|fee| fee.base_units()),
-        Some(10_000)
+            .unknown_reason()
+            .map(|reason| reason.message().to_string()),
+        Some("fee schedule rate limited".to_string())
     );
+    assert_eq!(unknown.protocol_fee_base_units, None);
+    assert_eq!(unknown.fee_bps, None);
+
+    let fast_terms = task.quote(&CctpQuoteInput {
+        amount,
+        fee_bps: Fact::Known(CctpFeeBps::parse("1").unwrap()),
+    });
+    assert_eq!(fast_terms.terminal, cctp_quote_flow_state_terms());
+    assert_eq!(fast_terms.protocol_fee_base_units, Some(10_000));
 }

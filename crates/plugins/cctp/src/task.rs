@@ -1,16 +1,17 @@
 //! CCTP V2 plugin task machines and declared public input/answer types.
 //!
 //! The plugin exposes four small task handles: protocol constants, protocol
-//! fee/rate quote computation, burn-message binding/proof checks and Iris
+//! fee terms calculation, burn-message binding/proof checks and Iris
 //! attestation queries over an injected HTTP transport. Amount/fee-bound policy
-//! belongs to the bridge-transfer CheckProtocolAmount operation. It never builds or signs transactions,
-//! never broadcasts, never reads a clock directly and never depends on another
-//! plugin.
+//! belongs to the bridge-transfer CheckProtocolAmount operation and quote mode,
+//! Fast capacity, bounds and unknown-cost policy to QuoteTransfer. It never
+//! builds or signs transactions, never broadcasts, never reads a clock directly
+//! and never depends on another plugin.
 
 use std::fmt;
 
 use uniclaviger_data::bridge::{
-    BridgeChain, BridgeFieldReason, BridgeMode, BridgeRoute, BridgeSimulationDiagnostics,
+    BridgeChain, BridgeMode, BridgeRoute, BridgeSimulationDiagnostics,
     CctpDomain, Fact, IrisAttestation, MessageId, NativeUsdcAsset, UnknownReason, UsdcAmount,
     UsdcFee,
 };
@@ -23,56 +24,40 @@ use crate::message;
 use crate::quote;
 
 machine! {
-    /// Standard/Fast protocol quote state machine: protocol fee resolution,
-    /// allowance gate and terminal quote class. Amount/fee-bound policy is
-    /// answered by the bridge-transfer CheckProtocolAmount operation; product
-    /// route permission is answered only by the bridge-transfer ListRoutes
-    /// operation.
+    /// Protocol fee terms state machine: accepted fee-rate fact and amount
+    /// resolve the protocol fee fact (known fee, explicit unknown reason or
+    /// invalid fee arithmetic). Standard/Fast mode, Fast allowance capacity,
+    /// bounds and unknown-cost outcomes live in the bridge-transfer
+    /// QuoteTransfer operation; product route permission lives in ListRoutes.
     pub cctp_quote_flow {
         initial: Accepted;
-        states { Accepted, ResolvingFee, CheckingAllowance, Finalizing }
-        terminal {
-            Quoted, Refused, FeeUnknown, FastAllowanceInsufficient, ReQuoteRequired
-        }
+        states { Accepted, Calculating, Finalizing }
+        terminal { Terms, FeeUnknown, InvalidFee }
         events {
-            Begin,
-            StandardFee, StandardReady, FastFeeKnown, FastFeeUnknown, FeeInvalid,
-            AllowanceSufficient, AllowanceInsufficient, AllowanceUnknown,
-            Finalize, ReachQuoted, ReachRefused, ReachFeeUnknown,
-            ReachFastAllowanceInsufficient, ReachReQuoteRequired
+            Begin, FeeKnown, FeeAbsent, FeeInvalid,
+            Finalize, ReachTerms, ReachFeeUnknown, ReachInvalidFee
         }
         open {}
         transitions {
             Accepted {
-                Begin => ResolvingFee,
+                Begin => Calculating,
             }
-            ResolvingFee {
-                StandardFee => CheckingAllowance,
-                FastFeeKnown => CheckingAllowance,
-                FastFeeUnknown => Finalizing,
+            Calculating {
+                FeeKnown => Finalizing,
+                FeeAbsent => Finalizing,
                 FeeInvalid => Finalizing,
-            }
-            CheckingAllowance {
-                StandardReady => Finalizing,
-                FeeInvalid => Finalizing,
-                AllowanceSufficient => Finalizing,
-                AllowanceInsufficient => Finalizing,
-                AllowanceUnknown => Finalizing,
             }
             Finalizing {
                 Finalize => Finalizing,
-                ReachQuoted => Quoted,
-                ReachRefused => Refused,
+                ReachTerms => Terms,
                 ReachFeeUnknown => FeeUnknown,
-                ReachFastAllowanceInsufficient => FastAllowanceInsufficient,
-                ReachReQuoteRequired => ReQuoteRequired,
+                ReachInvalidFee => InvalidFee,
             }
         }
         reject {
-            Accepted { StandardFee, StandardReady, FastFeeKnown, FastFeeUnknown, FeeInvalid, AllowanceSufficient, AllowanceInsufficient, AllowanceUnknown, Finalize, ReachQuoted, ReachRefused, ReachFeeUnknown, ReachFastAllowanceInsufficient, ReachReQuoteRequired }
-            ResolvingFee { Begin, StandardReady, AllowanceSufficient, AllowanceInsufficient, AllowanceUnknown, Finalize, ReachQuoted, ReachRefused, ReachFeeUnknown, ReachFastAllowanceInsufficient, ReachReQuoteRequired }
-            CheckingAllowance { Begin, StandardFee, FastFeeKnown, FastFeeUnknown, Finalize, ReachQuoted, ReachRefused, ReachFeeUnknown, ReachFastAllowanceInsufficient, ReachReQuoteRequired }
-            Finalizing { Begin, StandardFee, StandardReady, FastFeeKnown, FastFeeUnknown, FeeInvalid, AllowanceSufficient, AllowanceInsufficient, AllowanceUnknown }
+            Accepted { FeeKnown, FeeAbsent, FeeInvalid, Finalize, ReachTerms, ReachFeeUnknown, ReachInvalidFee }
+            Calculating { Begin, Finalize, ReachTerms, ReachFeeUnknown, ReachInvalidFee }
+            Finalizing { Begin, FeeKnown, FeeAbsent, FeeInvalid }
         }
     }
 }
@@ -180,8 +165,6 @@ pub enum CctpErrorCode {
     InvalidLength,
     InvalidHex,
     MessageMismatch,
-    ProtocolFeeUnknown,
-    FastAllowanceInsufficient,
     QuoteUnavailable,
     RequestedFastActualStandard,
     ProofForDifferentTransfer,
@@ -214,8 +197,6 @@ impl CctpErrorCode {
             CctpErrorCode::InvalidLength => "InvalidLength",
             CctpErrorCode::InvalidHex => "InvalidHex",
             CctpErrorCode::MessageMismatch => "MessageMismatch",
-            CctpErrorCode::ProtocolFeeUnknown => "ProtocolFeeUnknown",
-            CctpErrorCode::FastAllowanceInsufficient => "FastAllowanceInsufficient",
             CctpErrorCode::QuoteUnavailable => "QuoteUnavailable",
             CctpErrorCode::RequestedFastActualStandard => "RequestedFastActualStandard",
             CctpErrorCode::ProofForDifferentTransfer => "ProofForDifferentTransfer",
@@ -402,89 +383,22 @@ impl CctpUsdcAllowance {
     }
 }
 
-/// Input for one Standard/Fast CCTP protocol quote.
+/// Input for one CCTP protocol fee terms calculation from injected fee-rate
+/// facts and the exact checked transfer amount.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CctpQuoteInput {
-    pub route: BridgeRoute,
     pub amount: UsdcAmount,
-    pub mode: BridgeMode,
     pub fee_bps: Fact<CctpFeeBps>,
-    pub fast_allowance: Fact<CctpUsdcAllowance>,
-    pub quoted_at: Timestamp,
 }
 
-/// Terminal quote result classes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum CctpQuoteResultClass {
-    Quoted,
-    Refused,
-    FeeUnknown,
-    FastAllowanceInsufficient,
-    ReQuoteRequired,
-}
-
-impl CctpQuoteResultClass {
-    pub fn terminal_state(self) -> cctp_quote_flow::State {
-        match self {
-            Self::Quoted => cctp_quote_flow::State::Quoted,
-            Self::Refused => cctp_quote_flow::State::Refused,
-            Self::FeeUnknown => cctp_quote_flow::State::FeeUnknown,
-            Self::FastAllowanceInsufficient => cctp_quote_flow::State::FastAllowanceInsufficient,
-            Self::ReQuoteRequired => cctp_quote_flow::State::ReQuoteRequired,
-        }
-    }
-
-    pub fn from_terminal(state: cctp_quote_flow::State) -> Option<Self> {
-        match state {
-            cctp_quote_flow::State::Quoted => Some(Self::Quoted),
-            cctp_quote_flow::State::Refused => Some(Self::Refused),
-            cctp_quote_flow::State::FeeUnknown => Some(Self::FeeUnknown),
-            cctp_quote_flow::State::FastAllowanceInsufficient => {
-                Some(Self::FastAllowanceInsufficient)
-            }
-            cctp_quote_flow::State::ReQuoteRequired => Some(Self::ReQuoteRequired),
-            _ => None,
-        }
-    }
-}
-
-/// Internal transfer shape from quote computation to the public outcome.
-pub(crate) struct CctpQuoteOutcomeFields {
-    pub(crate) result_class: CctpQuoteResultClass,
-    pub(crate) route: BridgeRoute,
-    pub(crate) amount: UsdcAmount,
-    pub(crate) mode: BridgeMode,
-    pub(crate) requested_mode: BridgeMode,
-    pub(crate) protocol_fee: Fact<UsdcFee>,
-    pub(crate) fee_bps: Option<CctpFeeBps>,
-    pub(crate) protocol_fee_base_units: Option<u64>,
-    pub(crate) quoted_at: Timestamp,
-    pub(crate) error_code: Option<CctpErrorCode>,
-    pub(crate) missing_reasons: Vec<BridgeFieldReason>,
-    pub(crate) alternatives: Vec<String>,
-    pub(crate) re_quote_allowed: bool,
-    pub(crate) mode_result: Option<CctpModeResult>,
-}
-
-/// Complete Standard/Fast quote outcome with every numeric field separated
-/// from unknown facts; missing values are never filled with zero.
+/// Protocol fee terms outcome: known fee, explicit unknown reason passthrough
+/// or invalid fee arithmetic. Missing values are never filled with zero.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CctpQuoteOutcome {
     pub terminal: cctp_quote_flow::State,
-    pub result_class: CctpQuoteResultClass,
-    pub route: BridgeRoute,
-    pub amount: UsdcAmount,
-    pub mode: BridgeMode,
-    pub requested_mode: BridgeMode,
     pub protocol_fee: Fact<UsdcFee>,
     pub fee_bps: Option<CctpFeeBps>,
     pub protocol_fee_base_units: Option<u64>,
-    pub quoted_at: Timestamp,
-    pub error_code: Option<CctpErrorCode>,
-    pub missing_reasons: Vec<BridgeFieldReason>,
-    pub alternatives: Vec<String>,
-    pub re_quote_allowed: bool,
-    pub mode_result: Option<CctpModeResult>,
 }
 
 /// Input for classifying a submitted message's requested versus actual mode.
@@ -858,7 +772,7 @@ impl CctpProtocolTask {
     }
 }
 
-/// Standard/Fast quote and post-submit mode result task.
+/// Protocol fee terms calculation and post-submit mode result task.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CctpQuoteTask;
 
@@ -868,24 +782,13 @@ impl CctpQuoteTask {
     }
 
     pub fn quote(&self, input: &CctpQuoteInput) -> CctpQuoteOutcome {
-        let fields = quote::draft_to_fields(quote::compute_quote(input));
-        let terminal = drive_quote_flow(input.mode, fields.result_class, fields.error_code);
+        let draft = quote::compute_quote(input);
+        let terminal = drive_quote_flow(draft.result_class);
         CctpQuoteOutcome {
             terminal,
-            result_class: fields.result_class,
-            route: fields.route,
-            amount: fields.amount,
-            mode: fields.mode,
-            requested_mode: fields.requested_mode,
-            protocol_fee: fields.protocol_fee,
-            fee_bps: fields.fee_bps,
-            protocol_fee_base_units: fields.protocol_fee_base_units,
-            quoted_at: fields.quoted_at,
-            error_code: fields.error_code,
-            missing_reasons: fields.missing_reasons,
-            alternatives: fields.alternatives,
-            re_quote_allowed: fields.re_quote_allowed,
-            mode_result: fields.mode_result,
+            protocol_fee: draft.protocol_fee,
+            fee_bps: draft.fee_bps,
+            protocol_fee_base_units: draft.protocol_fee_base_units,
         }
     }
 
@@ -1039,50 +942,23 @@ fn advance_quote(
         .unwrap_or_else(|| panic!("cctp_quote_flow has no cell from {state:?} on {event:?}"))
 }
 
-fn drive_quote_flow(
-    mode: BridgeMode,
-    result_class: CctpQuoteResultClass,
-    _error_code: Option<CctpErrorCode>,
-) -> cctp_quote_flow::State {
+fn drive_quote_flow(class: quote::QuoteTermsClass) -> cctp_quote_flow::State {
+    use quote::QuoteTermsClass as C;
     let mut state = cctp_quote_flow::State::Accepted;
     state = advance_quote(state, cctp_quote_flow::Event::Begin);
-    if mode == BridgeMode::Standard {
-        state = advance_quote(state, cctp_quote_flow::Event::StandardFee);
-        if result_class == CctpQuoteResultClass::Quoted {
-            state = advance_quote(state, cctp_quote_flow::Event::StandardReady);
-        } else {
-            state = advance_quote(state, cctp_quote_flow::Event::FeeInvalid);
-        }
-    } else if result_class == CctpQuoteResultClass::FeeUnknown {
-        state = advance_quote(state, cctp_quote_flow::Event::FastFeeUnknown);
-    } else if result_class == CctpQuoteResultClass::Refused {
-        state = advance_quote(state, cctp_quote_flow::Event::FastFeeKnown);
-        state = advance_quote(state, cctp_quote_flow::Event::FeeInvalid);
-    } else {
-        state = advance_quote(state, cctp_quote_flow::Event::FastFeeKnown);
-        state = match result_class {
-            CctpQuoteResultClass::Quoted => {
-                advance_quote(state, cctp_quote_flow::Event::AllowanceSufficient)
-            }
-            CctpQuoteResultClass::FastAllowanceInsufficient => {
-                advance_quote(state, cctp_quote_flow::Event::AllowanceInsufficient)
-            }
-            _ => advance_quote(state, cctp_quote_flow::Event::AllowanceUnknown),
-        };
-    }
-    state = advance_quote(state, cctp_quote_flow::Event::Finalize);
-    let reach = match result_class {
-        CctpQuoteResultClass::Quoted => cctp_quote_flow::Event::ReachQuoted,
-        CctpQuoteResultClass::Refused => cctp_quote_flow::Event::ReachRefused,
-        CctpQuoteResultClass::FeeUnknown => cctp_quote_flow::Event::ReachFeeUnknown,
-        CctpQuoteResultClass::FastAllowanceInsufficient => {
-            cctp_quote_flow::Event::ReachFastAllowanceInsufficient
-        }
-        CctpQuoteResultClass::ReQuoteRequired => cctp_quote_flow::Event::ReachReQuoteRequired,
+    let fee_event = match class {
+        C::Terms => cctp_quote_flow::Event::FeeKnown,
+        C::FeeUnknown => cctp_quote_flow::Event::FeeAbsent,
+        C::InvalidFee => cctp_quote_flow::Event::FeeInvalid,
     };
-    let terminal = advance_quote(state, reach);
-    debug_assert_eq!(terminal, result_class.terminal_state());
-    terminal
+    state = advance_quote(state, fee_event);
+    state = advance_quote(state, cctp_quote_flow::Event::Finalize);
+    let reach = match class {
+        C::Terms => cctp_quote_flow::Event::ReachTerms,
+        C::FeeUnknown => cctp_quote_flow::Event::ReachFeeUnknown,
+        C::InvalidFee => cctp_quote_flow::Event::ReachInvalidFee,
+    };
+    advance_quote(state, reach)
 }
 
 fn advance_message(

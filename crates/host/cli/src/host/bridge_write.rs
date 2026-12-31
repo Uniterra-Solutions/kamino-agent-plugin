@@ -57,7 +57,7 @@ use super::bridge_read::{
 use super::{
     BridgeDependencies, ReportParts, RuntimeNow, bridge_error, bridge_evm_diagnostics,
     bridge_simulation_diagnostics_from_tx_error, bridge_simulation_diagnostics_from_write_error,
-    bridge_submit_solana_diagnostics, cctp_error, evm_error, from_safe_result, parts_from_record,
+    bridge_submit_solana_diagnostics, evm_error, from_safe_result, parts_from_record,
     seal_report, solana_event_message_matches_template, tx_error, verify_evm_signature,
 };
 

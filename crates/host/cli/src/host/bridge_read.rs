@@ -15,7 +15,8 @@ use uniclaviger_component_bridge_transfer::{
     BridgeApprovalDecision, BridgeExecutionAuthority, BridgePolicySession, BridgePrecheckRequest,
     BridgeRequestMode, BridgeResumeAction, BridgeResumePlan, BridgeTransferTask,
     CheckProtocolAmountInput, CheckProtocolAmountTask, ListRoutesInput, ListRoutesOutcome,
-    ListRoutesTask,
+    ListRoutesTask, QuoteTransferCosts, QuoteTransferFailure, QuoteTransferInput,
+    QuoteTransferStep, QuoteTransferTask,
 };
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::contracts::ProcessResult;
@@ -36,7 +37,7 @@ use uniclaviger_tx_submit::{
 
 use super::bridge_write::verify_solana_attested_template;
 use super::{
-    BridgeDependencies, BridgeRunConfig, ReportParts, RuntimeNow, bridge_error, cctp_error,
+    BridgeDependencies, BridgeRunConfig, ReportParts, RuntimeNow, bridge_error,
     evm_error, from_safe_result, parts_from_record, record_with_attested_message_fact,
     retry_evm_outcome, retry_solana_outcome, seal_report, tx_error,
 };
@@ -572,6 +573,44 @@ pub(crate) fn solana_rent_fact(
     }
 }
 
+fn quote_transfer_error(failure: QuoteTransferFailure) -> BridgeError {
+    match failure {
+        QuoteTransferFailure::InvalidFee
+        | QuoteTransferFailure::AmountOutOfBounds
+        | QuoteTransferFailure::NetAmountNotPositive
+        | QuoteTransferFailure::InvalidFeeBound => bridge_error(
+            failure.error_code(),
+            BridgeStage::Quote,
+            false,
+            "fix the CCTP input or re-query the same endpoint",
+        ),
+        QuoteTransferFailure::MaxDebitExceeded => bridge_error(
+            BridgeErrorCode::InvalidInput,
+            BridgeStage::Quote,
+            false,
+            "rebuild the quote with consistent checked amounts",
+        ),
+        QuoteTransferFailure::ProtocolFeeUnknown => bridge_error(
+            BridgeErrorCode::FeeUnknown,
+            BridgeStage::Quote,
+            true,
+            "re-quote after fixing the fee, allowance or amount input",
+        ),
+        QuoteTransferFailure::FastAllowanceUnknown => bridge_error(
+            BridgeErrorCode::QuoteUnavailable,
+            BridgeStage::Quote,
+            true,
+            "re-quote after fixing the fee, allowance or amount input",
+        ),
+        QuoteTransferFailure::CapacityInsufficient => bridge_error(
+            BridgeErrorCode::FeeExceeded,
+            BridgeStage::Quote,
+            false,
+            "re-quote after fixing the fee, allowance or amount input",
+        ),
+    }
+}
+
 /// Read fee facts and build one checked bridge quote for an exact request.
 pub(crate) fn quote_for_request(
     deps: &BridgeDependencies<'_>,
@@ -594,95 +633,31 @@ pub(crate) fn quote_for_request(
         ));
     }
     let (fee_bps, fast_allowance, _retry_after) = iris_fee_facts(deps, route, mode);
-    let input = CctpQuoteInput {
+    let cctp = CctpQuoteTask::new().quote(&CctpQuoteInput { amount, fee_bps });
+    let fast_allowance_base_units = match fast_allowance {
+        Fact::Known(value) => Fact::Known(value.base_units()),
+        Fact::Unknown(reason) => Fact::Unknown(reason),
+    };
+    let quote_task = QuoteTransferTask::new();
+    let costs_request = match quote_task.terms(QuoteTransferInput {
         route,
         amount,
         mode,
-        fee_bps,
-        fast_allowance,
-        quoted_at: now,
-    };
-    let outcome = CctpQuoteTask::new().quote(&input);
-    use uniclaviger_cctp::CctpQuoteResultClass as Q;
-    if outcome.result_class == Q::Refused {
-        if let Some(error_code) = outcome.error_code {
-            return Err(cctp_error(error_code, BridgeStage::Quote));
-        }
-    }
-    if outcome.result_class == Q::FeeUnknown {
-        return Err(bridge_error(
-            BridgeErrorCode::FeeUnknown,
-            BridgeStage::Quote,
-            true,
-            "re-quote after fixing the fee, allowance or amount input",
-        ));
-    }
-    let amount_check = CheckProtocolAmountTask::new().check(CheckProtocolAmountInput::Quote {
-        amount,
-        protocol_fee: outcome.protocol_fee.clone(),
         fee_cap,
-    });
-    if let Some(code) = amount_check.error_code {
-        return Err(match code {
-            BridgeErrorCode::InvalidInput => bridge_error(
-                BridgeErrorCode::InvalidInput,
-                BridgeStage::Quote,
-                false,
-                "rebuild the quote with consistent checked amounts",
-            ),
-            code => bridge_error(
-                code,
-                BridgeStage::Quote,
-                false,
-                "fix the CCTP input or re-query the same endpoint",
-            ),
-        });
-    }
-    if outcome.result_class != Q::Quoted {
-        let code = match outcome.result_class {
-            Q::FeeUnknown => BridgeErrorCode::FeeUnknown,
-            Q::FastAllowanceInsufficient => BridgeErrorCode::FeeExceeded,
-            Q::ReQuoteRequired => BridgeErrorCode::QuoteUnavailable,
-            Q::Refused => {
-                if let Some(error_code) = outcome.error_code {
-                    return Err(cctp_error(error_code, BridgeStage::Quote));
-                }
-                BridgeErrorCode::QuoteUnavailable
-            }
-            Q::Quoted => unreachable!(),
-        };
-        return Err(bridge_error(
-            code,
-            BridgeStage::Quote,
-            matches!(
-                code,
-                BridgeErrorCode::FeeUnknown | BridgeErrorCode::QuoteUnavailable
-            ),
-            "re-quote after fixing the fee, allowance or amount input",
-        ));
-    }
-    let fee_bound = amount_check.fee_bound.ok_or_else(|| {
-        bridge_error(
-            BridgeErrorCode::QuoteUnavailable,
-            BridgeStage::Quote,
-            true,
-            "re-quote until a fee bound is available",
-        )
-    })?;
-    let checked_amount = |units: Option<u64>| -> Result<UsdcAmount, BridgeError> {
-        units
-            .and_then(|value| UsdcAmount::new(value).ok())
-            .ok_or_else(|| {
-                bridge_error(
-                    BridgeErrorCode::InvalidInput,
-                    BridgeStage::Quote,
-                    false,
-                    "rebuild the quote with consistent checked amounts",
-                )
-            })
+        protocol_fee: cctp.protocol_fee,
+        protocol_fee_invalid: cctp.terminal == uniclaviger_cctp::cctp_quote_flow::State::InvalidFee,
+        fast_allowance_base_units,
+        quoted_at: now,
+    }) {
+        QuoteTransferStep::NeedsCosts(request) => request,
+        QuoteTransferStep::Complete(outcome) => {
+            return Err(quote_transfer_error(
+                outcome
+                    .failure
+                    .expect("early QuoteTransfer outcome carries a failure"),
+            ));
+        }
     };
-    let max_debit = checked_amount(amount_check.max_debit_base_units)?;
-    let min_received = checked_amount(amount_check.min_received_base_units)?;
     let source_native_fee = match route.source() {
         BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne => {
             evm_native_fee(deps, route.source(), 100_000)
@@ -720,18 +695,60 @@ pub(crate) fn quote_for_request(
             "route does not touch Solana",
         ))
     };
+    let outcome = quote_task.costs(
+        costs_request,
+        QuoteTransferCosts {
+            source_native_fee,
+            destination_native_fee,
+            approve_cost,
+            solana_rent,
+        },
+    );
+    if let Some(failure) = outcome.failure {
+        return Err(quote_transfer_error(failure));
+    }
+    let costs = outcome.costs.clone().ok_or_else(|| {
+        bridge_error(
+            BridgeErrorCode::InvalidInput,
+            BridgeStage::Quote,
+            false,
+            "rebuild the quote with consistent checked amounts",
+        )
+    })?;
+    let fee_bound = outcome.fee_bound.ok_or_else(|| {
+        bridge_error(
+            BridgeErrorCode::QuoteUnavailable,
+            BridgeStage::Quote,
+            true,
+            "re-quote until a fee bound is available",
+        )
+    })?;
+    let checked_amount = |units: Option<u64>| -> Result<UsdcAmount, BridgeError> {
+        units
+            .and_then(|value| UsdcAmount::new(value).ok())
+            .ok_or_else(|| {
+                bridge_error(
+                    BridgeErrorCode::InvalidInput,
+                    BridgeStage::Quote,
+                    false,
+                    "rebuild the quote with consistent checked amounts",
+                )
+            })
+    };
+    let max_debit = checked_amount(outcome.max_debit_base_units)?;
+    let min_received = checked_amount(outcome.min_received_base_units)?;
     BridgeQuote::new(
         route,
         amount,
         mode,
-        outcome.protocol_fee.clone(),
+        outcome.protocol_fee,
         fee_bound,
         max_debit,
         min_received,
-        source_native_fee,
-        destination_native_fee,
-        approve_cost,
-        solana_rent,
+        costs.source_native_fee,
+        costs.destination_native_fee,
+        costs.approve_cost,
+        costs.solana_rent,
         now,
     )
     .map_err(|_| {

@@ -1,12 +1,16 @@
-//! Bridge route list, protocol amount/fee bounds, request policy gates and
-//! preview time-window checks.
+//! Bridge route list, protocol amount/fee bounds, quote policy, request
+//! policy gates and preview time-window checks.
 //!
 //! ListRoutes owns the four approved bidirectional native-USDC routes, their
-//! product direction policy and the unsupported-route refusal. CheckProtocolAmount owns the amount
-//! bounds, fee-bound, maximum-debit and minimum-received policy. The request
-//! policy flow owns precheck/quote/approval gates. This module never reads a clock, performs I/O, names a chain
-//! adapter or plugin, or keeps retry or attestation waiting inside a state
-//! machine. Time is supplied by the Host as discrete timestamps.
+//! product direction policy and the unsupported-route refusal.
+//! CheckProtocolAmount owns explicit amount bounds and amount/fee-bound pairs.
+//! QuoteTransfer owns Standard/Fast mode policy, the standard zero protocol
+//! fee, Fast allowance capacity refusal, quote fee-bound/cap/maximum-debit/
+//! minimum-received derivation and explicit unknown-cost answers. The request
+//! policy flow owns precheck/quote/approval gates. This module never reads a
+//! clock, performs I/O, names a chain adapter or plugin, or keeps retry or
+//! attestation waiting inside a state machine. Time is supplied by the Host as
+//! discrete timestamps.
 //!
 //! The canonical digest encoder stays private to this crate:
 //!
@@ -157,8 +161,7 @@ uniclaviger_kernel::machine! {
 /// Declared input for one CheckProtocolAmount call. `AmountText` parses a
 /// canonical textual amount; `Amount` checks amount bounds; `Terms` checks an
 /// explicit amount/fee bound pair and derives maximum debit and minimum
-/// received; `Quote` derives the fee bound from the protocol fee and fee cap
-/// and checks every quote bound.
+/// received. Quote fee-bound/cap policy is answered by QuoteTransfer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckProtocolAmountInput {
     AmountText { text: String },
@@ -166,11 +169,6 @@ pub enum CheckProtocolAmountInput {
     Terms {
         amount: UsdcAmount,
         fee_bound: UsdcFee,
-    },
-    Quote {
-        amount: UsdcAmount,
-        protocol_fee: Fact<UsdcFee>,
-        fee_cap: Option<UsdcFee>,
     },
 }
 
@@ -396,116 +394,552 @@ fn judge_check_protocol_amount(input: CheckProtocolAmountInput) -> CheckProtocol
             outcome.min_received_base_units = Some(min_received_units);
             outcome
         }
-        CheckProtocolAmountInput::Quote {
-            amount,
-            protocol_fee,
-            fee_cap,
-        } => {
-            if let Some(code) = judge_amount_bounds(amount) {
-                return amount_outcome(
-                    None,
-                    Some(code),
-                    vec![amount_missing_reason(
-                        "amount",
-                        "provide a native USDC amount between 0.000001 and 10000000",
-                    )],
-                );
-            }
-            let fee = match protocol_fee {
-                Fact::Known(fee) => fee,
-                Fact::Unknown(_) => {
-                    return CheckProtocolAmountOutcome {
-                        protocol_fee_base_units: None,
-                        ..amount_outcome(
-                            Some(amount),
-                            Some(BridgeErrorCode::FeeUnknown),
-                            vec![amount_missing_reason(
-                                "protocolFeeBaseUnits",
-                                "protocol fee unknown; Iris fee endpoint unavailable",
-                            )],
-                        )
-                    };
-                }
-            };
-            let fee_units = fee.base_units();
-            let amount_units = amount.base_units();
-            let net_received_units = amount_units.saturating_sub(fee_units);
-            if fee_units >= amount_units {
-                let bound = fee_cap.unwrap_or(fee);
-                return CheckProtocolAmountOutcome {
-                    protocol_fee_base_units: Some(fee_units),
-                    fee_bound: Some(bound),
-                    fee_bound_base_units: Some(bound.base_units()),
-                    max_debit_base_units: Some(amount_units + bound.base_units()),
-                    min_received_base_units: Some(0),
-                    net_received_base_units: Some(0),
-                    ..amount_outcome(
-                        Some(amount),
-                        Some(BridgeErrorCode::NetAmountNotPositive),
-                        vec![amount_missing_reason(
-                            "netReceivedBaseUnits",
-                            "net received must be greater than zero",
-                        )],
-                    )
-                };
-            }
-            if let Some(cap) = fee_cap {
-                if cap.base_units() < fee_units {
-                    return CheckProtocolAmountOutcome {
-                        protocol_fee_base_units: Some(fee_units),
-                        fee_bound: Some(cap),
-                        fee_bound_base_units: Some(cap.base_units()),
-                        max_debit_base_units: Some(amount_units + cap.base_units()),
-                        min_received_base_units: Some(net_received_units),
-                        net_received_base_units: Some(net_received_units),
-                        ..amount_outcome(
-                            Some(amount),
-                            Some(BridgeErrorCode::InvalidFeeBound),
-                            vec![amount_missing_reason(
-                                "maxFeeBaseUnits",
-                                "fee bound is below quoted protocol fee",
-                            )],
-                        )
-                    };
-                }
-            }
-            let fee_bound = fee_cap.unwrap_or(fee);
-            if fee_bound.base_units() >= amount_units {
-                return CheckProtocolAmountOutcome {
-                    protocol_fee_base_units: Some(fee_units),
-                    fee_bound: Some(fee_bound),
-                    fee_bound_base_units: Some(fee_bound.base_units()),
-                    ..amount_outcome(
-                        Some(amount),
-                        Some(BridgeErrorCode::InvalidFeeBound),
-                        vec![amount_missing_reason(
-                            "feeBound",
-                            "fee bound must be less than the transfer amount",
-                        )],
-                    )
-                };
-            }
-            let max_debit_units = amount_units
-                .checked_add(fee_bound.base_units())
-                .expect("bounded amount and fee bound fit u64");
-            let min_received_units = amount_units - fee_bound.base_units();
-            let mut outcome = amount_outcome(Some(amount), None, Vec::new());
-            outcome.protocol_fee_base_units = Some(fee_units);
-            outcome.fee_bound = Some(fee_bound);
-            outcome.fee_bound_base_units = Some(fee_bound.base_units());
-            outcome.max_debit_base_units = Some(max_debit_units);
-            outcome.min_received_base_units = Some(min_received_units);
-            outcome.net_received_base_units = Some(net_received_units);
-            if max_debit_units > MAX_BRIDGE_USDC_BASE_UNITS {
-                outcome.terminal = check_protocol_amount_flow::State::Refused;
-                outcome.error_code = Some(BridgeErrorCode::InvalidInput);
-                outcome.missing_reasons = vec![amount_missing_reason(
-                    "maxDebit",
-                    "maximum debit exceeds the native USDC limit",
-                )];
-            }
-            outcome
+    }
+}
+
+uniclaviger_kernel::machine! {
+    /// QuoteTransfer operation: Requested + Terms runs the private quote
+    /// terms judgement (Standard/Fast mode, standard fee, bounds, Fast
+    /// allowance capacity and unknown protocol/allowance answers). Accepted
+    /// terms request the Costs permit; supplied cost facts answer all-known
+    /// Quote or explicit unknown costs. Every other cell is an explicit reject
+    /// returning None with no self-loop.
+    pub quote_transfer_flow {
+        initial: Requested;
+        states { Requested, ResolvingTerms, ResolvingCosts, Finalizing }
+        terminal {
+            Quote, WithUnknownCosts, InvalidAmount, FeeExceeded, CapacityInsufficient
         }
+        events {
+            Begin, TermsAccepted, TermsRefused, TermsUnknown,
+            CostsResolved, CostsUnknown, Finalize, ReachQuote,
+            ReachWithUnknownCosts, ReachInvalidAmount, ReachFeeExceeded,
+            ReachCapacityInsufficient
+        }
+        open {}
+        transitions {
+            Requested {
+                Begin => ResolvingTerms,
+            }
+            ResolvingTerms {
+                TermsAccepted => ResolvingCosts,
+                TermsRefused => Finalizing,
+                TermsUnknown => Finalizing,
+            }
+            ResolvingCosts {
+                CostsResolved => Finalizing,
+                CostsUnknown => Finalizing,
+            }
+            Finalizing {
+                Finalize => Finalizing,
+                ReachQuote => Quote,
+                ReachWithUnknownCosts => WithUnknownCosts,
+                ReachInvalidAmount => InvalidAmount,
+                ReachFeeExceeded => FeeExceeded,
+                ReachCapacityInsufficient => CapacityInsufficient,
+            }
+        }
+        reject {
+            Requested { TermsAccepted, TermsRefused, TermsUnknown, CostsResolved, CostsUnknown, Finalize, ReachQuote, ReachWithUnknownCosts, ReachInvalidAmount, ReachFeeExceeded, ReachCapacityInsufficient }
+            ResolvingTerms { Begin, CostsResolved, CostsUnknown, Finalize, ReachQuote, ReachWithUnknownCosts, ReachInvalidAmount, ReachFeeExceeded, ReachCapacityInsufficient }
+            ResolvingCosts { Begin, TermsAccepted, TermsRefused, TermsUnknown, Finalize, ReachQuote, ReachWithUnknownCosts, ReachInvalidAmount, ReachFeeExceeded, ReachCapacityInsufficient }
+            Finalizing { Begin, TermsAccepted, TermsRefused, TermsUnknown, CostsResolved, CostsUnknown }
+        }
+    }
+}
+
+/// Named quote refusal/failure classification owned by QuoteTransfer. The Host
+/// maps each named failure to its CLI error code and retry posture without
+/// re-judging quote policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum QuoteTransferFailure {
+    InvalidFee,
+    AmountOutOfBounds,
+    NetAmountNotPositive,
+    InvalidFeeBound,
+    MaxDebitExceeded,
+    ProtocolFeeUnknown,
+    FastAllowanceUnknown,
+    CapacityInsufficient,
+}
+
+impl QuoteTransferFailure {
+    pub fn error_code(self) -> BridgeErrorCode {
+        match self {
+            Self::InvalidFee | Self::InvalidFeeBound => BridgeErrorCode::InvalidFeeBound,
+            Self::AmountOutOfBounds => BridgeErrorCode::AmountOutOfBounds,
+            Self::NetAmountNotPositive => BridgeErrorCode::NetAmountNotPositive,
+            Self::MaxDebitExceeded => BridgeErrorCode::InvalidInput,
+            Self::ProtocolFeeUnknown => BridgeErrorCode::FeeUnknown,
+            Self::FastAllowanceUnknown => BridgeErrorCode::QuoteUnavailable,
+            Self::CapacityInsufficient => BridgeErrorCode::FeeExceeded,
+        }
+    }
+}
+
+/// Declared Terms input for one QuoteTransfer call. `protocol_fee` is the
+/// protocol fee cost fact calculated by the CCTP adapter; `protocol_fee_invalid`
+/// records invalid protocol fee arithmetic. `fast_allowance_base_units` is the
+/// neutral observed Fast allowance fact. Mode policy, the standard zero fee,
+/// bounds and unknown-cost answers are judged privately by QuoteTransfer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuoteTransferInput {
+    pub route: BridgeRoute,
+    pub amount: UsdcAmount,
+    pub mode: BridgeMode,
+    pub fee_cap: Option<UsdcFee>,
+    pub protocol_fee: Fact<UsdcFee>,
+    pub protocol_fee_invalid: bool,
+    pub fast_allowance_base_units: Fact<u64>,
+    pub quoted_at: Timestamp,
+}
+
+/// Declared Costs input supplied after the Terms permit succeeds: Host-
+/// observed native chain fee, approval cost and Solana rent facts. Unknown
+/// facts carry explicit reasons and are never filled with zero.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuoteTransferCosts {
+    pub source_native_fee: Fact<NativeFee>,
+    pub destination_native_fee: Fact<NativeFee>,
+    pub approve_cost: Fact<NativeFee>,
+    pub solana_rent: Fact<SolanaRentEstimate>,
+}
+
+/// Opaque accepted-terms token returned by the Terms permit and consumed by
+/// the Costs permit of the same QuoteTransfer flow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuoteTransferCostsRequest {
+    route: BridgeRoute,
+    amount: UsdcAmount,
+    mode: BridgeMode,
+    quoted_at: Timestamp,
+    protocol_fee: Fact<UsdcFee>,
+    protocol_fee_base_units: Option<u64>,
+    fee_bound: Option<UsdcFee>,
+    fee_bound_base_units: Option<u64>,
+    max_debit_base_units: Option<u64>,
+    min_received_base_units: Option<u64>,
+    net_received_base_units: Option<u64>,
+}
+
+/// Intermediate result of the Terms permit: either the Costs permit request or
+/// an early terminal outcome (refused or explicit unknown protocol/allowance).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuoteTransferStep {
+    NeedsCosts(QuoteTransferCostsRequest),
+    Complete(QuoteTransferOutcome),
+}
+
+/// Complete QuoteTransfer answer with checked quote facts, explicit unknown
+/// cost facts, named failure and missing reasons. Missing values are never
+/// filled with zero.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuoteTransferOutcome {
+    pub terminal: quote_transfer_flow::State,
+    pub route: BridgeRoute,
+    pub amount: UsdcAmount,
+    pub mode: BridgeMode,
+    pub quoted_at: Timestamp,
+    pub protocol_fee: Fact<UsdcFee>,
+    pub protocol_fee_base_units: Option<u64>,
+    pub fee_bound: Option<UsdcFee>,
+    pub fee_bound_base_units: Option<u64>,
+    pub max_debit_base_units: Option<u64>,
+    pub min_received_base_units: Option<u64>,
+    pub net_received_base_units: Option<u64>,
+    pub costs: Option<QuoteTransferCosts>,
+    pub failure: Option<QuoteTransferFailure>,
+    pub missing_reasons: Vec<BridgeFieldReason>,
+    pub alternatives: Vec<String>,
+    pub re_quote_allowed: bool,
+}
+
+impl QuoteTransferOutcome {
+    pub fn error_code(&self) -> Option<BridgeErrorCode> {
+        self.failure.map(QuoteTransferFailure::error_code)
+    }
+}
+
+/// The single public QuoteTransfer operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct QuoteTransferTask;
+
+impl QuoteTransferTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    /// Terms permit: start the closed flow and judge protocol terms, bounds and
+    /// Fast allowance capacity. Returns the Costs permit request when terms
+    /// pass, otherwise an early terminal outcome.
+    pub fn terms(&self, input: QuoteTransferInput) -> QuoteTransferStep {
+        let mut state = quote_transfer_flow::State::Requested;
+        state = state
+            .step(quote_transfer_flow::Event::Begin)
+            .expect("quote_transfer_flow accepts Begin from Requested");
+        match judge_quote_terms(input) {
+            Ok(request) => {
+                let next = state
+                    .step(quote_transfer_flow::Event::TermsAccepted)
+                    .expect("quote_transfer_flow declares accepted terms");
+                debug_assert_eq!(next, quote_transfer_flow::State::ResolvingCosts);
+                QuoteTransferStep::NeedsCosts(request)
+            }
+            Err(outcome) => {
+                let terms_event = if outcome.terminal == quote_transfer_flow::State::WithUnknownCosts
+                {
+                    quote_transfer_flow::Event::TermsUnknown
+                } else {
+                    quote_transfer_flow::Event::TermsRefused
+                };
+                let terminal = drive_quote_terminal(state, terms_event, outcome.terminal);
+                debug_assert_eq!(terminal, outcome.terminal);
+                QuoteTransferStep::Complete(outcome)
+            }
+        }
+    }
+
+    /// Costs permit: finish the same flow with Host-observed native cost facts
+    /// and answer Quote when all costs are known or WithUnknownCosts when any
+    /// cost fact is explicitly unknown.
+    pub fn costs(
+        &self,
+        request: QuoteTransferCostsRequest,
+        costs: QuoteTransferCosts,
+    ) -> QuoteTransferOutcome {
+        let outcome = judge_quote_costs(request, costs);
+        let event = if outcome.terminal == quote_transfer_flow::State::Quote {
+            quote_transfer_flow::Event::CostsResolved
+        } else {
+            quote_transfer_flow::Event::CostsUnknown
+        };
+        let terminal = drive_quote_terminal(
+            quote_transfer_flow::State::ResolvingCosts,
+            event,
+            outcome.terminal,
+        );
+        debug_assert_eq!(terminal, outcome.terminal);
+        outcome
+    }
+}
+
+fn drive_quote_terminal(
+    state: quote_transfer_flow::State,
+    stage_event: quote_transfer_flow::Event,
+    terminal: quote_transfer_flow::State,
+) -> quote_transfer_flow::State {
+    let mut state = state
+        .step(stage_event)
+        .expect("quote_transfer_flow declares the judged stage event");
+    state = state
+        .step(quote_transfer_flow::Event::Finalize)
+        .expect("quote_transfer_flow declares Finalize from Finalizing");
+    let reach = match terminal {
+        quote_transfer_flow::State::Quote => quote_transfer_flow::Event::ReachQuote,
+        quote_transfer_flow::State::WithUnknownCosts => {
+            quote_transfer_flow::Event::ReachWithUnknownCosts
+        }
+        quote_transfer_flow::State::InvalidAmount => quote_transfer_flow::Event::ReachInvalidAmount,
+        quote_transfer_flow::State::FeeExceeded => quote_transfer_flow::Event::ReachFeeExceeded,
+        quote_transfer_flow::State::CapacityInsufficient => {
+            quote_transfer_flow::Event::ReachCapacityInsufficient
+        }
+        other => panic!("unexpected QuoteTransfer terminal {other:?}"),
+    };
+    state
+        .step(reach)
+        .expect("quote_transfer_flow declares the judged terminal")
+}
+
+fn quote_missing_reason(field: &str, reason: &str) -> BridgeFieldReason {
+    BridgeFieldReason::new(field, reason).expect("static bridge quote reason is valid")
+}
+
+#[derive(Debug, Clone, Default)]
+struct QuoteBounds {
+    protocol_fee_base_units: Option<u64>,
+    fee_bound: Option<UsdcFee>,
+    fee_bound_base_units: Option<u64>,
+    max_debit_base_units: Option<u64>,
+    min_received_base_units: Option<u64>,
+    net_received_base_units: Option<u64>,
+    failure: Option<QuoteTransferFailure>,
+    missing_reasons: Vec<BridgeFieldReason>,
+}
+
+fn quote_terminal_for(failure: QuoteTransferFailure) -> quote_transfer_flow::State {
+    match failure {
+        QuoteTransferFailure::InvalidFee
+        | QuoteTransferFailure::AmountOutOfBounds => quote_transfer_flow::State::InvalidAmount,
+        QuoteTransferFailure::NetAmountNotPositive
+        | QuoteTransferFailure::InvalidFeeBound
+        | QuoteTransferFailure::MaxDebitExceeded => quote_transfer_flow::State::FeeExceeded,
+        QuoteTransferFailure::ProtocolFeeUnknown
+        | QuoteTransferFailure::FastAllowanceUnknown => {
+            quote_transfer_flow::State::WithUnknownCosts
+        }
+        QuoteTransferFailure::CapacityInsufficient => {
+            quote_transfer_flow::State::CapacityInsufficient
+        }
+    }
+}
+
+fn quote_failure_outcome(
+    input: &QuoteTransferInput,
+    protocol_fee: Fact<UsdcFee>,
+    bounds: QuoteBounds,
+) -> QuoteTransferOutcome {
+    let failure = bounds
+        .failure
+        .expect("quote failure outcome requires a named failure");
+    QuoteTransferOutcome {
+        terminal: quote_terminal_for(failure),
+        route: input.route,
+        amount: input.amount,
+        mode: input.mode,
+        quoted_at: input.quoted_at,
+        protocol_fee,
+        protocol_fee_base_units: bounds.protocol_fee_base_units,
+        fee_bound: bounds.fee_bound,
+        fee_bound_base_units: bounds.fee_bound_base_units,
+        max_debit_base_units: bounds.max_debit_base_units,
+        min_received_base_units: bounds.min_received_base_units,
+        net_received_base_units: bounds.net_received_base_units,
+        costs: None,
+        failure: Some(failure),
+        missing_reasons: bounds.missing_reasons,
+        alternatives: Vec::new(),
+        re_quote_allowed: false,
+    }
+}
+
+fn judge_quote_bounds(
+    amount: UsdcAmount,
+    protocol_fee: &Fact<UsdcFee>,
+    fee_cap: Option<UsdcFee>,
+) -> QuoteBounds {
+    let mut bounds = QuoteBounds::default();
+    if amount.base_units() == 0 || amount.base_units() > MAX_BRIDGE_USDC_BASE_UNITS {
+        bounds.failure = Some(QuoteTransferFailure::AmountOutOfBounds);
+        bounds.missing_reasons = vec![quote_missing_reason(
+            "amount",
+            "provide a native USDC amount between 0.000001 and 10000000",
+        )];
+        return bounds;
+    }
+    let fee = match protocol_fee {
+        Fact::Known(fee) => *fee,
+        Fact::Unknown(_) => {
+            bounds.failure = Some(QuoteTransferFailure::ProtocolFeeUnknown);
+            bounds.missing_reasons = vec![
+                quote_missing_reason(
+                    "protocolFeeBaseUnits",
+                    "protocol fee unknown; Iris fee endpoint unavailable",
+                ),
+                quote_missing_reason(
+                    "minReceivedBaseUnits",
+                    "cannot compute minimum received without protocol fee",
+                ),
+            ];
+            return bounds;
+        }
+    };
+    let fee_units = fee.base_units();
+    let amount_units = amount.base_units();
+    let net_received_units = amount_units.saturating_sub(fee_units);
+    if fee_units >= amount_units {
+        let bound = fee_cap.unwrap_or(fee);
+        bounds.protocol_fee_base_units = Some(fee_units);
+        bounds.fee_bound = Some(bound);
+        bounds.fee_bound_base_units = Some(bound.base_units());
+        bounds.max_debit_base_units = Some(amount_units + bound.base_units());
+        bounds.min_received_base_units = Some(0);
+        bounds.net_received_base_units = Some(0);
+        bounds.failure = Some(QuoteTransferFailure::NetAmountNotPositive);
+        bounds.missing_reasons = vec![quote_missing_reason(
+            "netReceivedBaseUnits",
+            "net received must be greater than zero",
+        )];
+        return bounds;
+    }
+    if let Some(cap) = fee_cap {
+        if cap.base_units() < fee_units {
+            bounds.protocol_fee_base_units = Some(fee_units);
+            bounds.fee_bound = Some(cap);
+            bounds.fee_bound_base_units = Some(cap.base_units());
+            bounds.max_debit_base_units = Some(amount_units + cap.base_units());
+            bounds.min_received_base_units = Some(net_received_units);
+            bounds.net_received_base_units = Some(net_received_units);
+            bounds.failure = Some(QuoteTransferFailure::InvalidFeeBound);
+            bounds.missing_reasons = vec![quote_missing_reason(
+                "maxFeeBaseUnits",
+                "fee bound is below quoted protocol fee",
+            )];
+            return bounds;
+        }
+    }
+    let fee_bound = fee_cap.unwrap_or(fee);
+    if fee_bound.base_units() >= amount_units {
+        bounds.protocol_fee_base_units = Some(fee_units);
+        bounds.fee_bound = Some(fee_bound);
+        bounds.fee_bound_base_units = Some(fee_bound.base_units());
+        bounds.failure = Some(QuoteTransferFailure::InvalidFeeBound);
+        bounds.missing_reasons = vec![quote_missing_reason(
+            "feeBound",
+            "fee bound must be less than the transfer amount",
+        )];
+        return bounds;
+    }
+    let max_debit_units = amount_units
+        .checked_add(fee_bound.base_units())
+        .expect("bounded amount and fee bound fit u64");
+    let min_received_units = amount_units - fee_bound.base_units();
+    bounds.protocol_fee_base_units = Some(fee_units);
+    bounds.fee_bound = Some(fee_bound);
+    bounds.fee_bound_base_units = Some(fee_bound.base_units());
+    bounds.max_debit_base_units = Some(max_debit_units);
+    bounds.min_received_base_units = Some(min_received_units);
+    bounds.net_received_base_units = Some(net_received_units);
+    if max_debit_units > MAX_BRIDGE_USDC_BASE_UNITS {
+        bounds.failure = Some(QuoteTransferFailure::MaxDebitExceeded);
+        bounds.missing_reasons = vec![quote_missing_reason(
+            "maxDebit",
+            "maximum debit exceeds the native USDC limit",
+        )];
+    }
+    bounds
+}
+
+fn judge_quote_terms(
+    input: QuoteTransferInput,
+) -> Result<QuoteTransferCostsRequest, QuoteTransferOutcome> {
+    if input.mode == BridgeMode::Fast && input.protocol_fee_invalid {
+        let bounds = QuoteBounds {
+            failure: Some(QuoteTransferFailure::InvalidFee),
+            ..QuoteBounds::default()
+        };
+        return Err(quote_failure_outcome(
+            &input,
+            input.protocol_fee.clone(),
+            bounds,
+        ));
+    }
+    let protocol_fee = if input.mode == BridgeMode::Standard {
+        Fact::Known(UsdcFee::ZERO)
+    } else {
+        input.protocol_fee.clone()
+    };
+    if input.mode == BridgeMode::Fast {
+        if let Fact::Unknown(_) = protocol_fee {
+            let bounds = QuoteBounds {
+                failure: Some(QuoteTransferFailure::ProtocolFeeUnknown),
+                missing_reasons: vec![
+                    quote_missing_reason(
+                        "protocolFeeBaseUnits",
+                        "protocol fee unknown; Iris fee endpoint unavailable",
+                    ),
+                    quote_missing_reason(
+                        "minReceivedBaseUnits",
+                        "cannot compute minimum received without protocol fee",
+                    ),
+                ],
+                ..QuoteBounds::default()
+            };
+            return Err(quote_failure_outcome(
+                &input,
+                protocol_fee,
+                bounds,
+            ));
+        }
+    }
+    let bounds = judge_quote_bounds(input.amount, &protocol_fee, input.fee_cap);
+    if bounds.failure.is_some() {
+        return Err(quote_failure_outcome(&input, protocol_fee, bounds));
+    }
+    if input.mode == BridgeMode::Fast {
+        match &input.fast_allowance_base_units {
+            Fact::Known(allowance) if *allowance < input.amount.base_units() => {
+                let mut outcome = quote_failure_outcome(
+                    &input,
+                    protocol_fee,
+                    QuoteBounds {
+                        failure: Some(QuoteTransferFailure::CapacityInsufficient),
+                        missing_reasons: vec![quote_missing_reason(
+                            "fastAllowance",
+                            "Fast Transfer allowance is below requested amount",
+                        )],
+                        ..bounds.clone()
+                    },
+                );
+                // Overwrite the helper's empty alternatives with the fixed
+                // replenishment/standard choices.
+                outcome.alternatives =
+                    vec!["wait_for_replenishment".to_string(), "use_standard".to_string()];
+                outcome.re_quote_allowed = true;
+                return Err(outcome);
+            }
+            Fact::Known(_) => {}
+            Fact::Unknown(_) => {
+                let bounds = QuoteBounds {
+                    failure: Some(QuoteTransferFailure::FastAllowanceUnknown),
+                    missing_reasons: vec![quote_missing_reason(
+                        "fastAllowance",
+                        "Fast Transfer allowance is unknown",
+                    )],
+                    ..bounds.clone()
+                };
+                let mut outcome = quote_failure_outcome(&input, protocol_fee, bounds);
+                outcome.re_quote_allowed = true;
+                return Err(outcome);
+            }
+        }
+    }
+    Ok(QuoteTransferCostsRequest {
+        route: input.route,
+        amount: input.amount,
+        mode: input.mode,
+        quoted_at: input.quoted_at,
+        protocol_fee,
+        protocol_fee_base_units: bounds.protocol_fee_base_units,
+        fee_bound: bounds.fee_bound,
+        fee_bound_base_units: bounds.fee_bound_base_units,
+        max_debit_base_units: bounds.max_debit_base_units,
+        min_received_base_units: bounds.min_received_base_units,
+        net_received_base_units: bounds.net_received_base_units,
+    })
+}
+
+fn judge_quote_costs(
+    request: QuoteTransferCostsRequest,
+    costs: QuoteTransferCosts,
+) -> QuoteTransferOutcome {
+    let unknown = costs.source_native_fee.unknown_reason().is_some()
+        || costs.destination_native_fee.unknown_reason().is_some()
+        || costs.approve_cost.unknown_reason().is_some()
+        || costs.solana_rent.unknown_reason().is_some();
+    let terminal = if unknown {
+        quote_transfer_flow::State::WithUnknownCosts
+    } else {
+        quote_transfer_flow::State::Quote
+    };
+    QuoteTransferOutcome {
+        terminal,
+        route: request.route,
+        amount: request.amount,
+        mode: request.mode,
+        quoted_at: request.quoted_at,
+        protocol_fee: request.protocol_fee,
+        protocol_fee_base_units: request.protocol_fee_base_units,
+        fee_bound: request.fee_bound,
+        fee_bound_base_units: request.fee_bound_base_units,
+        max_debit_base_units: request.max_debit_base_units,
+        min_received_base_units: request.min_received_base_units,
+        net_received_base_units: request.net_received_base_units,
+        costs: Some(costs),
+        failure: None,
+        missing_reasons: Vec::new(),
+        alternatives: Vec::new(),
+        re_quote_allowed: false,
     }
 }
 

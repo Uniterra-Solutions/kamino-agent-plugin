@@ -1,12 +1,13 @@
 //! CCTP V2 protocol plugin.
 //!
-//! Owns CCTP V2 protocol constants, protocol fee/rate calculation,
+//! Owns CCTP V2 protocol constants, protocol fee/rate terms calculation,
 //! burn-message decode and binding, proof binding, public Iris
 //! fee/allowance/attestation queries over an injected HTTP transport, and
-//! Standard/Fast protocol quote plus post-submit mode reporting. Amount and
-//! fee-bound policy lives in the bridge-transfer CheckProtocolAmount
-//! operation. It never builds or signs transactions, never broadcasts, never
-//! reads keys and never
+//! post-submit mode reporting. Standard/Fast mode choice, Fast allowance
+//! capacity, quote bounds and unknown-cost outcomes live in the
+//! bridge-transfer QuoteTransfer operation; product route permission lives in
+//! ListRoutes and amount/fee-bound policy in CheckProtocolAmount. It never
+//! builds or signs transactions, never broadcasts, never reads keys and never
 //! depends on another plugin.
 //!
 //! Constant tables, quote arithmetic, message decoding and Iris parsing stay
@@ -44,7 +45,7 @@ pub mod task;
 pub use task::{
     BurnMessageExpectation, BurnMessageOutcome, CctpErrorCode, CctpFeeBps,
     CctpMessageResultClass, CctpMessageTask, CctpModeInput, CctpModeOutcome, CctpModeResult,
-    CctpProtocolTask, CctpQuoteInput, CctpQuoteOutcome, CctpQuoteResultClass, CctpQuoteTask,
+    CctpProtocolTask, CctpQuoteInput, CctpQuoteOutcome, CctpQuoteTask,
     CctpUsdcAllowance, DecodedBurnMessage, IRIS_ACCEPT_HEADER, IRIS_USER_AGENT,
     IrisAllowanceOutcome, IrisAttestationOutcome, IrisAttestationRequest,
     IrisAttestationResultClass, IrisAttestationTask, IrisConfig, IrisDiagnostic,
