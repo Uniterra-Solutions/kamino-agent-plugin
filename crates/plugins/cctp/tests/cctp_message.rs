@@ -6,8 +6,8 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 use uniclaviger_cctp::{
-    BurnMessageExpectation, CctpErrorCode, CctpMessageResultClass, CctpMessageTask,
-    CctpProtocolTask,
+    BindMessageInput, BindMessageResultClass, BindMessageTask, BurnMessageExpectation,
+    CctpErrorCode, CctpProtocolTask, VerifyProofInput, VerifyProofTask,
 };
 use uniclaviger_data::bridge::{
     BridgeChain, BridgeRecipient, BridgeRoute, ChainAccountAddress, EvmAddress, MessageId,
@@ -176,7 +176,7 @@ fn expected_address_default(chain: BridgeChain, text: &str) -> String {
 
 #[test]
 fn burn_message_vectors_decode_bind_and_reject_every_malicious_mutation() {
-    let task = CctpMessageTask::new();
+    let task = BindMessageTask::new();
     let mut valid_seen = 0;
     let mut reject_seen = 0;
     for (id, vector) in fixture_messages() {
@@ -193,10 +193,14 @@ fn burn_message_vectors_decode_bind_and_reject_every_malicious_mutation() {
                     .expect("message hash"),
             );
             expectation.expected_message_id = Some(expected_hash);
-            let outcome = task.decode_and_bind(&raw, &expectation);
+            let outcome = task.run(BindMessageInput::Bound {
+                raw_message: &raw,
+                expectation: &expectation,
+                source_template: None,
+            });
             assert_eq!(
                 outcome.result_class,
-                CctpMessageResultClass::Accepted,
+                BindMessageResultClass::Accepted,
                 "{id}: expected accept, got {:?}",
                 outcome.error_code
             );
@@ -274,10 +278,14 @@ fn burn_message_vectors_decode_bind_and_reject_every_malicious_mutation() {
             expectation.expected_message_id = Some(message_id_from_fixture(
                 value["messageHashKeccak256"].as_str().unwrap(),
             ));
-            let outcome = task.decode_and_bind(&raw, &expectation);
+            let outcome = task.run(BindMessageInput::Bound {
+                raw_message: &raw,
+                expectation: &expectation,
+                source_template: None,
+            });
             assert_eq!(
                 outcome.result_class,
-                CctpMessageResultClass::Rejected,
+                BindMessageResultClass::Rejected,
                 "{id}: expected reject"
             );
             assert_eq!(
@@ -297,7 +305,7 @@ fn burn_message_vectors_decode_bind_and_reject_every_malicious_mutation() {
 
 #[test]
 fn message_id_binding_rejects_substituted_message_and_wrong_payer() {
-    let task = CctpMessageTask::new();
+    let task = BindMessageTask::new();
     let standard = fixture_message("message.valid.ethereum-mainnet->solana-mainnet-beta.standard");
     let fast = fixture_message("message.valid.ethereum-mainnet->solana-mainnet-beta.fast");
     let standard_raw = hex_bytes(standard["value"]["rawHex"].as_str().unwrap());
@@ -307,8 +315,12 @@ fn message_id_binding_rejects_substituted_message_and_wrong_payer() {
         message_id_from_fixture(standard["value"]["messageHashKeccak256"].as_str().unwrap());
     let mut expectation = expectation_from_expected(&standard["value"]["expected"]);
     expectation.expected_message_id = Some(fast_id);
-    let outcome = task.decode_and_bind(&standard_raw, &expectation);
-    assert_eq!(outcome.result_class, CctpMessageResultClass::Rejected);
+    let outcome = task.run(BindMessageInput::Bound {
+        raw_message: &standard_raw,
+        expectation: &expectation,
+        source_template: None,
+    });
+    assert_eq!(outcome.result_class, BindMessageResultClass::Rejected);
     assert_eq!(outcome.error_code, Some(CctpErrorCode::MessageMismatch));
 
     let mut expectation = expectation_from_expected(&standard["value"]["expected"]);
@@ -320,26 +332,38 @@ fn message_id_binding_rejects_substituted_message_and_wrong_payer() {
         )
         .unwrap(),
     );
-    let outcome = task.decode_and_bind(&standard_raw, &expectation);
+    let outcome = task.run(BindMessageInput::Bound {
+        raw_message: &standard_raw,
+        expectation: &expectation,
+        source_template: None,
+    });
     assert_eq!(outcome.error_code, Some(CctpErrorCode::UnexpectedSender));
 
     let truncated = &standard_raw[..standard_raw.len() - 1];
     let mut expectation = expectation_from_expected(&standard["value"]["expected"]);
     expectation.expected_message_id = None;
-    let outcome = task.decode_and_bind(truncated, &expectation);
+    let outcome = task.run(BindMessageInput::Bound {
+        raw_message: truncated,
+        expectation: &expectation,
+        source_template: None,
+    });
     assert_eq!(outcome.error_code, Some(CctpErrorCode::InvalidLength));
 
     let mut with_hook = fast_raw.clone();
     with_hook.extend_from_slice(&[0xde, 0xad]);
     let mut expectation = expectation_from_expected(&fast["value"]["expected"]);
     expectation.expected_message_id = None;
-    let outcome = task.decode_and_bind(&with_hook, &expectation);
+    let outcome = task.run(BindMessageInput::Bound {
+        raw_message: &with_hook,
+        expectation: &expectation,
+        source_template: None,
+    });
     assert_eq!(outcome.error_code, Some(CctpErrorCode::UnsupportedHookData));
 }
 
 #[test]
 fn proof_binding_rejects_other_transfer_proof_and_invalid_length() {
-    let task = CctpMessageTask::new();
+    let task = VerifyProofTask::new();
     let fixture = load_json("proofs/proofs.json");
     let messages: std::collections::BTreeMap<String, (Vec<u8>, MessageId)> = fixture_messages()
         .into_iter()
@@ -362,14 +386,22 @@ fn proof_binding_rejects_other_transfer_proof_and_invalid_length() {
         let proof = hex_bytes(value["attestation"]["attestationHex"].as_str().unwrap());
         match case_kind {
             "valid" => {
-                let outcome = task.verify_proof(&claimed.0, claimed.1, &proof);
+                let outcome = task.run(VerifyProofInput {
+                    raw_message: &claimed.0,
+                    expected_message_id: claimed.1,
+                    attestation: &proof,
+                });
                 assert!(outcome.accepted, "{id}: valid proof must bind");
                 assert_eq!(outcome.proof.as_deref(), Some(proof.as_slice()));
                 assert_eq!(outcome.message_id, claimed.1);
                 checked += 1;
             }
             "substituted_other_transfer" => {
-                let outcome = task.verify_proof(&signed.0, claimed.1, &proof);
+                let outcome = task.run(VerifyProofInput {
+                    raw_message: &signed.0,
+                    expected_message_id: claimed.1,
+                    attestation: &proof,
+                });
                 assert!(!outcome.accepted, "{id}: substituted proof must reject");
                 assert_eq!(
                     outcome.error_code,
@@ -378,7 +410,11 @@ fn proof_binding_rejects_other_transfer_proof_and_invalid_length() {
                 checked += 1;
             }
             "invalid_attestation_length" => {
-                let outcome = task.verify_proof(&claimed.0, claimed.1, &proof);
+                let outcome = task.run(VerifyProofInput {
+                    raw_message: &claimed.0,
+                    expected_message_id: claimed.1,
+                    attestation: &proof,
+                });
                 assert!(!outcome.accepted, "{id}: invalid length must reject");
                 assert_eq!(
                     outcome.error_code,
@@ -413,4 +449,48 @@ fn native_usdc_constants_are_exact() {
         address_string(sol.address()),
         "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
     );
+}
+
+#[test]
+fn bind_message_template_check_relaxes_only_zero_placeholder_nonce_and_finality() {
+    let task = BindMessageTask::new();
+    let standard = fixture_message("message.valid.ethereum-mainnet->solana-mainnet-beta.standard");
+    let message = hex_bytes(standard["value"]["rawHex"].as_str().unwrap());
+    let message_id =
+        message_id_from_fixture(standard["value"]["messageHashKeccak256"].as_str().unwrap());
+    let mut expectation = expectation_from_expected(&standard["value"]["expected"]);
+    expectation.expected_message_id = Some(message_id);
+    let mut placeholder = message.clone();
+    placeholder[12..44].fill(0);
+    placeholder[144..148].fill(0);
+    for template in [message.as_slice(), placeholder.as_slice()] {
+        let outcome = task.run(BindMessageInput::Bound {
+            raw_message: &message,
+            expectation: &expectation,
+            source_template: Some(template),
+        });
+        assert_eq!(outcome.result_class, BindMessageResultClass::Accepted);
+        assert_eq!(
+            outcome.message.expect("bound message").message_id,
+            message_id
+        );
+    }
+    let mut mismatched = placeholder.clone();
+    mismatched[148] ^= 0x01;
+    let outcome = task.run(BindMessageInput::Bound {
+        raw_message: &message,
+        expectation: &expectation,
+        source_template: Some(&mismatched),
+    });
+    assert_eq!(outcome.result_class, BindMessageResultClass::Rejected);
+    assert_eq!(outcome.error_code, Some(CctpErrorCode::MessageMismatch));
+    let mut non_placeholder_nonce = placeholder.clone();
+    non_placeholder_nonce[12] = 1;
+    let outcome = task.run(BindMessageInput::Bound {
+        raw_message: &message,
+        expectation: &expectation,
+        source_template: Some(&non_placeholder_nonce),
+    });
+    assert_eq!(outcome.result_class, BindMessageResultClass::Rejected);
+    assert_eq!(outcome.error_code, Some(CctpErrorCode::MessageMismatch));
 }

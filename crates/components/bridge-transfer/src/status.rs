@@ -71,6 +71,310 @@ uniclaviger_kernel::machine! {
     }
 }
 
+uniclaviger_kernel::machine! {
+    /// ResolveEvidence operation: associate one protocol-observed message
+    /// with the durable transfer record's product facts, or resolve the
+    /// record's expected transfer facts and effective message identity.
+    /// Every other cell is an explicit reject returning `None` with no
+    /// self-loop.
+    pub resolve_evidence_flow {
+        initial: Requested;
+        states { Requested, Resolving, Finalizing }
+        terminal { Matched, IdentityMismatch, InvalidAttestation }
+        events {
+            Begin, ResolvedMatch, ResolvedIdentityMismatch,
+            ResolvedInvalidAttestation, Finalize, ReachMatched,
+            ReachIdentityMismatch, ReachInvalidAttestation
+        }
+        open {}
+        transitions {
+            Requested { Begin => Resolving }
+            Resolving {
+                ResolvedMatch => Finalizing,
+                ResolvedIdentityMismatch => Finalizing,
+                ResolvedInvalidAttestation => Finalizing,
+            }
+            Finalizing {
+                Finalize => Finalizing,
+                ReachMatched => Matched,
+                ReachIdentityMismatch => IdentityMismatch,
+                ReachInvalidAttestation => InvalidAttestation,
+            }
+        }
+        reject {
+            Requested {
+                ResolvedMatch, ResolvedIdentityMismatch,
+                ResolvedInvalidAttestation, Finalize, ReachMatched,
+                ReachIdentityMismatch, ReachInvalidAttestation
+            }
+            Resolving {
+                Begin, Finalize, ReachMatched, ReachIdentityMismatch,
+                ReachInvalidAttestation
+            }
+            Finalizing {
+                Begin, ResolvedMatch, ResolvedIdentityMismatch,
+                ResolvedInvalidAttestation
+            }
+        }
+    }
+}
+
+/// Protocol-observed message facts supplied by the Host after the cctp
+/// BindMessage protocol operation. The component owns only the product
+/// association with the durable transfer record and the recipient-word
+/// relation, never protocol parsing or template comparison.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObservedMessageEvidence<'a> {
+    pub message_id: MessageId,
+    pub source_domain: CctpDomain,
+    pub destination_domain: CctpDomain,
+    pub asset: NativeUsdcAsset,
+    pub amount: UsdcAmount,
+    pub payer: ChainAccountAddress,
+    pub mint_recipient: [u8; 32],
+    pub solana_recipient: Option<&'a SolanaUsdcRecipient>,
+}
+
+/// Optional declaration of the product facts, payer and message identity that
+/// one observed message must match. Absent fields are not guessed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvidenceExpectation<'a> {
+    pub verified: Option<&'a VerifiedTransferFacts>,
+    pub payer: Option<&'a ChainAccountAddress>,
+    pub message_id: Option<MessageId>,
+}
+
+/// Product association resolved from one durable transfer record: the checked
+/// expected transfer facts, payer and the original/attested/effective message
+/// identities. The top-level recorded message identity is never rewritten.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedRecordEvidence {
+    pub verified: VerifiedTransferFacts,
+    pub payer: ChainAccountAddress,
+    pub recorded_message_id: Option<MessageId>,
+    pub attested_message_id: Option<MessageId>,
+    pub effective_message_id: Option<MessageId>,
+}
+
+/// Product association resolved from one observed protocol message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedMessageEvidence {
+    pub verified: VerifiedTransferFacts,
+    pub payer: ChainAccountAddress,
+    pub message_id: MessageId,
+}
+
+/// Declared input for the ResolveEvidence operation.
+#[derive(Debug, Clone)]
+pub enum ResolveEvidenceInput<'a> {
+    Record {
+        record: &'a BridgeTransferRecord,
+        asset: NativeUsdcAsset,
+    },
+    Observe {
+        observed: &'a ObservedMessageEvidence<'a>,
+        expectation: Option<&'a EvidenceExpectation<'a>>,
+    },
+}
+
+/// ResolveEvidence answer classes. `RecordMatched` and `MessageMatched` are
+/// the two matched facts; mismatching product facts are `IdentityMismatch` and
+/// malformed or unrepresentable facts are `InvalidAttestation`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolveEvidenceOutcome {
+    RecordMatched(ResolvedRecordEvidence),
+    MessageMatched(ResolvedMessageEvidence),
+    IdentityMismatch,
+    InvalidAttestation,
+}
+
+impl ResolveEvidenceOutcome {
+    pub fn terminal_state(&self) -> resolve_evidence_flow::State {
+        match self {
+            Self::RecordMatched(_) | Self::MessageMatched(_) => {
+                resolve_evidence_flow::State::Matched
+            }
+            Self::IdentityMismatch => resolve_evidence_flow::State::IdentityMismatch,
+            Self::InvalidAttestation => resolve_evidence_flow::State::InvalidAttestation,
+        }
+    }
+}
+
+/// The single public ResolveEvidence operation handle. It also exposes the
+/// single effective-message-identity lookup used by the component and Host.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ResolveEvidenceTask;
+
+impl ResolveEvidenceTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn run(&self, input: ResolveEvidenceInput<'_>) -> ResolveEvidenceOutcome {
+        let mut state = resolve_evidence_flow::State::Requested
+            .step(resolve_evidence_flow::Event::Begin)
+            .expect("resolve_evidence_flow accepts Begin from Requested");
+        let judged = match input {
+            ResolveEvidenceInput::Record { record, asset } => judge_record_evidence(record, asset),
+            ResolveEvidenceInput::Observe {
+                observed,
+                expectation,
+            } => judge_observed_evidence(observed, expectation),
+        };
+        let (outcome, match_event, reach_event, expected_terminal) = match judged {
+            Ok(JudgedEvidence::Record(resolved)) => (
+                ResolveEvidenceOutcome::RecordMatched(resolved),
+                resolve_evidence_flow::Event::ResolvedMatch,
+                resolve_evidence_flow::Event::ReachMatched,
+                resolve_evidence_flow::State::Matched,
+            ),
+            Ok(JudgedEvidence::Message(resolved)) => (
+                ResolveEvidenceOutcome::MessageMatched(resolved),
+                resolve_evidence_flow::Event::ResolvedMatch,
+                resolve_evidence_flow::Event::ReachMatched,
+                resolve_evidence_flow::State::Matched,
+            ),
+            Err(JudgedEvidenceError::IdentityMismatch) => (
+                ResolveEvidenceOutcome::IdentityMismatch,
+                resolve_evidence_flow::Event::ResolvedIdentityMismatch,
+                resolve_evidence_flow::Event::ReachIdentityMismatch,
+                resolve_evidence_flow::State::IdentityMismatch,
+            ),
+            Err(JudgedEvidenceError::InvalidAttestation) => (
+                ResolveEvidenceOutcome::InvalidAttestation,
+                resolve_evidence_flow::Event::ResolvedInvalidAttestation,
+                resolve_evidence_flow::Event::ReachInvalidAttestation,
+                resolve_evidence_flow::State::InvalidAttestation,
+            ),
+        };
+        state = state
+            .step(match_event)
+            .expect("resolve_evidence_flow declares the matched refusal cell");
+        state = state
+            .step(resolve_evidence_flow::Event::Finalize)
+            .expect("resolve_evidence_flow accepts Finalize from Finalizing");
+        let terminal = state
+            .step(reach_event)
+            .expect("resolve_evidence_flow reaches its terminal state");
+        debug_assert_eq!(terminal, expected_terminal);
+        outcome
+    }
+}
+
+pub(crate) fn effective_message_id(record: &BridgeTransferRecord) -> Option<MessageId> {
+    record
+        .last_known()
+        .iter()
+        .find(|fact| fact.key() == "attestedMessageId")
+        .and_then(|fact| MessageId::parse_hex(fact.value()).ok())
+        .or_else(|| record.message_id())
+}
+
+fn attested_message_id(record: &BridgeTransferRecord) -> Option<MessageId> {
+    record
+        .last_known()
+        .iter()
+        .find(|fact| fact.key() == "attestedMessageId")
+        .and_then(|fact| MessageId::parse_hex(fact.value()).ok())
+}
+
+enum JudgedEvidence {
+    Record(ResolvedRecordEvidence),
+    Message(ResolvedMessageEvidence),
+}
+
+enum JudgedEvidenceError {
+    IdentityMismatch,
+    InvalidAttestation,
+}
+
+fn judge_record_evidence(
+    record: &BridgeTransferRecord,
+    asset: NativeUsdcAsset,
+) -> Result<JudgedEvidence, JudgedEvidenceError> {
+    let verified = VerifiedTransferFacts::new(
+        record.route().source_domain(),
+        record.route().destination_domain(),
+        asset,
+        record.amount(),
+        record.recipient().clone(),
+    )
+    .map_err(|_| JudgedEvidenceError::InvalidAttestation)?;
+    let recorded_message_id = record.message_id();
+    let attested = attested_message_id(record);
+    let effective_message_id = attested.or(recorded_message_id);
+    Ok(JudgedEvidence::Record(ResolvedRecordEvidence {
+        verified,
+        payer: record.payer().clone(),
+        recorded_message_id,
+        attested_message_id: attested,
+        effective_message_id,
+    }))
+}
+
+fn judge_observed_evidence(
+    observed: &ObservedMessageEvidence<'_>,
+    expectation: Option<&EvidenceExpectation<'_>>,
+) -> Result<JudgedEvidence, JudgedEvidenceError> {
+    let destination = observed.destination_domain.chain();
+    let recipient = match destination {
+        BridgeChain::SolanaMainnetBeta => {
+            let Some(solana) = observed.solana_recipient else {
+                return Err(JudgedEvidenceError::InvalidAttestation);
+            };
+            if solana.ata().bytes() != observed.mint_recipient {
+                return Err(JudgedEvidenceError::IdentityMismatch);
+            }
+            BridgeRecipient::solana(solana.clone())
+                .map_err(|_| JudgedEvidenceError::InvalidAttestation)?
+        }
+        BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne => {
+            if observed.mint_recipient[..12].iter().any(|byte| *byte != 0) {
+                return Err(JudgedEvidenceError::InvalidAttestation);
+            }
+            let mut address = [0u8; 20];
+            address.copy_from_slice(&observed.mint_recipient[12..32]);
+            let address = EvmAddress::from_bytes(address)
+                .map_err(|_| JudgedEvidenceError::InvalidAttestation)?;
+            BridgeRecipient::evm(destination, address)
+                .map_err(|_| JudgedEvidenceError::InvalidAttestation)?
+        }
+    };
+    let verified = VerifiedTransferFacts::new(
+        observed.source_domain,
+        observed.destination_domain,
+        observed.asset.clone(),
+        observed.amount,
+        recipient,
+    )
+    .map_err(|_| JudgedEvidenceError::InvalidAttestation)?;
+    if let Some(expectation) = expectation {
+        if expectation
+            .verified
+            .is_some_and(|expected| expected != &verified)
+        {
+            return Err(JudgedEvidenceError::IdentityMismatch);
+        }
+        if expectation
+            .payer
+            .is_some_and(|expected| expected != &observed.payer)
+        {
+            return Err(JudgedEvidenceError::IdentityMismatch);
+        }
+        if expectation
+            .message_id
+            .is_some_and(|expected| expected != observed.message_id)
+        {
+            return Err(JudgedEvidenceError::IdentityMismatch);
+        }
+    }
+    Ok(JudgedEvidence::Message(ResolvedMessageEvidence {
+        verified,
+        payer: observed.payer.clone(),
+        message_id: observed.message_id,
+    }))
+}
+
 fn legitimate_self(
     state: bridge_attestation_flow::State,
     event: bridge_attestation_flow::Event,

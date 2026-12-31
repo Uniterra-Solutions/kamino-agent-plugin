@@ -16,7 +16,7 @@ use uniclaviger_component_bridge_transfer::{
     PrepareTransferTask, QuoteTransferCosts, QuoteTransferFailure, QuoteTransferInput,
     QuoteTransferOutcome, QuoteTransferStep, QuoteTransferTask, bridge_attestation_flow,
     bridge_step_execution_flow, bridge_step_simulation_flow, check_protocol_amount_flow,
-    list_routes_flow, prepare_transfer_flow, quote_transfer_flow,
+    list_routes_flow, prepare_transfer_flow, quote_transfer_flow, resolve_evidence_flow,
 };
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::shapes::{MintId, RequestId, Revision, Slot, Timestamp, WalletAddress};
@@ -500,6 +500,7 @@ fn every_machine_has_full_cells_and_bounded_reachable_paths() {
         &check_protocol_amount_flow::SPEC,
         &quote_transfer_flow::SPEC,
         &prepare_transfer_flow::SPEC,
+        &resolve_evidence_flow::SPEC,
         &bridge_step_simulation_flow::SPEC,
         &bridge_step_execution_flow::SPEC,
         &bridge_attestation_flow::SPEC,
