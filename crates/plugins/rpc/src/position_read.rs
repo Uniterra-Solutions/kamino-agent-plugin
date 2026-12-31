@@ -16,18 +16,16 @@ use std::fmt;
 use serde_json::{Value, json};
 use uniclaviger_data::contracts::StopReason;
 use uniclaviger_data::position::{
-    AccountDemand, MAX_ACCOUNT_DATA_BYTES, ObservedAccount, ObservedAccountEntry, ObservedBatch,
-    PositionAccountSnapshot, PositionBatchInput, PositionError, PositionFailure, PositionStage,
-    PositionTaskResult, ScanEvidence,
+    AccountDemand, MAX_ACCOUNT_DATA_BYTES, ObservedBatch, PositionBatchInput, PositionError,
+    PositionFailure, PositionStage, PositionTaskResult, ScanEvidence,
 };
 use uniclaviger_data::shapes::{AccountId, Network, Slot, WalletAddress};
 
-use crate::task::{
-    PositionReadResultClass, ScanAccountsResultClass, position_batch_flow, position_read_flow,
-};
+use crate::task::{PositionReadResultClass, ScanAccountsResultClass, position_read_flow};
 use crate::{
-    RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTransportError, ScanAccount,
-    ScanAccountsError, ScanAccountsRequest, ScanAccountsTask,
+    ReadBatchError, ReadBatchRequest, ReadBatchResultClass, ReadBatchTask, RpcHttpRequest,
+    RpcHttpResponse, RpcTransport, RpcTransportError, ScanAccount, ScanAccountsError,
+    ScanAccountsRequest, ScanAccountsTask,
 };
 
 const KLEND_PROGRAM_ID: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
@@ -37,7 +35,6 @@ const OWNER_OFFSET: u64 = 64;
 const MAINNET_GENESIS_HASH: &str = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
 const RPC_ID: u64 = 1;
 const MAX_SCAN_PAGES: u32 = 256;
-const MAX_BATCH_ACCOUNTS: usize = 100;
 
 /// Fixed rejection classes for the position read task. None carries raw RPC
 /// bodies, URLs or provider messages.
@@ -589,121 +586,53 @@ impl<'a> PositionReadTask<'a> {
         scan: &ScanResult,
     ) -> Result<(Vec<PositionReadBatchEntry>, ObservedBatch), CallFailure> {
         let scan_slot = scan.evidence.scan_slot();
-        let caller_floor = request.demand.caller_floor().map_or(0, Slot::get);
-        let floor = Slot(caller_floor.max(scan_slot.get()));
-        let addresses: Vec<&str> = request
-            .demand
-            .addresses()
-            .iter()
-            .map(AccountId::as_str)
-            .collect();
-        let reply = self.call(
-            request.endpoint().as_str(),
-            "getMultipleAccounts",
-            json!([
-                addresses,
-                {
-                    "encoding": "base64",
-                    "commitment": "confirmed",
-                    "minContextSlot": floor.get(),
-                }
-            ]),
-        )?;
-        let result_object = reply.result.as_object().ok_or_else(malformed)?;
-        let slot = extract_context_slot(&reply.result)?.ok_or_else(|| {
+        let input = PositionBatchInput::new(
+            scan.evidence.clone(),
+            None,
+            request.min_context_slot(),
+            request.demand.clone(),
+        )
+        .map_err(|_| {
             CallFailure::new_with_slot(
                 PositionReadResultClass::Failed,
-                PositionReadError::SlotMissing,
+                PositionReadError::MalformedResponse,
                 Some(scan_slot),
             )
         })?;
-        if slot < floor {
-            return Err(CallFailure::new_with_slot(
-                PositionReadResultClass::Failed,
-                PositionReadError::SlotBelowFloor,
-                Some(slot),
-            ));
-        }
-        let values = result_object
-            .get("value")
-            .and_then(Value::as_array)
-            .ok_or_else(malformed)?;
-        if values.len() != request.demand.addresses().len() {
-            return Err(CallFailure::new_with_slot(
-                PositionReadResultClass::Failed,
-                PositionReadError::AccountMismatch,
-                Some(slot),
-            ));
-        }
-        let mut entries = Vec::with_capacity(values.len());
-        let mut observed = Vec::with_capacity(values.len());
-        for (address, value) in request.demand.addresses().iter().zip(values) {
-            if value.is_null() {
-                let observation = ObservedAccountEntry::absent(address.clone()).map_err(|_| {
-                    CallFailure::new_with_slot(
-                        PositionReadResultClass::Failed,
-                        PositionReadError::MalformedResponse,
-                        Some(slot),
-                    )
-                })?;
-                observed.push(observation);
-                entries.push(PositionReadBatchEntry {
-                    address: address.clone(),
-                    account: None,
-                });
-                continue;
-            }
-            let account = decode_account_object(value, address.clone(), Some(slot))?;
-            let snapshot = PositionAccountSnapshot::with_executable(
-                account.address.clone(),
-                account.owner.clone(),
-                account.lamports,
-                account.executable,
-                account.data.clone(),
-            )
-            .map_err(|_| {
-                CallFailure::new_with_slot(
-                    PositionReadResultClass::Failed,
-                    PositionReadError::MalformedResponse,
-                    Some(slot),
-                )
-            })?;
-            let observation =
-                ObservedAccountEntry::new(address.clone(), ObservedAccount::Present(snapshot))
-                    .map_err(|_| {
-                        CallFailure::new_with_slot(
-                            PositionReadResultClass::Failed,
-                            PositionReadError::MalformedResponse,
-                            Some(slot),
-                        )
-                    })?;
-            observed.push(observation);
-            entries.push(PositionReadBatchEntry {
-                address: address.clone(),
-                account: Some(account),
-            });
-        }
-        let draft = ObservedBatch::new(
-            request.demand.clone(),
-            scan_slot,
-            None,
-            slot,
-            floor,
-            observed,
-        )
-        .map_err(|_| PositionError::SnapshotIncomplete);
-        let batch = match PositionTaskResult::from_result(draft) {
-            PositionTaskResult::Completed(batch) => batch,
-            PositionTaskResult::Failed(failure) => {
-                return Err(CallFailure::from_position(
-                    PositionReadResultClass::Failed,
-                    PositionReadError::MalformedResponse,
-                    failure,
-                    Some(slot),
-                ));
-            }
+        let batch_request = ReadBatchRequest {
+            url: request.endpoint().as_str().to_string(),
+            input,
         };
-        Ok((entries, batch))
+        let outcome = ReadBatchTask::new(self.transport).run(&batch_request);
+        match outcome.result_class {
+            ReadBatchResultClass::Complete => {
+                let batch = outcome
+                    .batch
+                    .expect("complete ReadBatch outcome carries an observed batch");
+                let slot = batch.slot();
+                let entries = batch
+                    .entries()
+                    .iter()
+                    .map(|entry| PositionReadBatchEntry {
+                        address: entry.address().clone(),
+                        account: entry.account().map(|snapshot| ScanAccount {
+                            address: snapshot.address().clone(),
+                            owner: snapshot.owner().clone(),
+                            lamports: snapshot.lamports(),
+                            executable: snapshot.executable(),
+                            data: snapshot.data().to_vec(),
+                            slot: Some(slot),
+                        }),
+                    })
+                    .collect();
+                Ok((entries, batch))
+            }
+            class => Err(CallFailure::new_with_slot(
+                read_batch_class(class),
+                read_batch_error(outcome.error.unwrap_or(ReadBatchError::MalformedResponse)),
+                outcome.context_slot,
+            )),
+        }
     }
 
     fn call(&self, endpoint: &str, method: &str, params: Value) -> Result<RpcReply, CallFailure> {
@@ -748,324 +677,6 @@ fn call_rpc(
         }
     };
     classify_response(&response)
-}
-
-/// Complete or explicitly failed single-final-batch result. It carries the
-/// frozen T30 contract value on success and the same named Q error/result
-/// class on failure without ever retrying, splitting or switching endpoints.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PositionBatchOutcome {
-    pub terminal: position_batch_flow::State,
-    pub result_class: PositionReadResultClass,
-    pub context_slot: Option<Slot>,
-    pub min_context_slot: Slot,
-    pub batch: Option<ObservedBatch>,
-    pub stop_reason: Option<StopReason>,
-    pub error: Option<PositionReadError>,
-}
-
-impl PositionBatchOutcome {
-    /// Typed T30 contract result for the final batch task. Failure detail is
-    /// preserved on this outcome; this projection maps only the fixed class
-    /// and named error into the shared typed failure.
-    pub fn task_result(&self) -> PositionTaskResult<ObservedBatch> {
-        match &self.batch {
-            Some(batch) => PositionTaskResult::Completed(batch.clone()),
-            None => {
-                let class = self.result_class;
-                let error = self.error.unwrap_or(PositionReadError::MalformedResponse);
-                PositionTaskResult::Failed(PositionFailure::new(position_error_for(class, error)))
-            }
-        }
-    }
-}
-
-/// Final batch task wrapper over one injected transport. It accepts the
-/// retained scan evidence S, the exploration high slot, the caller floor and
-/// the unique ordered demand, and makes exactly one confirmed
-/// `getMultipleAccounts` request at minContextSlot=F=max(callerFloor,S,
-/// explorationHighSlot). It never scans, calls getGenesisHash, retries, sleeps,
-/// switches endpoints or uses an exploration cache.
-pub struct PositionBatchTask<'a> {
-    transport: &'a dyn RpcTransport,
-}
-
-impl<'a> PositionBatchTask<'a> {
-    pub fn new(transport: &'a dyn RpcTransport) -> Self {
-        Self { transport }
-    }
-
-    pub fn run(
-        &self,
-        endpoint: &PositionReadEndpoint,
-        input: &PositionBatchInput,
-    ) -> PositionBatchOutcome {
-        let floor = input.min_context_slot();
-        let mut state = batch_step(
-            position_batch_flow::State::Accepted,
-            position_batch_flow::Event::Accept,
-        );
-        if input.demand().addresses().len() > MAX_BATCH_ACCOUNTS {
-            state = batch_step(state, position_batch_flow::Event::RequestInvalid);
-            return batch_finish(
-                state,
-                batch_failure_outcome(
-                    PositionReadResultClass::Unsupported,
-                    PositionReadError::BatchLimitExceeded,
-                    None,
-                    floor,
-                ),
-            );
-        }
-        state = batch_step(state, position_batch_flow::Event::RequestValid);
-
-        let addresses: Vec<&str> = input
-            .demand()
-            .addresses()
-            .iter()
-            .map(AccountId::as_str)
-            .collect();
-        let reply = match call_rpc(
-            self.transport,
-            endpoint.as_str(),
-            "getMultipleAccounts",
-            json!([
-                addresses,
-                {
-                    "encoding": "base64",
-                    "commitment": "confirmed",
-                    "minContextSlot": floor.get(),
-                }
-            ]),
-        ) {
-            Ok(reply) => {
-                state = batch_step(state, position_batch_flow::Event::Send);
-                reply
-            }
-            Err(failure) => {
-                let receiving_event = match (failure.class, failure.error) {
-                    (
-                        PositionReadResultClass::UnavailableTimeout,
-                        PositionReadError::TransportTimeout,
-                    ) => position_batch_flow::Event::TransportTimedOut,
-                    (_, PositionReadError::TransportFailed) => {
-                        position_batch_flow::Event::TransportFailed
-                    }
-                    _ => position_batch_flow::Event::Send,
-                };
-                state = batch_step(state, receiving_event);
-                state = batch_step(state, batch_decoding_event(failure.class));
-                state = batch_step(state, position_batch_flow::Event::DecodeFailed);
-                return batch_finish(state, batch_failure_from(failure, floor));
-            }
-        };
-
-        match decode_batch_reply(input, floor, &reply) {
-            Ok((batch, slot)) => {
-                state = batch_step(state, position_batch_flow::Event::Receive);
-                state = batch_step(state, position_batch_flow::Event::Decode);
-                let outcome = PositionBatchOutcome {
-                    terminal: position_batch_flow::State::Finalizing,
-                    result_class: PositionReadResultClass::Complete,
-                    context_slot: Some(slot),
-                    min_context_slot: floor,
-                    batch: Some(batch),
-                    stop_reason: None,
-                    error: None,
-                };
-                batch_finish(state, outcome)
-            }
-            Err(failure) => {
-                state = batch_step(state, batch_decoding_event(failure.class));
-                state = batch_step(state, position_batch_flow::Event::DecodeFailed);
-                batch_finish(state, batch_failure_from(failure, floor))
-            }
-        }
-    }
-}
-
-fn batch_step(
-    state: position_batch_flow::State,
-    event: position_batch_flow::Event,
-) -> position_batch_flow::State {
-    state.step(event).unwrap_or_else(|| {
-        panic!(
-            "position_batch_flow has no cell from {:?} on {:?}",
-            state, event
-        )
-    })
-}
-
-fn batch_reach_event(class: PositionReadResultClass) -> position_batch_flow::Event {
-    match class {
-        PositionReadResultClass::Complete => position_batch_flow::Event::ReachComplete,
-        PositionReadResultClass::Unsupported => position_batch_flow::Event::ReachUnsupported,
-        PositionReadResultClass::Refused => position_batch_flow::Event::ReachRefused,
-        PositionReadResultClass::StoppedByBudget => position_batch_flow::Event::ReachBudget,
-        PositionReadResultClass::StoppedDuplicateCursor => {
-            position_batch_flow::Event::ReachDuplicateCursor
-        }
-        PositionReadResultClass::UnavailableTimeout => position_batch_flow::Event::ReachUnavailable,
-        PositionReadResultClass::Failed => position_batch_flow::Event::ReachFailed,
-    }
-}
-
-fn batch_terminal_for(class: PositionReadResultClass) -> position_batch_flow::State {
-    match class {
-        PositionReadResultClass::Complete => position_batch_flow::State::Complete,
-        PositionReadResultClass::Unsupported => position_batch_flow::State::Unsupported,
-        PositionReadResultClass::Refused => position_batch_flow::State::Refused,
-        PositionReadResultClass::StoppedByBudget => position_batch_flow::State::StoppedByBudget,
-        PositionReadResultClass::StoppedDuplicateCursor => {
-            position_batch_flow::State::StoppedDuplicateCursor
-        }
-        PositionReadResultClass::UnavailableTimeout => position_batch_flow::State::Unavailable,
-        PositionReadResultClass::Failed => position_batch_flow::State::Failed,
-    }
-}
-
-fn batch_decoding_event(class: PositionReadResultClass) -> position_batch_flow::Event {
-    match class {
-        PositionReadResultClass::Unsupported => position_batch_flow::Event::UnsupportedQuery,
-        PositionReadResultClass::Refused | PositionReadResultClass::StoppedByBudget => {
-            position_batch_flow::Event::HttpRefused
-        }
-        _ => position_batch_flow::Event::Receive,
-    }
-}
-
-fn batch_failure_outcome(
-    class: PositionReadResultClass,
-    error: PositionReadError,
-    context_slot: Option<Slot>,
-    min_context_slot: Slot,
-) -> PositionBatchOutcome {
-    PositionBatchOutcome {
-        terminal: position_batch_flow::State::Finalizing,
-        result_class: class,
-        context_slot,
-        min_context_slot,
-        batch: None,
-        stop_reason: Some(stop_reason_for(class, error)),
-        error: Some(error),
-    }
-}
-
-fn batch_failure_from(failure: CallFailure, floor: Slot) -> PositionBatchOutcome {
-    batch_failure_outcome(failure.class, failure.error, failure.context_slot, floor)
-}
-
-fn batch_finish(
-    finalizing: position_batch_flow::State,
-    mut outcome: PositionBatchOutcome,
-) -> PositionBatchOutcome {
-    let class = outcome.result_class;
-    let terminal = batch_step(finalizing, batch_reach_event(class));
-    debug_assert_eq!(terminal, batch_terminal_for(class));
-    outcome.terminal = terminal;
-    outcome
-}
-
-fn decode_batch_reply(
-    input: &PositionBatchInput,
-    floor: Slot,
-    reply: &RpcReply,
-) -> Result<(ObservedBatch, Slot), CallFailure> {
-    let result_object = reply.result.as_object().ok_or_else(malformed)?;
-    let slot = extract_context_slot(&reply.result)?.ok_or_else(|| {
-        CallFailure::new_with_slot(
-            PositionReadResultClass::Failed,
-            PositionReadError::SlotMissing,
-            None,
-        )
-    })?;
-    if slot < floor {
-        return Err(CallFailure::new_with_slot(
-            PositionReadResultClass::Failed,
-            PositionReadError::SlotBelowFloor,
-            Some(slot),
-        ));
-    }
-    let values = result_object
-        .get("value")
-        .and_then(Value::as_array)
-        .ok_or_else(|| {
-            CallFailure::new_with_slot(
-                PositionReadResultClass::Failed,
-                PositionReadError::MalformedResponse,
-                Some(slot),
-            )
-        })?;
-    if values.len() != input.demand().addresses().len() {
-        return Err(CallFailure::new_with_slot(
-            PositionReadResultClass::Failed,
-            PositionReadError::AccountMismatch,
-            Some(slot),
-        ));
-    }
-    let mut observed = Vec::with_capacity(values.len());
-    for (address, value) in input.demand().addresses().iter().zip(values) {
-        if value.is_null() {
-            let observation = ObservedAccountEntry::absent(address.clone()).map_err(|_| {
-                CallFailure::new_with_slot(
-                    PositionReadResultClass::Failed,
-                    PositionReadError::MalformedResponse,
-                    Some(slot),
-                )
-            })?;
-            observed.push(observation);
-            continue;
-        }
-        let account =
-            decode_account_object(value, address.clone(), Some(slot)).map_err(|mut failure| {
-                if failure.context_slot.is_none() {
-                    failure.context_slot = Some(slot);
-                }
-                failure
-            })?;
-        let snapshot = PositionAccountSnapshot::with_executable(
-            account.address.clone(),
-            account.owner.clone(),
-            account.lamports,
-            account.executable,
-            account.data.clone(),
-        )
-        .map_err(|_| {
-            CallFailure::new_with_slot(
-                PositionReadResultClass::Failed,
-                PositionReadError::MalformedResponse,
-                Some(slot),
-            )
-        })?;
-        let observation =
-            ObservedAccountEntry::new(address.clone(), ObservedAccount::Present(snapshot))
-                .map_err(|_| {
-                    CallFailure::new_with_slot(
-                        PositionReadResultClass::Failed,
-                        PositionReadError::MalformedResponse,
-                        Some(slot),
-                    )
-                })?;
-        observed.push(observation);
-    }
-    let draft = ObservedBatch::new(
-        input.demand().clone(),
-        input.scan().scan_slot(),
-        input.exploration_high_slot(),
-        slot,
-        floor,
-        observed,
-    )
-    .map_err(|_| PositionError::SnapshotIncomplete);
-    match PositionTaskResult::from_result(draft) {
-        PositionTaskResult::Completed(batch) => Ok((batch, slot)),
-        PositionTaskResult::Failed(failure) => Err(CallFailure::from_position(
-            PositionReadResultClass::Failed,
-            PositionReadError::MalformedResponse,
-            failure,
-            Some(slot),
-        )),
-    }
 }
 
 struct ScanResult {
@@ -1291,83 +902,6 @@ fn classify_rpc_error(code: i64, message: &str) -> CallFailure {
     )
 }
 
-fn extract_context_slot(result: &Value) -> Result<Option<Slot>, CallFailure> {
-    let object = result.as_object().ok_or_else(malformed)?;
-    let Some(context) = object.get("context") else {
-        return Ok(None);
-    };
-    if context.is_null() {
-        return Ok(None);
-    }
-    let context_object = context.as_object().ok_or_else(malformed)?;
-    match context_object.get("slot") {
-        None | Some(Value::Null) => Ok(None),
-        Some(slot) => slot
-            .as_u64()
-            .map(|slot| Some(Slot(slot)))
-            .ok_or_else(malformed),
-    }
-}
-
-fn parse_account_id(raw: &str) -> Result<AccountId, CallFailure> {
-    let wallet = WalletAddress::parse(raw).map_err(|_| malformed())?;
-    Ok(AccountId::new(wallet.as_str()))
-}
-
-fn decode_account_object(
-    value: &Value,
-    address: AccountId,
-    slot: Option<Slot>,
-) -> Result<ScanAccount, CallFailure> {
-    let object = value.as_object().ok_or_else(malformed)?;
-    let owner_raw = object
-        .get("owner")
-        .and_then(Value::as_str)
-        .ok_or_else(malformed)?;
-    let owner = parse_account_id(owner_raw)?;
-    let lamports = object
-        .get("lamports")
-        .and_then(Value::as_u64)
-        .ok_or_else(malformed)?;
-    let executable = object
-        .get("executable")
-        .and_then(Value::as_bool)
-        .ok_or_else(malformed)?;
-    let data = object
-        .get("data")
-        .map(decode_data_field)
-        .transpose()?
-        .ok_or_else(malformed)?;
-    if data.len() > MAX_ACCOUNT_DATA_BYTES {
-        return Err(CallFailure::new_with_slot(
-            PositionReadResultClass::StoppedByBudget,
-            PositionReadError::DataLimitExceeded,
-            slot,
-        ));
-    }
-    Ok(ScanAccount {
-        address,
-        owner,
-        lamports,
-        executable,
-        data,
-        slot,
-    })
-}
-
-fn decode_data_field(value: &Value) -> Result<Vec<u8>, CallFailure> {
-    let array = value.as_array().ok_or_else(malformed)?;
-    if array.len() != 2 {
-        return Err(malformed());
-    }
-    let encoded = array[0].as_str().ok_or_else(malformed)?;
-    let encoding = array[1].as_str().ok_or_else(malformed)?;
-    if encoding != "base64" {
-        return Err(malformed());
-    }
-    crate::decode_base64(encoded).map_err(|_| malformed())
-}
-
 fn scan_error_from_outcome(outcome: &crate::ScanAccountsOutcome) -> PositionReadError {
     match outcome.error {
         Some(ScanAccountsError::InvalidEndpoint) => PositionReadError::InvalidRpcUrl,
@@ -1395,6 +929,44 @@ fn scan_error_from_outcome(outcome: &crate::ScanAccountsOutcome) -> PositionRead
             ScanAccountsResultClass::Unsupported => PositionReadError::UnsupportedMethod,
             ScanAccountsResultClass::Failed => PositionReadError::MalformedResponse,
         },
+    }
+}
+
+fn read_batch_class(class: ReadBatchResultClass) -> PositionReadResultClass {
+    match class {
+        ReadBatchResultClass::Complete => PositionReadResultClass::Complete,
+        ReadBatchResultClass::UnavailableTimeout => PositionReadResultClass::UnavailableTimeout,
+        ReadBatchResultClass::Refused => PositionReadResultClass::Refused,
+        ReadBatchResultClass::StoppedByBudget => PositionReadResultClass::StoppedByBudget,
+        ReadBatchResultClass::StoppedDuplicateCursor => {
+            PositionReadResultClass::StoppedDuplicateCursor
+        }
+        ReadBatchResultClass::Failed => PositionReadResultClass::Failed,
+        ReadBatchResultClass::Unsupported => PositionReadResultClass::Unsupported,
+    }
+}
+
+fn read_batch_error(error: ReadBatchError) -> PositionReadError {
+    match error {
+        ReadBatchError::InvalidEndpoint => PositionReadError::InvalidRpcUrl,
+        ReadBatchError::WrongNetwork => PositionReadError::UnsupportedNetwork,
+        ReadBatchError::InvalidRequest => PositionReadError::InvalidRequest,
+        ReadBatchError::Redirected => PositionReadError::Redirected,
+        ReadBatchError::TransportTimeout => PositionReadError::TransportTimeout,
+        ReadBatchError::TransportFailed => PositionReadError::TransportFailed,
+        ReadBatchError::HttpRejected => PositionReadError::HttpRejected,
+        ReadBatchError::JsonRpcRejected => PositionReadError::JsonRpcRejected,
+        ReadBatchError::UnsupportedMethod => PositionReadError::UnsupportedMethod,
+        ReadBatchError::RateLimited => PositionReadError::RateLimited,
+        ReadBatchError::ServerFailed => PositionReadError::ServerFailed,
+        ReadBatchError::PaginationInterrupted => PositionReadError::PaginationInterrupted,
+        ReadBatchError::Truncated => PositionReadError::PageLimitReached,
+        ReadBatchError::SlotMissing => PositionReadError::SlotMissing,
+        ReadBatchError::SlotBelowFloor => PositionReadError::SlotBelowFloor,
+        ReadBatchError::AccountMismatch => PositionReadError::AccountMismatch,
+        ReadBatchError::BatchLimitExceeded => PositionReadError::BatchLimitExceeded,
+        ReadBatchError::DataLimitExceeded => PositionReadError::DataLimitExceeded,
+        ReadBatchError::MalformedResponse => PositionReadError::MalformedResponse,
     }
 }
 

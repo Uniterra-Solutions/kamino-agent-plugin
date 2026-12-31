@@ -1,9 +1,9 @@
 //! JSON-RPC read plugin boundary declarations.
 //!
-//! The plugin owns the ReadAccount operation machine, the ScanAccounts page
-//! operation machine, the position read/batch machines, their task handles and
-//! the declared request, answer, transport and result-class types. Timeout,
-//! retry and backoff scheduling stay in the Host outside every task machine.
+//! The plugin owns the ReadAccount, ReadBatch and ScanAccounts operation
+//! machines, the position read machine, their task handles and the declared
+//! request, answer, transport and result-class types. Timeout, retry and
+//! backoff scheduling stay in the Host outside every task machine.
 //!
 //! Only the task machines, task handles and declared boundary types are
 //! public; exchange internals stay private:
@@ -14,6 +14,10 @@
 //!
 //! ```compile_fail
 //! use uniclaviger_rpc::exchange::run_read_account;
+//! ```
+
+//! ```compile_fail
+//! use uniclaviger_rpc::exchange::ReadBatchTask;
 //! ```
 //!
 //! ```compile_fail
@@ -60,17 +64,21 @@ mod position_read;
 pub mod task;
 
 use serde::{Deserialize, Serialize};
+use uniclaviger_data::position::PositionBatchInput;
 use uniclaviger_data::shapes::{AccountFilter, AccountId, Slot};
 use uniclaviger_kernel::data;
 
-pub use exchange::{ReadAccountOutcome, ReadAccountTask, ScanAccountsOutcome, ScanAccountsTask};
+pub use exchange::{
+    ReadAccountOutcome, ReadAccountTask, ReadBatchOutcome, ReadBatchTask, ScanAccountsOutcome,
+    ScanAccountsTask,
+};
 pub use position_read::{
-    PositionBatchOutcome, PositionBatchTask, PositionReadBatchEntry, PositionReadEndpoint,
-    PositionReadError, PositionReadOutcome, PositionReadRequest, PositionReadTask,
+    PositionReadBatchEntry, PositionReadEndpoint, PositionReadError, PositionReadOutcome,
+    PositionReadRequest, PositionReadTask,
 };
 pub use task::{
-    PositionReadResultClass, ReadAccountResultClass, ScanAccountsResultClass, position_batch_flow,
-    position_read_flow, read_account_flow, scan_accounts_flow,
+    PositionReadResultClass, ReadAccountResultClass, ReadBatchResultClass, ScanAccountsResultClass,
+    position_read_flow, read_account_flow, read_batch_flow, scan_accounts_flow,
 };
 
 data! {
@@ -89,6 +97,15 @@ data! {
         pub url: String,
         pub address: AccountId,
         pub confirmed: bool,
+    }
+}
+
+data! {
+    /// Input to one ReadBatch single-batch account operation.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ReadBatchRequest {
+        pub url: String,
+        pub input: PositionBatchInput,
     }
 }
 
@@ -135,6 +152,30 @@ pub enum ReadAccountError {
     PaginationInterrupted,
     Truncated,
     SlotMissing,
+    MalformedResponse,
+}
+
+/// Typed batch failure classification owned by the ReadBatch operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReadBatchError {
+    InvalidEndpoint,
+    WrongNetwork,
+    InvalidRequest,
+    Redirected,
+    TransportTimeout,
+    TransportFailed,
+    HttpRejected,
+    JsonRpcRejected,
+    UnsupportedMethod,
+    RateLimited,
+    ServerFailed,
+    PaginationInterrupted,
+    Truncated,
+    SlotMissing,
+    SlotBelowFloor,
+    AccountMismatch,
+    BatchLimitExceeded,
+    DataLimitExceeded,
     MalformedResponse,
 }
 

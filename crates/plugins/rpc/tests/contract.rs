@@ -5,8 +5,9 @@ use uniclaviger_data::shapes::{AccountFilter, AccountId, ChainAccount, Slot};
 use uniclaviger_kernel::{MachineSpec, validate_machine};
 use uniclaviger_rpc::{
     DataSlice, ReadAccountError, ReadAccountOutcome, ReadAccountRequest, ReadAccountResultClass,
-    RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTransportError, ScanAccountsRequest,
-    read_account_flow, scan_accounts_flow,
+    ReadBatchError, ReadBatchOutcome, ReadBatchResultClass, RpcHttpRequest, RpcHttpResponse,
+    RpcTransport, RpcTransportError, ScanAccountsRequest, read_account_flow, read_batch_flow,
+    scan_accounts_flow,
 };
 
 fn assert_machine(name: &str, spec: &MachineSpec, path: &[&str], expected: &[&str]) {
@@ -133,6 +134,101 @@ fn scan_accounts_machine_has_declared_paths_and_closed_open() {
             );
         }
     }
+}
+
+#[test]
+fn read_batch_machine_has_declared_paths_and_closed_open() {
+    assert!(
+        read_batch_flow::SPEC.open.is_empty(),
+        "read_batch_flow must close open states with explicit reject cells"
+    );
+    validate_machine(&read_batch_flow::SPEC).unwrap();
+    assert_machine(
+        "read_batch_flow",
+        &read_batch_flow::SPEC,
+        &[
+            "Accept",
+            "RequestValid",
+            "Send",
+            "Receive",
+            "Decode",
+            "ReachComplete",
+        ],
+        &[
+            "Accepted",
+            "Validating",
+            "Sending",
+            "Receiving",
+            "Decoding",
+            "Finalizing",
+            "Complete",
+        ],
+    );
+    assert_machine(
+        "read_batch_flow",
+        &read_batch_flow::SPEC,
+        &[
+            "Accept",
+            "RequestValid",
+            "TransportTimedOut",
+            "Receive",
+            "DecodeFailed",
+            "ReachUnavailable",
+        ],
+        &[
+            "Accepted",
+            "Validating",
+            "Sending",
+            "Receiving",
+            "Decoding",
+            "Finalizing",
+            "Unavailable",
+        ],
+    );
+    assert_machine(
+        "read_batch_flow",
+        &read_batch_flow::SPEC,
+        &["Accept", "RequestInvalid", "ReachUnsupported"],
+        &["Accepted", "Validating", "Finalizing", "Unsupported"],
+    );
+    for state in read_batch_flow::SPEC
+        .states
+        .iter()
+        .chain(read_batch_flow::SPEC.events.iter())
+    {
+        let lower = state.to_ascii_lowercase();
+        for forbidden in ["wait", "retry", "backoff", "sleep", "poll"] {
+            assert!(
+                !lower.contains(forbidden),
+                "rpc machine must not contain scheduling state or event {state}"
+            );
+        }
+    }
+    for class in [
+        ReadBatchResultClass::Complete,
+        ReadBatchResultClass::UnavailableTimeout,
+        ReadBatchResultClass::Refused,
+        ReadBatchResultClass::StoppedByBudget,
+        ReadBatchResultClass::StoppedDuplicateCursor,
+        ReadBatchResultClass::Failed,
+        ReadBatchResultClass::Unsupported,
+    ] {
+        let terminal = class.terminal_state();
+        assert_eq!(ReadBatchResultClass::from_terminal(terminal), Some(class));
+    }
+    let outcome = ReadBatchOutcome {
+        terminal: read_batch_flow::State::Finalizing,
+        result_class: ReadBatchResultClass::Failed,
+        context_slot: None,
+        min_context_slot: Slot(1),
+        batch: None,
+        stop_reason: Some(StopReason::SourceFailed),
+        error: Some(ReadBatchError::MalformedResponse),
+    };
+    assert!(matches!(
+        outcome.task_result(),
+        uniclaviger_data::position::PositionTaskResult::Failed(_)
+    ));
 }
 
 #[test]

@@ -348,10 +348,10 @@ uniclaviger_kernel::machine! {
 }
 
 uniclaviger_kernel::machine! {
-    /// Single final getMultipleAccounts batch: validate retained request ->
-    /// one confirmed RPC exchange -> decode all accounts -> terminal. No
-    /// scanning, retry, sleep, endpoint switch or scheduling state lives here.
-    pub position_batch_flow {
+    /// ReadBatch single final getMultipleAccounts operation: validate retained
+    /// request -> one confirmed RPC exchange -> decode all accounts -> terminal.
+    /// No scanning, retry, sleep, endpoint switch or scheduling state lives here.
+    pub read_batch_flow {
         initial: Accepted;
         states { Accepted, Validating, Sending, Receiving, Decoding, Finalizing }
         terminal {
@@ -437,6 +437,48 @@ uniclaviger_kernel::machine! {
                 TransportFailed, Receive, HttpRefused, UnsupportedQuery,
                 Decode, DecodeFailed, BudgetExhausted
             }
+        }
+    }
+}
+
+uniclaviger_kernel::data! {
+    /// Terminal result classes exposed by the ReadBatch operation.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ReadBatchResultClass {
+        Complete,
+        UnavailableTimeout,
+        Refused,
+        StoppedByBudget,
+        StoppedDuplicateCursor,
+        Failed,
+        Unsupported,
+    }
+}
+
+impl ReadBatchResultClass {
+    pub fn terminal_state(self) -> read_batch_flow::State {
+        match self {
+            Self::Complete => read_batch_flow::State::Complete,
+            Self::UnavailableTimeout => read_batch_flow::State::Unavailable,
+            Self::Refused => read_batch_flow::State::Refused,
+            Self::StoppedByBudget => read_batch_flow::State::StoppedByBudget,
+            Self::StoppedDuplicateCursor => read_batch_flow::State::StoppedDuplicateCursor,
+            Self::Failed => read_batch_flow::State::Failed,
+            Self::Unsupported => read_batch_flow::State::Unsupported,
+        }
+    }
+
+    pub fn from_terminal(state: read_batch_flow::State) -> Option<Self> {
+        match state {
+            read_batch_flow::State::Complete => Some(Self::Complete),
+            read_batch_flow::State::Unavailable => Some(Self::UnavailableTimeout),
+            read_batch_flow::State::Refused => Some(Self::Refused),
+            read_batch_flow::State::StoppedByBudget => Some(Self::StoppedByBudget),
+            read_batch_flow::State::StoppedDuplicateCursor => Some(Self::StoppedDuplicateCursor),
+            read_batch_flow::State::Failed => Some(Self::Failed),
+            read_batch_flow::State::Unsupported => Some(Self::Unsupported),
+            _ => None,
         }
     }
 }
