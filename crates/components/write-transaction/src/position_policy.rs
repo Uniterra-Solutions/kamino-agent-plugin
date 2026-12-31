@@ -12,9 +12,7 @@ use uniclaviger_data::oracle::{
 };
 use uniclaviger_data::position::*;
 use uniclaviger_data::shapes::{AccountId, Network};
-use uniclaviger_data::write::{
-    ConfirmationDigest, MAX_TRANSACTION_BYTES, PolicyVersion, WriteErrorCode,
-};
+use uniclaviger_data::write::{MAX_TRANSACTION_BYTES, PolicyVersion, WriteErrorCode};
 
 uniclaviger_kernel::machine! {
     /// Request policy gate: mode -> explicit execution authorization -> limits.
@@ -23,44 +21,43 @@ uniclaviger_kernel::machine! {
         states {
             Requested, SimulateRequested, ExecuteRequested, ExecuteAuthorized
         }
-        terminal { Permitted, Refused }
+        terminal {
+            Permitted, Refused
+        }
         events {
-            ModeSimulate, ModeExecute, ExplicitlyAuthorized, AuthorizationMissing,
-            LimitsWithin, LimitsExceeded
+            ModeSimulate, ModeExecute, ExplicitlyAuthorized, AuthorizationMissing, LimitsWithin, LimitsExceeded
         }
         open {}
         transitions {
             Requested {
                 ModeSimulate => SimulateRequested,
                 ModeExecute => ExecuteRequested,
-                ExplicitlyAuthorized => Requested,
-                AuthorizationMissing => Requested,
-                LimitsWithin => Requested,
-                LimitsExceeded => Requested,
             }
             SimulateRequested {
-                ModeSimulate => SimulateRequested,
-                ModeExecute => SimulateRequested,
-                ExplicitlyAuthorized => SimulateRequested,
-                AuthorizationMissing => SimulateRequested,
                 LimitsWithin => Permitted,
                 LimitsExceeded => Refused,
             }
             ExecuteRequested {
-                ModeSimulate => ExecuteRequested,
-                ModeExecute => ExecuteRequested,
                 ExplicitlyAuthorized => ExecuteAuthorized,
                 AuthorizationMissing => Refused,
-                LimitsWithin => ExecuteRequested,
-                LimitsExceeded => ExecuteRequested,
             }
             ExecuteAuthorized {
-                ModeSimulate => ExecuteAuthorized,
-                ModeExecute => ExecuteAuthorized,
-                ExplicitlyAuthorized => ExecuteAuthorized,
-                AuthorizationMissing => ExecuteAuthorized,
                 LimitsWithin => Permitted,
                 LimitsExceeded => Refused,
+            }
+        }
+        reject {
+            Requested {
+                ExplicitlyAuthorized, AuthorizationMissing, LimitsWithin, LimitsExceeded
+            }
+            SimulateRequested {
+                ModeSimulate, ModeExecute, ExplicitlyAuthorized, AuthorizationMissing
+            }
+            ExecuteRequested {
+                ModeSimulate, ModeExecute, LimitsWithin, LimitsExceeded
+            }
+            ExecuteAuthorized {
+                ModeSimulate, ModeExecute, ExplicitlyAuthorized, AuthorizationMissing
             }
         }
     }
@@ -97,7 +94,7 @@ pub struct PositionPolicyOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PositionPolicyDecision {
     Simulate,
-    Execute(ConfirmationDigest),
+    Execute,
 }
 
 pub(crate) fn contract_violation() -> PositionError {
@@ -245,7 +242,7 @@ impl PositionPolicySession {
                 }
                 Ok(PositionPolicyDecision::Simulate)
             }
-            PositionMode::Execute(digest) => {
+            PositionMode::Execute(_) => {
                 let outcome = self.advance(PositionPolicyEvent::ModeExecute);
                 if !outcome.accepted
                     || outcome.state != position_policy_flow::State::ExecuteRequested
@@ -275,7 +272,7 @@ impl PositionPolicySession {
                         {
                             return Err(outcome.error.unwrap_or_else(contract_violation));
                         }
-                        Ok(PositionPolicyDecision::Execute(digest))
+                        Ok(PositionPolicyDecision::Execute)
                     }
                 }
             }

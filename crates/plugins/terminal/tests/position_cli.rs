@@ -256,7 +256,7 @@ fn mode_matrix_default_and_simulate_only_match_and_execute_requires_exact_pair()
     assert_eq!(default.request().mode(), PositionMode::Simulate);
     assert_eq!(simulate.request().mode(), PositionMode::Simulate);
     assert_eq!(default, simulate);
-    assert!(!default.request().mode().is_execute());
+    assert!(matches!(default.request().mode(), PositionMode::Simulate));
 
     let lower = parsed(parse_owned(
         &with_extra("repay", &["--execute", "--confirm-digest", DIGEST_LOWER]),
@@ -274,29 +274,16 @@ fn mode_matrix_default_and_simulate_only_match_and_execute_requires_exact_pair()
         upper.request().mode(),
         PositionMode::Execute(ConfirmationDigest::parse_hex(DIGEST_UPPER).unwrap())
     );
-    assert_eq!(
-        lower
-            .request()
-            .mode()
-            .confirmation_digest()
-            .unwrap()
-            .bytes(),
-        upper
-            .request()
-            .mode()
-            .confirmation_digest()
-            .unwrap()
-            .bytes()
-    );
-    assert_eq!(
-        lower
-            .request()
-            .mode()
-            .confirmation_digest()
-            .unwrap()
-            .to_hex(),
-        "ab".repeat(32)
-    );
+    let lower_digest = match lower.request().mode() {
+        PositionMode::Execute(digest) => digest,
+        PositionMode::Simulate => panic!("expected execute mode"),
+    };
+    let upper_digest = match upper.request().mode() {
+        PositionMode::Execute(digest) => digest,
+        PositionMode::Simulate => panic!("expected execute mode"),
+    };
+    assert_eq!(lower_digest.bytes(), upper_digest.bytes());
+    assert_eq!(lower_digest.to_hex(), "ab".repeat(32));
 
     let short = DIGEST_LOWER[..63].to_string();
     let long = format!("{DIGEST_LOWER}a");

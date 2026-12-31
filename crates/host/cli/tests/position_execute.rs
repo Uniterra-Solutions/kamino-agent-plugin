@@ -369,7 +369,7 @@ impl AuthorizedTasks {
             transport: rpc.tx_transport(),
             endpoint: rpc.endpoint().to_string(),
             socket,
-            wiring: authorization::FormalExecutionWiring::reviewed_d1_b(),
+            wiring: authorization::FormalExecutionWiring::production_d1_b(),
             engine: execution::PositionExecutionState::new(),
         }
     }
@@ -807,10 +807,6 @@ fn formal_configuration_stays_closed_without_runtime_elevation() {
         PositionExecutionAuthority::Disabled
     );
     assert_eq!(
-        authorization::FormalExecutionWiring::reviewed_d1_b().authority(),
-        PositionExecutionAuthority::ExplicitlyAuthorized
-    );
-    assert_eq!(
         authorization::FormalExecutionWiring::production_d1_b().authority(),
         PositionExecutionAuthority::ExplicitlyAuthorized
     );
@@ -849,6 +845,7 @@ fn formal_configuration_stays_closed_without_runtime_elevation() {
         "cfg(",
         "with_rpc_url",
         "HostConfig",
+        "reviewed_d1_b",
     ] {
         assert!(
             !auth_code.contains(forbidden),

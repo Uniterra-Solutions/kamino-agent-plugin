@@ -343,7 +343,7 @@ impl AuthorizedTasks {
             transport: rpc.tx_transport(),
             endpoint: rpc.endpoint().to_string(),
             socket,
-            wiring: authorization::FormalExecutionWiring::reviewed_d1_b(),
+            wiring: authorization::FormalExecutionWiring::production_d1_b(),
             engine: execution::PositionExecutionState::new(),
         }
     }

@@ -777,7 +777,10 @@ impl<'a> HostPositionSession<'a> {
         run.leave();
         match validated {
             PositionTaskResult::Completed(receipt) => {
-                if request.mode().is_execute() {
+                if matches!(
+                    request.mode(),
+                    uniclaviger_data::position::PositionMode::Execute(_)
+                ) {
                     task.resimulation_result(PositionTaskResult::Completed(receipt), run.now)
                 } else {
                     let nonce = self.nonce.next_nonce(run.now);
@@ -785,7 +788,10 @@ impl<'a> HostPositionSession<'a> {
                 }
             }
             PositionTaskResult::Failed(failure) => {
-                if request.mode().is_execute() {
+                if matches!(
+                    request.mode(),
+                    uniclaviger_data::position::PositionMode::Execute(_)
+                ) {
                     task.resimulation_result(PositionTaskResult::Failed(failure), run.now)
                 } else {
                     task.simulation_result(PositionTaskResult::Failed(failure), "", run.now)

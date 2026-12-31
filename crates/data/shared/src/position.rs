@@ -300,17 +300,6 @@ impl PositionMode {
             PositionMode::Execute(_) => "execute",
         }
     }
-
-    pub const fn is_execute(self) -> bool {
-        matches!(self, PositionMode::Execute(_))
-    }
-
-    pub const fn confirmation_digest(self) -> Option<ConfirmationDigest> {
-        match self {
-            PositionMode::Simulate => None,
-            PositionMode::Execute(digest) => Some(digest),
-        }
-    }
 }
 
 data! {
@@ -4972,7 +4961,7 @@ impl PositionReport {
                         "simulated report requires submission=false and a simulation receipt",
                     ));
                 }
-                if mode.is_execute() {
+                if matches!(mode, PositionMode::Execute(_)) {
                     return Err(invalid("simulated status requires simulate mode"));
                 }
                 if rebuilt_accounts.is_empty() {
@@ -4989,7 +4978,7 @@ impl PositionReport {
                         "confirmed report requires submission=true, signature and simulation",
                     ));
                 }
-                if !mode.is_execute() {
+                if !matches!(mode, PositionMode::Execute(_)) {
                     return Err(invalid("confirmed status requires execute mode"));
                 }
                 if rebuilt_accounts.is_empty() {
