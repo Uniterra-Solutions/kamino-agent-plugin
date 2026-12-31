@@ -20,9 +20,10 @@
 //!
 //! ABI/wire helpers stay crate-private; only the profiles, closed operation
 //! machines (including BuildApproval/BuildBurn/BuildReceive/ValidateAsset/
-//! ValidateSpender/ValidateCall, DecodeAbiBytes and EncodeTransaction/
-//! DecodeTransaction/VerifyAndFreeze), codec/receipt/event types and the RPC
-//! task are exported:
+//! ValidateSpender/ValidateCall, DecodeAbiBytes, EncodeTransaction/
+//! DecodeTransaction/VerifyAndFreeze, ExtractDeposit/ExtractBurn/ExtractReceive/
+//! ExtractBurnCandidates/ExtractApproval, ParseReceipt and ReadReceipt), receipt/
+//! event types and the RPC task are exported:
 //!
 //! ```compile_fail
 //! use uniclaviger_evm::calldata::encode_deposit_for_burn;
@@ -86,18 +87,27 @@ pub use endpoint::{
     EndpointPolicyMetadata, ResolvedEndpoint, resolve_endpoint, verify_endpoint_policy,
 };
 pub use event::{
-    BurnMessageEvent, DEPOSIT_FOR_BURN_TOPIC, DecodeAbiBytesOutcome, DecodeAbiBytesTask,
-    DepositForBurnEvent, MESSAGE_RECEIVED_TOPIC, MESSAGE_SENT_TOPIC, MessageReceivedEvent,
-    decode_abi_bytes_flow, extract_burn_message, extract_deposit_for_burn, extract_receive_event,
+    BurnMessageCandidate, BurnMessageEvent, DEPOSIT_FOR_BURN_TOPIC, DecodeAbiBytesOutcome,
+    DecodeAbiBytesTask, DepositForBurnEvent, EvmApprovalEvent, ExtractApprovalInput,
+    ExtractApprovalOutcome, ExtractApprovalTask, ExtractBurnCandidatesInput,
+    ExtractBurnCandidatesOutcome, ExtractBurnCandidatesTask, ExtractBurnInput, ExtractBurnOutcome,
+    ExtractBurnTask, ExtractDepositInput, ExtractDepositOutcome, ExtractDepositTask,
+    ExtractReceiveInput, ExtractReceiveOutcome, ExtractReceiveTask, MESSAGE_RECEIVED_TOPIC,
+    MESSAGE_SENT_TOPIC, MessageReceivedEvent, decode_abi_bytes_flow, extract_approval_flow,
+    extract_burn_candidates_flow, extract_burn_flow, extract_deposit_flow, extract_receive_flow,
 };
 pub use nonce_gas::{EvmFeeBound, EvmFeeQuote};
 pub use profile::{ContractRole, EvmProfile};
-pub use receipt::{EvmLog, EvmReceipt, ReceiptStatus, parse_receipt};
+pub use receipt::{
+    EvmLog, EvmReceipt, ParseReceiptInput, ParseReceiptOutcome, ParseReceiptTask, ReceiptStatus,
+    parse_receipt_flow,
+};
 pub use task::{
     EstimateGasOutcome, EstimateGasTask, EvmOutcome, EvmProgress, EvmResultClass, EvmTask,
     ReadAllowanceOutcome, ReadAllowanceTask, ReadFeeQuoteOutcome, ReadFeeQuoteTask,
-    ReadNonceOutcome, ReadNonceTask, VerifyNetworkOutcome, VerifyNetworkTask, estimate_gas_flow,
-    evm_rpc_flow, read_allowance_flow, read_fee_quote_flow, read_nonce_flow, verify_network_flow,
+    ReadNonceOutcome, ReadNonceTask, ReadReceiptOutcome, ReadReceiptTask, VerifyNetworkOutcome,
+    VerifyNetworkTask, estimate_gas_flow, evm_rpc_flow, read_allowance_flow, read_fee_quote_flow,
+    read_nonce_flow, read_receipt_flow, verify_network_flow,
 };
 pub use usdc::{ValidateAssetInput, ValidateAssetOutcome, ValidateAssetTask, validate_asset_flow};
 

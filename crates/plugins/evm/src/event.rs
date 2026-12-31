@@ -7,7 +7,7 @@
 //! substituted. No event is inferred from a reverted receipt or a removed log.
 
 use uniclaviger_data::bridge::{
-    BridgeChain, CCTP_DOMAIN_SOLANA, EvmAddress, MAX_BRIDGE_TRANSACTION_BYTES,
+    BridgeChain, CCTP_DOMAIN_SOLANA, EvmAddress, MAX_BRIDGE_TRANSACTION_BYTES, UsdcAmount,
 };
 use uniclaviger_kernel::machine;
 
@@ -325,7 +325,7 @@ fn matching_log<'a>(
 }
 
 /// Extract the single `DepositForBurn` event from the profile's TokenMessengerV2.
-pub fn extract_deposit_for_burn(
+fn extract_deposit_for_burn(
     profile: &EvmProfile,
     receipt: &EvmReceipt,
 ) -> Result<DepositForBurnEvent, EvmError> {
@@ -470,7 +470,7 @@ fn validate_burn_message(
 
 /// Extract the single `MessageSent` burn message from the profile's
 /// MessageTransmitterV2 and validate its CCTP V2 header/body fields.
-pub fn extract_burn_message(
+fn extract_burn_message(
     profile: &EvmProfile,
     receipt: &EvmReceipt,
 ) -> Result<BurnMessageEvent, EvmError> {
@@ -489,7 +489,7 @@ pub fn extract_burn_message(
 
 /// Extract the single `MessageReceived` event from the profile's
 /// MessageTransmitterV2, validating the destination domain matches the profile.
-pub fn extract_receive_event(
+fn extract_receive_event(
     profile: &EvmProfile,
     receipt: &EvmReceipt,
 ) -> Result<MessageReceivedEvent, EvmError> {
@@ -665,5 +665,748 @@ impl DecodeAbiBytesTask {
                 DecodeAbiBytesOutcome::Rejected
             }
         }
+    }
+}
+
+
+machine! {
+    /// ExtractDeposit operation: extract the single matching CCTP V2 event from one
+    /// profile-bound receipt. Reverted receipts, missing/removed/mismatched
+    /// events and multiple matches keep their original named classifications.
+    /// Every other cell is an explicit reject returning `None` with no
+    /// self-loop.
+    pub extract_deposit_flow {
+        initial: Requested;
+        states { Requested, Inspecting, Finalizing }
+        terminal { Extracted, ReceiptReverted, EventNotFound, EventMismatch, MultipleEvents }
+        events { Begin, Found, Reverted, Missing, Mismatch, Multiple, ReachExtracted, ReachReceiptReverted, ReachEventNotFound, ReachEventMismatch, ReachMultipleEvents }
+        open {}
+        transitions {
+            Requested { Begin => Inspecting }
+            Inspecting {
+                Found => Finalizing,
+                Reverted => Finalizing,
+                Missing => Finalizing,
+                Mismatch => Finalizing,
+                Multiple => Finalizing,
+            }
+            Finalizing {
+                ReachExtracted => Extracted,
+                ReachReceiptReverted => ReceiptReverted,
+                ReachEventNotFound => EventNotFound,
+                ReachEventMismatch => EventMismatch,
+                ReachMultipleEvents => MultipleEvents,
+            }
+        }
+        reject {
+            Requested { Found, Reverted, Missing, Mismatch, Multiple, ReachExtracted, ReachReceiptReverted, ReachEventNotFound, ReachEventMismatch, ReachMultipleEvents }
+            Inspecting { Begin, ReachExtracted, ReachReceiptReverted, ReachEventNotFound, ReachEventMismatch, ReachMultipleEvents }
+            Finalizing { Begin, Found, Reverted, Missing, Mismatch, Multiple }
+        }
+    }
+}
+
+/// Declared input for the ExtractDeposit operation.
+#[derive(Debug, Clone, Copy)]
+pub struct ExtractDepositInput<'a> {
+    pub profile: &'a EvmProfile,
+    pub receipt: &'a EvmReceipt,
+}
+
+/// ExtractDeposit answer: the extracted event or the original named receipt/event
+/// failure classification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExtractDepositOutcome {
+    Event(DepositForBurnEvent),
+    ReceiptReverted,
+    EventNotFound,
+    EventMismatch,
+    MultipleEvents,
+}
+
+impl ExtractDepositOutcome {
+    pub fn terminal_state(&self) -> extract_deposit_flow::State {
+        match self {
+            Self::Event(_) => extract_deposit_flow::State::Extracted,
+            Self::ReceiptReverted => extract_deposit_flow::State::ReceiptReverted,
+            Self::EventNotFound => extract_deposit_flow::State::EventNotFound,
+            Self::EventMismatch => extract_deposit_flow::State::EventMismatch,
+            Self::MultipleEvents => extract_deposit_flow::State::MultipleEvents,
+        }
+    }
+
+    pub fn into_result(self) -> Result<DepositForBurnEvent, EvmError> {
+        match self {
+            Self::Event(event) => Ok(event),
+            Self::ReceiptReverted => Err(EvmError::ReceiptReverted),
+            Self::EventNotFound => Err(EvmError::EventNotFound),
+            Self::EventMismatch => Err(EvmError::EventMismatch),
+            Self::MultipleEvents => Err(EvmError::MultipleEvents),
+        }
+    }
+
+    pub fn event(&self) -> Option<&DepositForBurnEvent> {
+        match self {
+            Self::Event(event) => Some(event),
+            _ => None,
+        }
+    }
+}
+
+/// The single public ExtractDeposit operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ExtractDepositTask;
+
+impl ExtractDepositTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn run(&self, input: ExtractDepositInput<'_>) -> ExtractDepositOutcome {
+        let mut state = extract_deposit_flow::State::Requested
+            .step(extract_deposit_flow::Event::Begin)
+            .expect("extract_deposit_flow accepts Begin from Requested");
+        match extract_deposit_for_burn(input.profile, input.receipt) {
+            Ok(event) => {
+                state = state
+                    .step(extract_deposit_flow::Event::Found)
+                    .expect("extract_deposit_flow declares extracted event");
+                let terminal = state
+                    .step(extract_deposit_flow::Event::ReachExtracted)
+                    .expect("extract_deposit_flow reaches Extracted");
+                debug_assert_eq!(terminal, extract_deposit_flow::State::Extracted);
+                ExtractDepositOutcome::Event(event)
+            }
+            Err(EvmError::ReceiptReverted) => {
+                state = state
+                    .step(extract_deposit_flow::Event::Reverted)
+                    .expect("extract_deposit_flow declares reverted receipt");
+                let terminal = state
+                    .step(extract_deposit_flow::Event::ReachReceiptReverted)
+                    .expect("extract_deposit_flow reaches ReceiptReverted");
+                debug_assert_eq!(terminal, extract_deposit_flow::State::ReceiptReverted);
+                ExtractDepositOutcome::ReceiptReverted
+            }
+            Err(EvmError::EventNotFound) => {
+                state = state
+                    .step(extract_deposit_flow::Event::Missing)
+                    .expect("extract_deposit_flow declares missing event");
+                let terminal = state
+                    .step(extract_deposit_flow::Event::ReachEventNotFound)
+                    .expect("extract_deposit_flow reaches EventNotFound");
+                debug_assert_eq!(terminal, extract_deposit_flow::State::EventNotFound);
+                ExtractDepositOutcome::EventNotFound
+            }
+            Err(EvmError::MultipleEvents) => {
+                state = state
+                    .step(extract_deposit_flow::Event::Multiple)
+                    .expect("extract_deposit_flow declares multiple events");
+                let terminal = state
+                    .step(extract_deposit_flow::Event::ReachMultipleEvents)
+                    .expect("extract_deposit_flow reaches MultipleEvents");
+                debug_assert_eq!(terminal, extract_deposit_flow::State::MultipleEvents);
+                ExtractDepositOutcome::MultipleEvents
+            }
+            Err(_) => {
+                state = state
+                    .step(extract_deposit_flow::Event::Mismatch)
+                    .expect("extract_deposit_flow declares event mismatch");
+                let terminal = state
+                    .step(extract_deposit_flow::Event::ReachEventMismatch)
+                    .expect("extract_deposit_flow reaches EventMismatch");
+                debug_assert_eq!(terminal, extract_deposit_flow::State::EventMismatch);
+                ExtractDepositOutcome::EventMismatch
+            }
+        }
+    }
+}
+
+
+machine! {
+    /// ExtractBurn operation: extract the single matching CCTP V2 event from one
+    /// profile-bound receipt. Reverted receipts, missing/removed/mismatched
+    /// events and multiple matches keep their original named classifications.
+    /// Every other cell is an explicit reject returning `None` with no
+    /// self-loop.
+    pub extract_burn_flow {
+        initial: Requested;
+        states { Requested, Inspecting, Finalizing }
+        terminal { Extracted, ReceiptReverted, EventNotFound, EventMismatch, MultipleEvents }
+        events { Begin, Found, Reverted, Missing, Mismatch, Multiple, ReachExtracted, ReachReceiptReverted, ReachEventNotFound, ReachEventMismatch, ReachMultipleEvents }
+        open {}
+        transitions {
+            Requested { Begin => Inspecting }
+            Inspecting {
+                Found => Finalizing,
+                Reverted => Finalizing,
+                Missing => Finalizing,
+                Mismatch => Finalizing,
+                Multiple => Finalizing,
+            }
+            Finalizing {
+                ReachExtracted => Extracted,
+                ReachReceiptReverted => ReceiptReverted,
+                ReachEventNotFound => EventNotFound,
+                ReachEventMismatch => EventMismatch,
+                ReachMultipleEvents => MultipleEvents,
+            }
+        }
+        reject {
+            Requested { Found, Reverted, Missing, Mismatch, Multiple, ReachExtracted, ReachReceiptReverted, ReachEventNotFound, ReachEventMismatch, ReachMultipleEvents }
+            Inspecting { Begin, ReachExtracted, ReachReceiptReverted, ReachEventNotFound, ReachEventMismatch, ReachMultipleEvents }
+            Finalizing { Begin, Found, Reverted, Missing, Mismatch, Multiple }
+        }
+    }
+}
+
+/// Declared input for the ExtractBurn operation.
+#[derive(Debug, Clone, Copy)]
+pub struct ExtractBurnInput<'a> {
+    pub profile: &'a EvmProfile,
+    pub receipt: &'a EvmReceipt,
+}
+
+/// ExtractBurn answer: the extracted event or the original named receipt/event
+/// failure classification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExtractBurnOutcome {
+    Event(BurnMessageEvent),
+    ReceiptReverted,
+    EventNotFound,
+    EventMismatch,
+    MultipleEvents,
+}
+
+impl ExtractBurnOutcome {
+    pub fn terminal_state(&self) -> extract_burn_flow::State {
+        match self {
+            Self::Event(_) => extract_burn_flow::State::Extracted,
+            Self::ReceiptReverted => extract_burn_flow::State::ReceiptReverted,
+            Self::EventNotFound => extract_burn_flow::State::EventNotFound,
+            Self::EventMismatch => extract_burn_flow::State::EventMismatch,
+            Self::MultipleEvents => extract_burn_flow::State::MultipleEvents,
+        }
+    }
+
+    pub fn into_result(self) -> Result<BurnMessageEvent, EvmError> {
+        match self {
+            Self::Event(event) => Ok(event),
+            Self::ReceiptReverted => Err(EvmError::ReceiptReverted),
+            Self::EventNotFound => Err(EvmError::EventNotFound),
+            Self::EventMismatch => Err(EvmError::EventMismatch),
+            Self::MultipleEvents => Err(EvmError::MultipleEvents),
+        }
+    }
+
+    pub fn event(&self) -> Option<&BurnMessageEvent> {
+        match self {
+            Self::Event(event) => Some(event),
+            _ => None,
+        }
+    }
+}
+
+/// The single public ExtractBurn operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ExtractBurnTask;
+
+impl ExtractBurnTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn run(&self, input: ExtractBurnInput<'_>) -> ExtractBurnOutcome {
+        let mut state = extract_burn_flow::State::Requested
+            .step(extract_burn_flow::Event::Begin)
+            .expect("extract_burn_flow accepts Begin from Requested");
+        match extract_burn_message(input.profile, input.receipt) {
+            Ok(event) => {
+                state = state
+                    .step(extract_burn_flow::Event::Found)
+                    .expect("extract_burn_flow declares extracted event");
+                let terminal = state
+                    .step(extract_burn_flow::Event::ReachExtracted)
+                    .expect("extract_burn_flow reaches Extracted");
+                debug_assert_eq!(terminal, extract_burn_flow::State::Extracted);
+                ExtractBurnOutcome::Event(event)
+            }
+            Err(EvmError::ReceiptReverted) => {
+                state = state
+                    .step(extract_burn_flow::Event::Reverted)
+                    .expect("extract_burn_flow declares reverted receipt");
+                let terminal = state
+                    .step(extract_burn_flow::Event::ReachReceiptReverted)
+                    .expect("extract_burn_flow reaches ReceiptReverted");
+                debug_assert_eq!(terminal, extract_burn_flow::State::ReceiptReverted);
+                ExtractBurnOutcome::ReceiptReverted
+            }
+            Err(EvmError::EventNotFound) => {
+                state = state
+                    .step(extract_burn_flow::Event::Missing)
+                    .expect("extract_burn_flow declares missing event");
+                let terminal = state
+                    .step(extract_burn_flow::Event::ReachEventNotFound)
+                    .expect("extract_burn_flow reaches EventNotFound");
+                debug_assert_eq!(terminal, extract_burn_flow::State::EventNotFound);
+                ExtractBurnOutcome::EventNotFound
+            }
+            Err(EvmError::MultipleEvents) => {
+                state = state
+                    .step(extract_burn_flow::Event::Multiple)
+                    .expect("extract_burn_flow declares multiple events");
+                let terminal = state
+                    .step(extract_burn_flow::Event::ReachMultipleEvents)
+                    .expect("extract_burn_flow reaches MultipleEvents");
+                debug_assert_eq!(terminal, extract_burn_flow::State::MultipleEvents);
+                ExtractBurnOutcome::MultipleEvents
+            }
+            Err(_) => {
+                state = state
+                    .step(extract_burn_flow::Event::Mismatch)
+                    .expect("extract_burn_flow declares event mismatch");
+                let terminal = state
+                    .step(extract_burn_flow::Event::ReachEventMismatch)
+                    .expect("extract_burn_flow reaches EventMismatch");
+                debug_assert_eq!(terminal, extract_burn_flow::State::EventMismatch);
+                ExtractBurnOutcome::EventMismatch
+            }
+        }
+    }
+}
+
+
+machine! {
+    /// ExtractReceive operation: extract the single matching CCTP V2 event from one
+    /// profile-bound receipt. Reverted receipts, missing/removed/mismatched
+    /// events and multiple matches keep their original named classifications.
+    /// Every other cell is an explicit reject returning `None` with no
+    /// self-loop.
+    pub extract_receive_flow {
+        initial: Requested;
+        states { Requested, Inspecting, Finalizing }
+        terminal { Extracted, ReceiptReverted, EventNotFound, EventMismatch, MultipleEvents }
+        events { Begin, Found, Reverted, Missing, Mismatch, Multiple, ReachExtracted, ReachReceiptReverted, ReachEventNotFound, ReachEventMismatch, ReachMultipleEvents }
+        open {}
+        transitions {
+            Requested { Begin => Inspecting }
+            Inspecting {
+                Found => Finalizing,
+                Reverted => Finalizing,
+                Missing => Finalizing,
+                Mismatch => Finalizing,
+                Multiple => Finalizing,
+            }
+            Finalizing {
+                ReachExtracted => Extracted,
+                ReachReceiptReverted => ReceiptReverted,
+                ReachEventNotFound => EventNotFound,
+                ReachEventMismatch => EventMismatch,
+                ReachMultipleEvents => MultipleEvents,
+            }
+        }
+        reject {
+            Requested { Found, Reverted, Missing, Mismatch, Multiple, ReachExtracted, ReachReceiptReverted, ReachEventNotFound, ReachEventMismatch, ReachMultipleEvents }
+            Inspecting { Begin, ReachExtracted, ReachReceiptReverted, ReachEventNotFound, ReachEventMismatch, ReachMultipleEvents }
+            Finalizing { Begin, Found, Reverted, Missing, Mismatch, Multiple }
+        }
+    }
+}
+
+/// Declared input for the ExtractReceive operation.
+#[derive(Debug, Clone, Copy)]
+pub struct ExtractReceiveInput<'a> {
+    pub profile: &'a EvmProfile,
+    pub receipt: &'a EvmReceipt,
+}
+
+/// ExtractReceive answer: the extracted event or the original named receipt/event
+/// failure classification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExtractReceiveOutcome {
+    Event(MessageReceivedEvent),
+    ReceiptReverted,
+    EventNotFound,
+    EventMismatch,
+    MultipleEvents,
+}
+
+impl ExtractReceiveOutcome {
+    pub fn terminal_state(&self) -> extract_receive_flow::State {
+        match self {
+            Self::Event(_) => extract_receive_flow::State::Extracted,
+            Self::ReceiptReverted => extract_receive_flow::State::ReceiptReverted,
+            Self::EventNotFound => extract_receive_flow::State::EventNotFound,
+            Self::EventMismatch => extract_receive_flow::State::EventMismatch,
+            Self::MultipleEvents => extract_receive_flow::State::MultipleEvents,
+        }
+    }
+
+    pub fn into_result(self) -> Result<MessageReceivedEvent, EvmError> {
+        match self {
+            Self::Event(event) => Ok(event),
+            Self::ReceiptReverted => Err(EvmError::ReceiptReverted),
+            Self::EventNotFound => Err(EvmError::EventNotFound),
+            Self::EventMismatch => Err(EvmError::EventMismatch),
+            Self::MultipleEvents => Err(EvmError::MultipleEvents),
+        }
+    }
+
+    pub fn event(&self) -> Option<&MessageReceivedEvent> {
+        match self {
+            Self::Event(event) => Some(event),
+            _ => None,
+        }
+    }
+}
+
+/// The single public ExtractReceive operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ExtractReceiveTask;
+
+impl ExtractReceiveTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn run(&self, input: ExtractReceiveInput<'_>) -> ExtractReceiveOutcome {
+        let mut state = extract_receive_flow::State::Requested
+            .step(extract_receive_flow::Event::Begin)
+            .expect("extract_receive_flow accepts Begin from Requested");
+        match extract_receive_event(input.profile, input.receipt) {
+            Ok(event) => {
+                state = state
+                    .step(extract_receive_flow::Event::Found)
+                    .expect("extract_receive_flow declares extracted event");
+                let terminal = state
+                    .step(extract_receive_flow::Event::ReachExtracted)
+                    .expect("extract_receive_flow reaches Extracted");
+                debug_assert_eq!(terminal, extract_receive_flow::State::Extracted);
+                ExtractReceiveOutcome::Event(event)
+            }
+            Err(EvmError::ReceiptReverted) => {
+                state = state
+                    .step(extract_receive_flow::Event::Reverted)
+                    .expect("extract_receive_flow declares reverted receipt");
+                let terminal = state
+                    .step(extract_receive_flow::Event::ReachReceiptReverted)
+                    .expect("extract_receive_flow reaches ReceiptReverted");
+                debug_assert_eq!(terminal, extract_receive_flow::State::ReceiptReverted);
+                ExtractReceiveOutcome::ReceiptReverted
+            }
+            Err(EvmError::EventNotFound) => {
+                state = state
+                    .step(extract_receive_flow::Event::Missing)
+                    .expect("extract_receive_flow declares missing event");
+                let terminal = state
+                    .step(extract_receive_flow::Event::ReachEventNotFound)
+                    .expect("extract_receive_flow reaches EventNotFound");
+                debug_assert_eq!(terminal, extract_receive_flow::State::EventNotFound);
+                ExtractReceiveOutcome::EventNotFound
+            }
+            Err(EvmError::MultipleEvents) => {
+                state = state
+                    .step(extract_receive_flow::Event::Multiple)
+                    .expect("extract_receive_flow declares multiple events");
+                let terminal = state
+                    .step(extract_receive_flow::Event::ReachMultipleEvents)
+                    .expect("extract_receive_flow reaches MultipleEvents");
+                debug_assert_eq!(terminal, extract_receive_flow::State::MultipleEvents);
+                ExtractReceiveOutcome::MultipleEvents
+            }
+            Err(_) => {
+                state = state
+                    .step(extract_receive_flow::Event::Mismatch)
+                    .expect("extract_receive_flow declares event mismatch");
+                let terminal = state
+                    .step(extract_receive_flow::Event::ReachEventMismatch)
+                    .expect("extract_receive_flow reaches EventMismatch");
+                debug_assert_eq!(terminal, extract_receive_flow::State::EventMismatch);
+                ExtractReceiveOutcome::EventMismatch
+            }
+        }
+    }
+}
+
+
+/// One decoded `MessageSent(bytes)` candidate log payload from a receipt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BurnMessageCandidate {
+    message: Vec<u8>,
+    message_hash: [u8; 32],
+    log_index: u64,
+}
+
+impl BurnMessageCandidate {
+    pub fn message(&self) -> &[u8] {
+        &self.message
+    }
+
+    pub fn message_hash(&self) -> [u8; 32] {
+        self.message_hash
+    }
+
+    pub fn log_index(&self) -> u64 {
+        self.log_index
+    }
+
+    pub fn into_message(self) -> Vec<u8> {
+        self.message
+    }
+}
+
+machine! {
+    /// ExtractBurnCandidates operation: scan one profile-bound receipt for all
+    /// non-removed `MessageSent(bytes)` logs from the profile MessageTransmitterV2
+    /// and return every decodable raw message candidate in log order, skipping
+    /// foreign/malformed entries exactly as before. Every other cell is an
+    /// explicit reject returning `None` with no self-loop.
+    pub extract_burn_candidates_flow {
+        initial: Requested;
+        states { Requested, Scanning, Finalizing }
+        terminal { Candidates }
+        events { Begin, Scanned, ReachCandidates }
+        open {}
+        transitions {
+            Requested { Begin => Scanning }
+            Scanning { Scanned => Finalizing }
+            Finalizing { ReachCandidates => Candidates }
+        }
+        reject {
+            Requested { Scanned, ReachCandidates }
+            Scanning { Begin, ReachCandidates }
+            Finalizing { Begin, Scanned }
+        }
+    }
+}
+
+/// Declared input for the ExtractBurnCandidates operation.
+#[derive(Debug, Clone, Copy)]
+pub struct ExtractBurnCandidatesInput<'a> {
+    pub profile: &'a EvmProfile,
+    pub receipt: &'a EvmReceipt,
+}
+
+/// ExtractBurnCandidates answer carrying every decodable candidate in log order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExtractBurnCandidatesOutcome {
+    Candidates(Vec<BurnMessageCandidate>),
+}
+
+impl ExtractBurnCandidatesOutcome {
+    pub fn terminal_state(&self) -> extract_burn_candidates_flow::State {
+        match self {
+            Self::Candidates(_) => extract_burn_candidates_flow::State::Candidates,
+        }
+    }
+
+    pub fn into_candidates(self) -> Vec<BurnMessageCandidate> {
+        match self {
+            Self::Candidates(candidates) => candidates,
+        }
+    }
+}
+
+/// The single public ExtractBurnCandidates operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ExtractBurnCandidatesTask;
+
+impl ExtractBurnCandidatesTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn run(&self, input: ExtractBurnCandidatesInput<'_>) -> ExtractBurnCandidatesOutcome {
+        let mut state = extract_burn_candidates_flow::State::Requested
+            .step(extract_burn_candidates_flow::Event::Begin)
+            .expect("extract_burn_candidates_flow accepts Begin from Requested");
+        let emitter = input.profile.message_transmitter_v2();
+        let mut candidates = Vec::new();
+        for log in input.receipt.logs() {
+            if log.removed() || log.address() != &emitter {
+                continue;
+            }
+            if log.topics().first().copied() != Some(MESSAGE_SENT_TOPIC) {
+                continue;
+            }
+            let Some(message) = decode_abi_bytes_payload(log.data()) else {
+                continue;
+            };
+            let message_hash = keccak256(&message);
+            candidates.push(BurnMessageCandidate {
+                message,
+                message_hash,
+                log_index: log.log_index(),
+            });
+        }
+        state = state
+            .step(extract_burn_candidates_flow::Event::Scanned)
+            .expect("extract_burn_candidates_flow declares scanned receipt");
+        let terminal = state
+            .step(extract_burn_candidates_flow::Event::ReachCandidates)
+            .expect("extract_burn_candidates_flow reaches Candidates");
+        debug_assert_eq!(terminal, extract_burn_candidates_flow::State::Candidates);
+        ExtractBurnCandidatesOutcome::Candidates(candidates)
+    }
+}
+
+/// Extracted native-USDC `Approval` event from an EVM receipt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvmApprovalEvent {
+    token: EvmAddress,
+    owner: EvmAddress,
+    spender: EvmAddress,
+    amount: UsdcAmount,
+}
+
+impl EvmApprovalEvent {
+    pub fn token(&self) -> &EvmAddress {
+        &self.token
+    }
+
+    pub fn owner(&self) -> &EvmAddress {
+        &self.owner
+    }
+
+    pub fn spender(&self) -> &EvmAddress {
+        &self.spender
+    }
+
+    pub fn amount(&self) -> UsdcAmount {
+        self.amount
+    }
+}
+
+machine! {
+    /// ExtractApproval operation: find one non-removed native-USDC `Approval`
+    /// log from one profile-bound receipt with the exact profile token,
+    /// designated CCTP spender and bounded amount. Every other cell is an
+    /// explicit reject returning `None` with no self-loop.
+    pub extract_approval_flow {
+        initial: Requested;
+        states { Requested, Scanning, Finalizing }
+        terminal { Approval, NotFound }
+        events { Begin, Found, Missing, ReachApproval, ReachNotFound }
+        open {}
+        transitions {
+            Requested { Begin => Scanning }
+            Scanning {
+                Found => Finalizing,
+                Missing => Finalizing,
+            }
+            Finalizing {
+                ReachApproval => Approval,
+                ReachNotFound => NotFound,
+            }
+        }
+        reject {
+            Requested { Found, Missing, ReachApproval, ReachNotFound }
+            Scanning { Begin, ReachApproval, ReachNotFound }
+            Finalizing { Begin, Found, Missing }
+        }
+    }
+}
+
+/// Declared input for the ExtractApproval operation.
+#[derive(Debug, Clone, Copy)]
+pub struct ExtractApprovalInput<'a> {
+    pub profile: &'a EvmProfile,
+    pub receipt: &'a EvmReceipt,
+}
+
+/// ExtractApproval answer: one matching native-USDC approval or NotFound.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExtractApprovalOutcome {
+    Approval(EvmApprovalEvent),
+    NotFound,
+}
+
+impl ExtractApprovalOutcome {
+    pub fn terminal_state(&self) -> extract_approval_flow::State {
+        match self {
+            Self::Approval(_) => extract_approval_flow::State::Approval,
+            Self::NotFound => extract_approval_flow::State::NotFound,
+        }
+    }
+
+    pub fn into_option(self) -> Option<EvmApprovalEvent> {
+        match self {
+            Self::Approval(event) => Some(event),
+            Self::NotFound => None,
+        }
+    }
+}
+
+/// The single public ExtractApproval operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ExtractApprovalTask;
+
+impl ExtractApprovalTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn run(&self, input: ExtractApprovalInput<'_>) -> ExtractApprovalOutcome {
+        let mut state = extract_approval_flow::State::Requested
+            .step(extract_approval_flow::Event::Begin)
+            .expect("extract_approval_flow accepts Begin from Requested");
+        let topic = keccak256(b"Approval(address,address,uint256)");
+        let native = input.profile.native_usdc();
+        let expected_spender = input.profile.token_messenger_v2();
+        for log in input.receipt.logs() {
+            if log.removed() || log.address() != &native {
+                continue;
+            }
+            let topics = log.topics();
+            if topics.len() != 3 || topics[0] != topic {
+                continue;
+            }
+            let data = log.data();
+            if data.len() != 32 || data[..24].iter().any(|byte| *byte != 0) {
+                continue;
+            }
+            let Ok(value_bytes) = data[24..32].try_into() else {
+                continue;
+            };
+            let value = u64::from_be_bytes(value_bytes);
+            let Ok(amount) = UsdcAmount::new(value) else {
+                continue;
+            };
+            let Ok(owner_bytes) = topics[1][12..32].try_into() else {
+                continue;
+            };
+            let Ok(spender_bytes) = topics[2][12..32].try_into() else {
+                continue;
+            };
+            let Ok(owner) = EvmAddress::from_bytes(owner_bytes) else {
+                continue;
+            };
+            let Ok(spender) = EvmAddress::from_bytes(spender_bytes) else {
+                continue;
+            };
+            if spender != expected_spender {
+                continue;
+            }
+            state = state
+                .step(extract_approval_flow::Event::Found)
+                .expect("extract_approval_flow declares approval event");
+            let terminal = state
+                .step(extract_approval_flow::Event::ReachApproval)
+                .expect("extract_approval_flow reaches Approval");
+            debug_assert_eq!(terminal, extract_approval_flow::State::Approval);
+            return ExtractApprovalOutcome::Approval(EvmApprovalEvent {
+                token: native,
+                owner,
+                spender,
+                amount,
+            });
+        }
+        state = state
+            .step(extract_approval_flow::Event::Missing)
+            .expect("extract_approval_flow declares missing approval event");
+        let terminal = state
+            .step(extract_approval_flow::Event::ReachNotFound)
+            .expect("extract_approval_flow reaches NotFound");
+        debug_assert_eq!(terminal, extract_approval_flow::State::NotFound);
+        ExtractApprovalOutcome::NotFound
     }
 }

@@ -22,7 +22,7 @@ use uniclaviger_data::signer::{
 };
 use uniclaviger_evm::{
     EstimateGasOutcome, EvmError, EvmErrorDetail, EvmOutcome, EvmResultClass, ReadAllowanceOutcome,
-    ReadFeeQuoteOutcome, ReadNonceOutcome, VerifyNetworkOutcome,
+    ReadFeeQuoteOutcome, ReadNonceOutcome, ReadReceiptOutcome, VerifyNetworkOutcome,
 };
 use uniclaviger_signer_client::{SignerClient, SignerClientError};
 use uniclaviger_store::LocalStore;
@@ -370,6 +370,7 @@ evm_outcome_info_impl!(ReadNonceOutcome, u64);
 evm_outcome_info_impl!(ReadFeeQuoteOutcome, uniclaviger_evm::EvmFeeQuote);
 evm_outcome_info_impl!(EstimateGasOutcome, u64);
 evm_outcome_info_impl!(ReadAllowanceOutcome, uniclaviger_evm::AllowanceObservation);
+evm_outcome_info_impl!(ReadReceiptOutcome, uniclaviger_evm::EvmReceipt);
 
 pub(crate) fn retry_evm_outcome(result_class: EvmResultClass) -> HostEvmRetry {
     match result_class {

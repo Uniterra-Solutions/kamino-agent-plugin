@@ -32,8 +32,8 @@ use uniclaviger_evm::{
     BuildApprovalInput, BuildApprovalTask, BuildBurnInput, BuildBurnTask, BuildReceiveInput,
     BuildReceiveTask, DecideApprovalInput, DecideApprovalOutcome, DecideApprovalTask,
     EncodeTransactionInput, EncodeTransactionTask, EvmError, EvmProfile, EvmResultClass,
-    EvmTransaction, ValidateAssetInput, ValidateAssetTask, ValidateSpenderInput,
-    ValidateSpenderTask, extract_burn_message,
+    EvmTransaction, ExtractBurnInput, ExtractBurnTask, ValidateAssetInput, ValidateAssetTask,
+    ValidateSpenderInput, ValidateSpenderTask,
 };
 use uniclaviger_solana_cctp::{
     BurnPlanRequest, CctpPlan, CctpSignerSignature, CompiledCctpTransaction, ObservedSolanaAccount,
@@ -53,9 +53,9 @@ use super::bridge_read::{
     MESSAGE_TRANSMITTER_PROGRAM, TOKEN_MESSENGER_PROGRAM, USDC_MINT, derive_usdc_ata,
     effective_message_id, estimate_gas_task, evm_task, fact_value, load_record_by_id,
     native_usdc_asset, persist_record, read_allowance_task, read_evm_transaction_nonce,
-    read_fee_quote_task, read_mint_account, read_nonce_task, read_solana_account,
-    read_solana_recipient, recipient_from_input, retry_evm, retry_solana, solana_rent_fact,
-    solana_tx_config, verify_network_task,
+    read_fee_quote_task, read_mint_account, read_nonce_task, read_receipt_task,
+    read_solana_account, read_solana_recipient, recipient_from_input, retry_evm, retry_solana,
+    solana_rent_fact, solana_tx_config, verify_network_task,
 };
 use super::{
     BridgeDependencies, EvmOutcomeInfo, EvmResultOutcome, ReportParts, RuntimeNow, bridge_error,
@@ -883,8 +883,8 @@ fn receive_proof_payload(
             BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne,
             BridgeTransactionKind::EvmHash(hash),
         ) => {
-            let (task, profile) = evm_task(deps, record.route().source())?;
-            let receipt = evm_outcome(task.transaction_receipt(&hash))?;
+            let (task, profile) = read_receipt_task(deps, record.route().source())?;
+            let receipt = evm_outcome(task.run(&hash))?;
             if receipt.status() == uniclaviger_evm::ReceiptStatus::Reverted {
                 return Err(SimulationFailure::from(bridge_error(
                     BridgeErrorCode::DestinationProofMissing,
@@ -893,7 +893,12 @@ fn receive_proof_payload(
                     "source burn reverted; consume a confirmed burn before receive",
                 )));
             }
-            let template = extract_burn_message(profile, &receipt)
+            let template = ExtractBurnTask::new()
+                .run(ExtractBurnInput {
+                    profile,
+                    receipt: &receipt,
+                })
+                .into_result()
                 .map(|event| event.message().to_vec())
                 .map_err(|error| evm_error(error, BridgeStage::Receive))?;
             (template, receipt.block_number())
@@ -2324,7 +2329,9 @@ fn evm_confirmed_burn_facts(
     record: &BridgeTransferRecord,
     receipt: &uniclaviger_evm::EvmReceipt,
 ) -> Result<(MessageId, VerifiedTransferFacts), BridgeError> {
-    let event = extract_burn_message(profile, receipt)
+    let event = ExtractBurnTask::new()
+        .run(ExtractBurnInput { profile, receipt })
+        .into_result()
         .map_err(|error| evm_error(error, BridgeStage::Submit))?;
     let raw = event.message().to_vec();
     let message_id = MessageId::from_bytes(uniclaviger_evm::keccak256(&raw))
@@ -2363,7 +2370,7 @@ fn poll_step_status(
             BridgeTransactionKind::EvmHash(hash),
         ) => {
             let chain = tx.chain();
-            let Ok((task, profile)) = evm_task(deps, chain) else {
+            let Ok((task, profile)) = read_receipt_task(deps, chain) else {
                 return StatusObservation {
                     kind: StepOutcomeKind::Unknown,
                     message_id: None,
@@ -2376,7 +2383,7 @@ fn poll_step_status(
                     )),
                 };
             };
-            let outcome = task.transaction_receipt(&hash);
+            let outcome = task.run(&hash);
             match outcome.result_class {
                 EvmResultClass::Complete => match outcome.result {
                     Some(receipt)

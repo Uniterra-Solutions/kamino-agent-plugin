@@ -16,7 +16,9 @@ use sha2::{Digest, Sha256};
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::shapes::WalletAddress;
-use uniclaviger_evm::{EvmProfile, extract_burn_message, parse_receipt};
+use uniclaviger_evm::{
+    EvmProfile, ExtractBurnInput, ExtractBurnTask, ParseReceiptInput, ParseReceiptTask,
+};
 use uniclaviger_store::{BridgePreviewTask, BridgeRecordTask};
 
 const RECONCILE_DIR: &str = "fixtures/rpc/evm-bridge-reconcile";
@@ -145,8 +147,17 @@ fn approve_tx_hash() -> String {
 
 fn real_burn_message_id() -> MessageId {
     let result = real_receipt_result("raw/arbitrum-receipt-burn.json");
-    let receipt = parse_receipt(&result).unwrap();
-    let event = extract_burn_message(EvmProfile::arbitrum_one(), &receipt).unwrap();
+    let receipt = ParseReceiptTask::new()
+        .run(ParseReceiptInput { value: &result })
+        .into_result()
+        .unwrap();
+    let event = ExtractBurnTask::new()
+        .run(ExtractBurnInput {
+            profile: EvmProfile::arbitrum_one(),
+            receipt: &receipt,
+        })
+        .into_result()
+        .unwrap();
     MessageId::from_bytes(uniclaviger_evm::keccak256(event.message())).unwrap()
 }
 

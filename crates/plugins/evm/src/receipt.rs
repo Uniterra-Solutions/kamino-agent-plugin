@@ -8,6 +8,8 @@
 use serde_json::Value;
 use uniclaviger_data::bridge::{EvmAddress, EvmTransactionHash};
 
+use uniclaviger_kernel::machine;
+
 use crate::EvmError;
 use crate::encode::{decode_hex_data, parse_hex_quantity_u64};
 
@@ -131,7 +133,7 @@ fn parse_log(value: &Value) -> Result<EvmLog, EvmError> {
 }
 
 /// Parse the `result` object of one `eth_getTransactionReceipt` response.
-pub fn parse_receipt(value: &Value) -> Result<EvmReceipt, EvmError> {
+fn parse_receipt(value: &Value) -> Result<EvmReceipt, EvmError> {
     if value.is_null() {
         return Err(EvmError::ReceiptNotFound);
     }
@@ -168,4 +170,124 @@ pub fn parse_receipt(value: &Value) -> Result<EvmReceipt, EvmError> {
         gas_used,
         logs,
     })
+}
+
+
+machine! {
+    /// ParseReceipt operation: strictly validate one `eth_getTransactionReceipt`
+    /// result object (canonical hash, explicit status, gas used and complete
+    /// log list). Every other cell is an explicit reject returning `None` with
+    /// no self-loop.
+    pub parse_receipt_flow {
+        initial: Requested;
+        states { Requested, Parsing, Finalizing }
+        terminal { Parsed, ReceiptNotFound, MalformedResponse }
+        events {
+            Begin, Parsed, NotFound, Malformed,
+            ReachParsed, ReachReceiptNotFound, ReachMalformedResponse
+        }
+        open {}
+        transitions {
+            Requested { Begin => Parsing }
+            Parsing {
+                Parsed => Finalizing,
+                NotFound => Finalizing,
+                Malformed => Finalizing,
+            }
+            Finalizing {
+                ReachParsed => Parsed,
+                ReachReceiptNotFound => ReceiptNotFound,
+                ReachMalformedResponse => MalformedResponse,
+            }
+        }
+        reject {
+            Requested {
+                Parsed, NotFound, Malformed,
+                ReachParsed, ReachReceiptNotFound, ReachMalformedResponse
+            }
+            Parsing { Begin, ReachParsed, ReachReceiptNotFound, ReachMalformedResponse }
+            Finalizing { Begin, Parsed, NotFound, Malformed }
+        }
+    }
+}
+
+/// Declared input for the ParseReceipt operation: one receipt result value.
+#[derive(Debug, Clone, Copy)]
+pub struct ParseReceiptInput<'a> {
+    pub value: &'a Value,
+}
+
+/// ParseReceipt answer: one strictly validated receipt, or the original
+/// ReceiptNotFound/MalformedResponse classification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParseReceiptOutcome {
+    Parsed(EvmReceipt),
+    ReceiptNotFound,
+    MalformedResponse,
+}
+
+impl ParseReceiptOutcome {
+    pub fn terminal_state(&self) -> parse_receipt_flow::State {
+        match self {
+            Self::Parsed(_) => parse_receipt_flow::State::Parsed,
+            Self::ReceiptNotFound => parse_receipt_flow::State::ReceiptNotFound,
+            Self::MalformedResponse => parse_receipt_flow::State::MalformedResponse,
+        }
+    }
+
+    pub fn into_result(self) -> Result<EvmReceipt, EvmError> {
+        match self {
+            Self::Parsed(receipt) => Ok(receipt),
+            Self::ReceiptNotFound => Err(EvmError::ReceiptNotFound),
+            Self::MalformedResponse => Err(EvmError::MalformedResponse),
+        }
+    }
+}
+
+/// The single public ParseReceipt operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ParseReceiptTask;
+
+impl ParseReceiptTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn run(&self, input: ParseReceiptInput<'_>) -> ParseReceiptOutcome {
+        let mut state = parse_receipt_flow::State::Requested
+            .step(parse_receipt_flow::Event::Begin)
+            .expect("parse_receipt_flow accepts Begin from Requested");
+        match parse_receipt(input.value) {
+            Ok(receipt) => {
+                state = state
+                    .step(parse_receipt_flow::Event::Parsed)
+                    .expect("parse_receipt_flow declares parsed receipt");
+                let terminal = state
+                    .step(parse_receipt_flow::Event::ReachParsed)
+                    .expect("parse_receipt_flow reaches Parsed");
+                debug_assert_eq!(terminal, parse_receipt_flow::State::Parsed);
+                ParseReceiptOutcome::Parsed(receipt)
+            }
+            Err(EvmError::ReceiptNotFound) => {
+                state = state
+                    .step(parse_receipt_flow::Event::NotFound)
+                    .expect("parse_receipt_flow declares missing receipt");
+                let terminal = state
+                    .step(parse_receipt_flow::Event::ReachReceiptNotFound)
+                    .expect("parse_receipt_flow reaches ReceiptNotFound");
+                debug_assert_eq!(terminal, parse_receipt_flow::State::ReceiptNotFound);
+                ParseReceiptOutcome::ReceiptNotFound
+            }
+            Err(_) => {
+                state = state
+                    .step(parse_receipt_flow::Event::Malformed)
+                    .expect("parse_receipt_flow declares malformed receipt");
+                let terminal = state
+                    .step(parse_receipt_flow::Event::ReachMalformedResponse)
+                    .expect("parse_receipt_flow reaches MalformedResponse");
+                debug_assert_eq!(terminal, parse_receipt_flow::State::MalformedResponse);
+                ParseReceiptOutcome::MalformedResponse
+            }
+        }
+    }
 }

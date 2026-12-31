@@ -336,13 +336,35 @@ fn public_surface_exports_every_declared_contract_type() {
         "EvmLog",
         "EvmReceipt",
         "ReceiptStatus",
-        "parse_receipt",
+        "ParseReceiptInput",
+        "ParseReceiptOutcome",
+        "ParseReceiptTask",
+        "parse_receipt_flow",
         "DepositForBurnEvent",
         "BurnMessageEvent",
         "MessageReceivedEvent",
-        "extract_deposit_for_burn",
-        "extract_burn_message",
-        "extract_receive_event",
+        "EvmApprovalEvent",
+        "BurnMessageCandidate",
+        "ExtractDepositInput",
+        "ExtractDepositOutcome",
+        "ExtractDepositTask",
+        "extract_deposit_flow",
+        "ExtractBurnInput",
+        "ExtractBurnOutcome",
+        "ExtractBurnTask",
+        "extract_burn_flow",
+        "ExtractReceiveInput",
+        "ExtractReceiveOutcome",
+        "ExtractReceiveTask",
+        "extract_receive_flow",
+        "ExtractBurnCandidatesInput",
+        "ExtractBurnCandidatesOutcome",
+        "ExtractBurnCandidatesTask",
+        "extract_burn_candidates_flow",
+        "ExtractApprovalInput",
+        "ExtractApprovalOutcome",
+        "ExtractApprovalTask",
+        "extract_approval_flow",
         "DecodeAbiBytesOutcome",
         "DecodeAbiBytesTask",
         "decode_abi_bytes_flow",
@@ -360,6 +382,9 @@ fn public_surface_exports_every_declared_contract_type() {
         "ReadFeeQuoteTask",
         "EstimateGasOutcome",
         "EstimateGasTask",
+        "ReadReceiptOutcome",
+        "ReadReceiptTask",
+        "read_receipt_flow",
         "evm_rpc_flow",
         "read_allowance_flow",
         "verify_network_flow",
@@ -390,10 +415,33 @@ fn public_surface_exports_every_declared_contract_type() {
         "signing_digest",
         "transaction_hash",
         "validate_signed_transaction_for_profile",
+        "extract_deposit_for_burn",
+        "extract_burn_message",
+        "extract_receive_event",
     ] {
         assert!(
             !lib.contains(removed),
             "lib.rs must not keep bare export {removed}"
+        );
+    }
+    let receipt_file =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/receipt.rs"))
+            .expect("read receipt.rs");
+    assert!(
+        !receipt_file.lines().any(|line| line.starts_with("pub fn parse_receipt(")),
+        "receipt.rs must not keep bare parse_receipt entry"
+    );
+    let event_file =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/event.rs"))
+            .expect("read event.rs");
+    for removed in [
+        "pub fn extract_deposit_for_burn(",
+        "pub fn extract_burn_message(",
+        "pub fn extract_receive_event(",
+    ] {
+        assert!(
+            !event_file.lines().any(|line| line.starts_with(removed)),
+            "event.rs must not keep bare event entry {removed}"
         );
     }
     let encode =
