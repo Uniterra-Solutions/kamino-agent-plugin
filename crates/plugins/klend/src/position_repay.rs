@@ -22,14 +22,13 @@
 use std::collections::BTreeMap;
 
 use solana_pubkey::Pubkey;
-use uniclaviger_data::position::PositionError;
+use uniclaviger_data::position::{MAX_POSITION_AMOUNT, PositionError, RepayFacts};
 use uniclaviger_data::write::*;
 
 use super::collateral::position_risk::{
     AccrualDuration, HealthMetrics, OracleObservation, PositionRefresh, RiskError,
-    approximate_compounded_interest, borrow_factor_sf, check_post_repay_invariants,
-    current_borrow_rate_sf, health_metrics, liquidity_fraction_to_market_value_sf,
-    multiply_cumulative_factor,
+    approximate_compounded_interest, borrow_factor_sf, current_borrow_rate_sf, health_metrics,
+    liquidity_fraction_to_market_value_sf, multiply_cumulative_factor,
 };
 use super::collateral::refresh::{build_single_v2_instructions_refreshed, refresh_position};
 use super::collateral::snapshot::VerifiedPosition;
@@ -140,6 +139,7 @@ pub(crate) struct RepayPlan {
     pub(crate) quote: RepayQuote,
     pub(crate) health_before: HealthMetrics,
     pub(crate) health_after: HealthMetrics,
+    pub(crate) admission: RepayFacts,
 }
 
 fn checked_secs_to_slots(remaining_secs: u64) -> Result<u64, PositionError> {
@@ -259,7 +259,6 @@ fn load_source_ata(
     wallet: &Pubkey,
     token_program: &Pubkey,
     mint: &Pubkey,
-    required_debit: u64,
 ) -> Result<LoadedSource, PositionError> {
     let ata = derive_ata(wallet, token_program, mint)?;
     let address = account_of(&ata);
@@ -276,9 +275,6 @@ fn load_source_ata(
         .ok_or_else(|| write_code(WriteErrorCode::SourceTokenAccountMissing))?;
     if account_mint != *mint || account_owner != *wallet || state > 1 {
         return Err(write_code(WriteErrorCode::SourceTokenAccountMissing));
-    }
-    if amount < required_debit {
-        return Err(write_code(WriteErrorCode::InsufficientAmount));
     }
     Ok(LoadedSource {
         address: ata,
@@ -460,46 +456,38 @@ pub(crate) fn plan_repay_refreshed(
         .obligation
         .borrows
         .iter()
-        .position(|borrow| borrow.reserve == target_address)
-        .ok_or(PositionError::NoDebt)?;
-    let debt_before_sf = refreshed.obligation.borrows[borrow_index].borrowed_amount_sf;
-    if debt_before_sf == 0 {
-        return Err(PositionError::NoDebt);
-    }
-    let repayable = sf_to_ceil_u64(debt_before_sf)
-        .map_err(|_| write_code(WriteErrorCode::AmountOutOfBounds))?;
-    if cap > repayable {
-        return Err(PositionError::RepayExceedsDebt);
-    }
+        .position(|borrow| borrow.reserve == target_address);
+    let debt_before_sf = borrow_index
+        .map(|index| refreshed.obligation.borrows[index].borrowed_amount_sf)
+        .unwrap_or(0);
     let cap_sf = u128::from(cap)
         .checked_mul(SCALE_SF)
         .ok_or_else(|| write_code(WriteErrorCode::AmountOutOfBounds))?;
     let settled_debt_sf = cap_sf.min(debt_before_sf);
     let base_repay = sf_to_ceil_u64(settled_debt_sf)
         .map_err(|_| write_code(WriteErrorCode::AmountOutOfBounds))?;
-    if base_repay == 0 {
-        return Err(write_code(WriteErrorCode::InvalidAmount));
-    }
     let remaining_debt_sf = debt_before_sf
         .checked_sub(settled_debt_sf)
         .ok_or_else(contract)?;
-    let closes_borrow = remaining_debt_sf == 0;
+    let closes_borrow = debt_before_sf > 0 && remaining_debt_sf == 0;
 
-    let borrow_before = &refreshed.obligation.borrows[borrow_index];
-    let timestamp = refreshed.obligation.last_update_timestamp;
-    let timestamp = u64::from(timestamp);
-    let penalty =
-        calculate_early_repay_penalty(&target.reserve, borrow_before, settled_debt_sf, timestamp)?;
+    let timestamp = u64::from(refreshed.obligation.last_update_timestamp);
+    let penalty = match borrow_index {
+        Some(index) if debt_before_sf > 0 => calculate_early_repay_penalty(
+            &target.reserve,
+            &refreshed.obligation.borrows[index],
+            settled_debt_sf,
+            timestamp,
+        )?,
+        _ => 0,
+    };
     let actual_debit = base_repay
         .checked_add(penalty)
         .ok_or_else(|| write_code(WriteErrorCode::AmountOutOfBounds))?;
-    if actual_debit > cap {
-        return Err(PositionError::RepayCapExceeded);
-    }
 
     check_debt_withdrawal_cap(&target.reserve, base_repay, timestamp)?;
 
-    // Vendor post-repay health invariant over refreshed aggregate values.
+    // Protocol risk quantities for the write-transaction post-repay admission.
     let is_in_elevation_group = refreshed.obligation.elevation_group != 0;
     let factor = borrow_factor_sf(&target.reserve, is_in_elevation_group).map_err(map_risk)?;
     let asset_mv = liquidity_fraction_to_market_value_sf(
@@ -510,9 +498,7 @@ pub(crate) fn plan_repay_refreshed(
     .map_err(map_risk)?;
     let asset_bf = sf_mul(asset_mv, factor).map_err(|_| contract())?;
     let previous_total_bf_debt_sf = refreshed.obligation.borrow_factor_adjusted_debt_value_sf;
-    let new_total_bf_debt_sf = previous_total_bf_debt_sf
-        .checked_sub(asset_bf)
-        .ok_or_else(|| write_code(WriteErrorCode::WorseLtvBlocked))?;
+    let new_total_bf_debt_sf = previous_total_bf_debt_sf.saturating_sub(asset_bf);
     let new_liquidity_asset_mv_sf = if remaining_debt_sf > 0 {
         liquidity_fraction_to_market_value_sf(
             remaining_debt_sf,
@@ -523,15 +509,6 @@ pub(crate) fn plan_repay_refreshed(
     } else {
         0
     };
-    check_post_repay_invariants(
-        previous_total_bf_debt_sf,
-        new_total_bf_debt_sf,
-        refreshed.obligation.deposited_value_sf,
-        remaining_debt_sf,
-        new_liquidity_asset_mv_sf,
-        verified.market.min_net_value_in_obligation_sf,
-    )
-    .map_err(map_risk)?;
 
     let remaining_borrow_slots = refreshed
         .obligation
@@ -544,13 +521,7 @@ pub(crate) fn plan_repay_refreshed(
     let owner = parse_pubkey_text(&refreshed.obligation.owner)?;
     let liquidity_mint = parse_pubkey_text(&target.reserve.mint)?;
     let token_program = validated_token_program(&target.reserve)?;
-    let loaded_source = load_source_ata(
-        source,
-        &owner,
-        &token_program,
-        &liquidity_mint,
-        actual_debit,
-    )?;
+    let loaded_source = load_source_ata(source, &owner, &token_program, &liquidity_mint)?;
 
     let main = repay_v2_instruction(
         verified,
@@ -567,8 +538,7 @@ pub(crate) fn plan_repay_refreshed(
     let new_total_no_bf_debt_sf = refreshed
         .obligation
         .borrowed_assets_market_value_sf
-        .checked_sub(asset_mv)
-        .ok_or_else(|| write_code(WriteErrorCode::WorseLtvBlocked))?;
+        .saturating_sub(asset_mv);
     let health_after = health_metrics(
         refreshed.obligation.deposited_value_sf,
         new_total_no_bf_debt_sf,
@@ -578,23 +548,50 @@ pub(crate) fn plan_repay_refreshed(
     )
     .map_err(map_risk)?;
 
+    let admission = RepayFacts::new(
+        cap,
+        debt_before_sf,
+        penalty,
+        loaded_source.balance,
+        refreshed.obligation.deposited_value_sf,
+        previous_total_bf_debt_sf,
+        asset_mv,
+        asset_bf,
+        refreshed.obligation.borrowed_assets_market_value_sf,
+        new_liquidity_asset_mv_sf,
+        verified.market.min_net_value_in_obligation_sf,
+    )
+    .map_err(|_| contract())?;
+
+    let display_actual = if actual_debit == 0 {
+        cap
+    } else {
+        actual_debit.min(MAX_POSITION_AMOUNT)
+    };
+    let display_penalty = if actual_debit == 0 {
+        0
+    } else {
+        penalty.min(display_actual)
+    };
+    let display_requested = cap.max(display_actual);
     let quote = RepayQuote {
-        requested_cap: cap,
+        requested_cap: display_requested,
         debt_before_sf,
         settled_debt_sf,
         base_repay,
-        penalty,
-        actual_debit,
+        penalty: display_penalty,
+        actual_debit: display_actual,
         remaining_debt_sf,
         closes_borrow,
         liquidity_decimals: target.reserve.mint_decimals,
         wallet_liquidity_before: loaded_source.balance,
-        wallet_liquidity_after: loaded_source.balance - actual_debit,
+        wallet_liquidity_after: loaded_source.balance.saturating_sub(actual_debit),
     };
     Ok(RepayPlan {
         instructions,
         quote,
         health_before: refreshed.health_after,
         health_after,
+        admission,
     })
 }

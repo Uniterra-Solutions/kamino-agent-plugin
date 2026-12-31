@@ -261,7 +261,7 @@ impl PositionPlannerPort for ScriptedPlanner {
         if let Some(error) = self.failure {
             return PositionTaskResult::Failed(PositionFailure::new(error));
         }
-        PositionTaskResult::Completed(PlannedPosition::new(
+        PositionTaskResult::Completed(planned_repay(
             self.plan.clone(),
             PositionPlanUsage::ExecuteAllowed,
         ))

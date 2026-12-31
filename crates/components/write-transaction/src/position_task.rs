@@ -27,9 +27,10 @@ pub use crate::position_execution::position_execution_flow;
 pub use crate::position_policy::{
     DepositCollateralInput, DepositCollateralOutcome, DepositCollateralSession,
     DepositCollateralStart, DepositIntent, PositionExecutionAuthority, PositionPolicyDecision,
-    PositionPolicyEvent, PositionPolicyOutcome, PositionPolicySession, WithdrawCollateralInput,
-    WithdrawCollateralOutcome, WithdrawCollateralSession, WithdrawCollateralStart, WithdrawIntent,
-    deposit_collateral_flow, position_policy_flow, withdraw_collateral_flow,
+    PositionPolicyEvent, PositionPolicyOutcome, PositionPolicySession, RepayInput, RepayOutcome,
+    RepaySession, RepayStart, RepaymentIntent, WithdrawCollateralInput, WithdrawCollateralOutcome,
+    WithdrawCollateralSession, WithdrawCollateralStart, WithdrawIntent, deposit_collateral_flow,
+    position_policy_flow, repay_flow, withdraw_collateral_flow,
 };
 
 /// Maximum number of pre-signature rebuilds allowed after a blockhash/height
@@ -748,7 +749,7 @@ impl PositionTask {
     /// removes the formal Host bare-plan call path. New callers must use
     /// [`PositionTask::plan_planned`] with the checked usage ceiling.
     pub fn plan_ready(&mut self, plan: PositionPlan) -> Result<PositionTaskStep, PositionError> {
-        self.accept_plan(plan, PositionPlanUsage::ExecuteAllowed, None, None)
+        self.accept_plan(plan, PositionPlanUsage::ExecuteAllowed, None, None, None)
     }
 
     /// Single checked plan entry: accept the frozen plan together with its
@@ -764,6 +765,7 @@ impl PositionTask {
             planned.usage(),
             planned.deposit_facts(),
             planned.withdraw_facts(),
+            planned.repay_facts(),
         )
     }
 
@@ -783,6 +785,7 @@ impl PositionTask {
         &self,
         deposit_facts: Option<&uniclaviger_data::position::DepositCollateralFacts>,
         withdraw_facts: Option<&uniclaviger_data::position::WithdrawCollateralFacts>,
+        repay_facts: Option<&uniclaviger_data::position::RepayFacts>,
     ) -> Result<(), PositionError> {
         match self.request.action() {
             PositionAction::Deposit(_) => {
@@ -815,7 +818,21 @@ impl PositionTask {
                     other => Err(other.error().unwrap_or_else(contract_violation)),
                 }
             }
-            PositionAction::Repay(_) | PositionAction::Borrow(_) => Ok(()),
+            PositionAction::Repay(_) => {
+                let Some(facts) = repay_facts else {
+                    return Err(contract_violation());
+                };
+                let mut session = RepaySession::new();
+                let outcome = session.advance(RepayInput::Start(RepayStart {
+                    request: self.request.clone(),
+                    facts: *facts,
+                }));
+                match outcome {
+                    RepayOutcome::RepaymentIntent(_) => Ok(()),
+                    other => Err(other.error().unwrap_or_else(contract_violation)),
+                }
+            }
+            PositionAction::Borrow(_) => Ok(()),
         }
     }
 
@@ -824,8 +841,9 @@ impl PositionTask {
         plan: &PositionPlan,
         deposit_facts: Option<&uniclaviger_data::position::DepositCollateralFacts>,
         withdraw_facts: Option<&uniclaviger_data::position::WithdrawCollateralFacts>,
+        repay_facts: Option<&uniclaviger_data::position::RepayFacts>,
     ) -> Result<(), PositionError> {
-        self.plan_action_admission(deposit_facts, withdraw_facts)?;
+        self.plan_action_admission(deposit_facts, withdraw_facts, repay_facts)?;
         validate_plan(&self.request, plan)
     }
 
@@ -835,6 +853,7 @@ impl PositionTask {
         usage: PositionPlanUsage,
         deposit_facts: Option<&uniclaviger_data::position::DepositCollateralFacts>,
         withdraw_facts: Option<&uniclaviger_data::position::WithdrawCollateralFacts>,
+        repay_facts: Option<&uniclaviger_data::position::RepayFacts>,
     ) -> Result<PositionTaskStep, PositionError> {
         self.ensure_active()?;
         if !self.started || self.plan_accepted || self.plan.is_some() {
@@ -845,9 +864,12 @@ impl PositionTask {
                 if self.confirmation != position_confirmation_flow::State::Permitted {
                     return Err(self.record_contract_error());
                 }
-                if let Err(error) =
-                    self.validate_plan_with_admission(&plan, deposit_facts, withdraw_facts)
-                {
+                if let Err(error) = self.validate_plan_with_admission(
+                    &plan,
+                    deposit_facts,
+                    withdraw_facts,
+                    repay_facts,
+                ) {
                     self.plan = Some(plan);
                     self.plan_usage = Some(usage);
                     self.advance_confirmation(
@@ -869,9 +891,12 @@ impl PositionTask {
                 {
                     return Err(self.record_contract_error());
                 }
-                if let Err(error) =
-                    self.validate_plan_with_admission(&plan, deposit_facts, withdraw_facts)
-                {
+                if let Err(error) = self.validate_plan_with_admission(
+                    &plan,
+                    deposit_facts,
+                    withdraw_facts,
+                    repay_facts,
+                ) {
                     self.plan = Some(plan);
                     self.plan_usage = Some(usage);
                     self.advance_execution(

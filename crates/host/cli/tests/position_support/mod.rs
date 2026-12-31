@@ -456,6 +456,44 @@ impl CliHarness {
     }
 }
 
+/// Build a real repay `PlannedPosition` from a frozen repay plan and matching
+/// in-memory `RepayFacts` for scripted planner test doubles.
+pub fn planned_repay(
+    plan: uniclaviger_data::position::PositionPlan,
+    usage: uniclaviger_data::position::PositionPlanUsage,
+) -> uniclaviger_data::position::PlannedPosition {
+    use uniclaviger_data::position::{PlannedPosition, PositionAction, PositionQuote, RepayFacts};
+    let (cap, actual, penalty, source_before) = match (plan.action(), plan.quote()) {
+        (PositionAction::Repay(cap), PositionQuote::Repay(quote)) => (
+            cap.get(),
+            quote.actual_debit(),
+            quote.penalty_liquidity(),
+            quote
+                .before()
+                .wallet_liquidity()
+                .unwrap_or(quote.actual_debit())
+                .max(quote.actual_debit()),
+        ),
+        _ => panic!("planned_repay requires a repay plan"),
+    };
+    let base = actual.checked_sub(penalty).expect("valid repay penalty");
+    let facts = RepayFacts::new(
+        cap,
+        u128::from(base) << 60,
+        penalty,
+        source_before,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    )
+    .expect("scripted repay facts");
+    PlannedPosition::with_repay_facts(plan, usage, facts)
+}
+
 /// Explicit scripted-planner answer for the KLend DescribePrices entry.
 ///
 /// Test doubles must declare their own Pyth-only price demand; the production

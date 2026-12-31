@@ -2428,28 +2428,3 @@ pub(crate) fn check_post_borrow_invariants(
     }
     Ok(())
 }
-
-/// Vendor `post_repay_obligation_invariants`: `new_ltv > previous_ltv`
-/// rejects (equality passes).
-pub(crate) fn check_post_repay_invariants(
-    previous_total_bf_debt_sf: u128,
-    new_total_bf_debt_sf: u128,
-    total_deposited_sf: u128,
-    remaining_borrow_borrowed_amount_sf: u128,
-    new_liquidity_asset_mv_sf: u128,
-    min_net_value_sf: u128,
-) -> Result<(), RiskError> {
-    if remaining_borrow_borrowed_amount_sf > 0
-        && (new_liquidity_asset_mv_sf == 0 || new_liquidity_asset_mv_sf < min_net_value_sf)
-    {
-        return Err(RiskError::NetValueRemainingTooSmall);
-    }
-    if total_deposited_sf > 0 {
-        let new_ltv = fixed_ratio(new_total_bf_debt_sf, total_deposited_sf)?;
-        let old_ltv = fixed_ratio(previous_total_bf_debt_sf, total_deposited_sf)?;
-        if new_ltv.bits > old_ltv.bits {
-            return Err(RiskError::WorseLtvBlocked);
-        }
-    }
-    Ok(())
-}

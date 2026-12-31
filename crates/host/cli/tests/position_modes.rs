@@ -218,7 +218,7 @@ impl PositionPlannerPort for ScriptedPlanner {
         _input: PositionPlanningInput,
     ) -> PositionTaskResult<PlannedPosition> {
         self.descriptors.borrow_mut().push(task);
-        PositionTaskResult::Completed(PlannedPosition::new(
+        PositionTaskResult::Completed(planned_repay(
             self.plan.clone(),
             PositionPlanUsage::ExecuteAllowed,
         ))

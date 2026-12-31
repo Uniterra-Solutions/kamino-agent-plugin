@@ -1722,14 +1722,22 @@ fn run_check(base: &Json, vector: &Json) -> Result<(), RiskError> {
             position_policy::WithdrawRiskRejection::DivisionByZero => RiskError::DivisionByZero,
             position_policy::WithdrawRiskRejection::Overflow => RiskError::Overflow,
         }),
-        "post_repay" => check_post_repay_invariants(
+        "post_repay" => position_policy::check_post_repay_invariants(
             vector.get("previous_total_bf_debt_sf").as_u128(),
             vector.get("new_total_bf_debt_sf").as_u128(),
             vector.get("total_deposited_sf").as_u128(),
             vector.get("remaining_borrow_borrowed_amount_sf").as_u128(),
             vector.get("new_liquidity_asset_mv_sf").as_u128(),
             vector.get("min_net_value_sf").as_u128(),
-        ),
+        )
+        .map_err(|error| match error {
+            position_policy::RepayRiskRejection::NetValueRemainingTooSmall => {
+                RiskError::NetValueRemainingTooSmall
+            }
+            position_policy::RepayRiskRejection::WorseLtvBlocked => RiskError::WorseLtvBlocked,
+            position_policy::RepayRiskRejection::DivisionByZero => RiskError::DivisionByZero,
+            position_policy::RepayRiskRejection::Overflow => RiskError::Overflow,
+        }),
         "post_deposit" => position_policy::check_post_deposit_invariants(
             vector.get("old_total_bf_debt_sf").as_u128(),
             vector.get("old_deposited_value_sf").as_u128(),

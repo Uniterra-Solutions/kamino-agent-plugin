@@ -18,7 +18,7 @@ use uniclaviger_data::position::{
     DepositCollateralFacts, MAX_POSITION_AMOUNT, PlannedPosition, PositionAction,
     PositionDepositQuote, PositionError, PositionFeeBreakdown, PositionPlan, PositionPlanUsage,
     PositionPolicy, PositionQuote, PositionRepayQuote, PositionRequest, PositionRisk,
-    PositionSnapshot, PositionTargetView, WithdrawCollateralFacts,
+    PositionSnapshot, PositionTargetView, RepayFacts, WithdrawCollateralFacts,
 };
 use uniclaviger_data::shapes::{
     AccountId, ChainAccount, ExactDecimal, MintId, Slot, WalletAddress,
@@ -140,32 +140,33 @@ fn plan_with_evidence(
         crate::position_oracle::extension_usage_requirement(snapshot, &selection),
     );
     replace_selection_observations(&mut selection, observations);
-    let (plan, deposit_facts, withdraw_facts) = match operation {
+    let (plan, deposit_facts, withdraw_facts, repay_facts) = match operation {
         RegisteredOperation::Deposit => {
             let (plan, facts) = plan_deposit_with_selection(request, snapshot, selection, policy)?;
-            (plan, Some(facts), None)
+            (plan, Some(facts), None, None)
         }
         RegisteredOperation::Withdraw => {
             let (plan, facts) = plan_withdraw_with_selection(request, snapshot, selection, policy)?;
-            (plan, None, Some(facts))
+            (plan, None, Some(facts), None)
         }
-        RegisteredOperation::Repay => (
-            plan_repay_with_selection(request, snapshot, selection, policy)?,
-            None,
-            None,
-        ),
+        RegisteredOperation::Repay => {
+            let (plan, facts) = plan_repay_with_selection(request, snapshot, selection, policy)?;
+            (plan, None, None, Some(facts))
+        }
         RegisteredOperation::Borrow => (
             plan_borrow_with_selection(request, snapshot, selection, policy)?,
+            None,
             None,
             None,
         ),
     };
     let plan = normalize_instruction_signers(plan)?;
-    Ok(match (deposit_facts, withdraw_facts) {
-        (Some(facts), None) => PlannedPosition::with_deposit_facts(plan, usage, facts),
-        (None, Some(facts)) => PlannedPosition::with_withdraw_facts(plan, usage, facts),
-        (None, None) => PlannedPosition::new(plan, usage),
-        (Some(_), Some(_)) => return Err(contract()),
+    Ok(match (deposit_facts, withdraw_facts, repay_facts) {
+        (Some(facts), None, None) => PlannedPosition::with_deposit_facts(plan, usage, facts),
+        (None, Some(facts), None) => PlannedPosition::with_withdraw_facts(plan, usage, facts),
+        (None, None, Some(facts)) => PlannedPosition::with_repay_facts(plan, usage, facts),
+        (None, None, None) => PlannedPosition::new(plan, usage),
+        _ => return Err(contract()),
     })
 }
 
@@ -799,30 +800,12 @@ fn plan_withdraw_with_selection(
     Ok((planned.plan, planned.admission))
 }
 
-fn plan_repay_observed(
-    request: &PositionRequest,
-    snapshot: &PositionSnapshot,
-    policy: PositionPolicy,
-) -> Result<PositionPlan, PositionError> {
-    let wallet = wallet_of(request)?;
-    let selection = verify_observed_selection(&ObservedSelectionRequest {
-        snapshot,
-        wallet: &wallet,
-        market: request.market(),
-        requested_obligation: request.obligation(),
-        target_reserve: request.reserve(),
-        target_requires_referrer_state: false,
-        allow_create_new: false,
-    })?;
-    plan_repay_with_selection(request, snapshot, selection, policy)
-}
-
 fn plan_repay_with_selection(
     request: &PositionRequest,
     snapshot: &PositionSnapshot,
     selection: ObservedSelection,
     policy: PositionPolicy,
-) -> Result<PositionPlan, PositionError> {
+) -> Result<(PositionPlan, RepayFacts), PositionError> {
     let wallet = wallet_of(request)?;
     let cap = match request.action() {
         PositionAction::Repay(cap) => cap.get(),
@@ -838,7 +821,7 @@ fn plan_repay_with_selection(
     let observations = observed.observations;
     let refresh = refresh_position_checked(&position, &observations)?;
     let mut source = SnapshotSource::from_snapshot(snapshot)?;
-    let plan = position_repay::plan_repay_refreshed(&mut source, &position, &refresh, cap)?;
+    let planned = position_repay::plan_repay_refreshed(&mut source, &position, &refresh, cap)?;
     let target = refresh
         .reserves
         .iter()
@@ -852,35 +835,35 @@ fn plan_repay_with_selection(
         .find(|deposit| deposit.reserve == request.reserve().as_str())
         .map_or(0, |deposit| deposit.deposited_certificate_atoms);
     let debt_before =
-        crate::fixed::scaled_fraction_to_token_amount(plan.quote.debt_before_sf, decimals)
+        crate::fixed::scaled_fraction_to_token_amount(planned.quote.debt_before_sf, decimals)
             .map_err(|_| write_error(WriteErrorCode::AmountOutOfBounds))?;
     let remaining_debt =
-        crate::fixed::scaled_fraction_to_token_amount(plan.quote.remaining_debt_sf, decimals)
+        crate::fixed::scaled_fraction_to_token_amount(planned.quote.remaining_debt_sf, decimals)
             .map_err(|_| write_error(WriteErrorCode::AmountOutOfBounds))?;
     let settled_debt =
-        crate::fixed::scaled_fraction_to_token_amount(plan.quote.settled_debt_sf, decimals)
+        crate::fixed::scaled_fraction_to_token_amount(planned.quote.settled_debt_sf, decimals)
             .map_err(|_| write_error(WriteErrorCode::AmountOutOfBounds))?;
     let before_view = PositionTargetView::new(
         collateral,
         debt_before,
-        Some(plan.quote.wallet_liquidity_before),
+        Some(planned.quote.wallet_liquidity_before),
     )
     .map_err(|_| contract())?;
     let after_view = PositionTargetView::new(
         collateral,
         remaining_debt,
-        Some(plan.quote.wallet_liquidity_after),
+        Some(planned.quote.wallet_liquidity_after),
     )
     .map_err(|_| contract())?;
-    let fees =
-        PositionFeeBreakdown::new(None, 0, 0, 0, 0, plan.quote.penalty).map_err(|_| contract())?;
-    let bounds = QuoteBounds::new(plan.quote.actual_debit, plan.quote.actual_debit)
+    let fees = PositionFeeBreakdown::new(None, 0, 0, 0, 0, planned.quote.penalty)
+        .map_err(|_| contract())?;
+    let bounds = QuoteBounds::new(planned.quote.actual_debit, planned.quote.actual_debit)
         .map_err(|_| contract())?;
     let quote = PositionRepayQuote::new(
-        plan.quote.requested_cap,
+        planned.quote.requested_cap,
         settled_debt,
-        plan.quote.actual_debit,
-        plan.quote.penalty,
+        planned.quote.actual_debit,
+        planned.quote.penalty,
         bounds,
         before_view,
         after_view,
@@ -888,12 +871,12 @@ fn plan_repay_with_selection(
     )
     .map_err(|_| contract())?;
     let risk = PositionRisk::new(
-        shared_risk_values(&plan.health_before).map_err(write_error)?,
-        shared_risk_values(&plan.health_after).map_err(write_error)?,
+        shared_risk_values(&planned.health_before).map_err(write_error)?,
+        shared_risk_values(&planned.health_after).map_err(write_error)?,
     );
     let resolution = ObligationResolution::use_existing(position.obligation_address.clone())
         .map_err(|_| contract())?;
-    PositionPlan::new(
+    let plan = PositionPlan::new(
         request.scope().clone(),
         wallet.clone(),
         wallet.clone(),
@@ -904,7 +887,7 @@ fn plan_repay_with_selection(
         MintId(target.reserve.mint.clone()),
         request.action(),
         resolution,
-        plan.instructions,
+        planned.instructions,
         1_000_000,
         Vec::new(),
         false,
@@ -912,7 +895,8 @@ fn plan_repay_with_selection(
         risk,
         policy,
     )
-    .map_err(|_| contract())
+    .map_err(|_| contract())?;
+    Ok((plan, planned.admission))
 }
 
 fn plan_borrow_observed(
