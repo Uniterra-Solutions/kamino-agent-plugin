@@ -11,16 +11,17 @@ use uniclaviger_cctp::{
     IrisAttestationResultClass,
 };
 use uniclaviger_component_bridge_transfer::{
-    BridgeResumeAction, CheckProtocolAmountInput, CheckProtocolAmountTask, EvidenceExpectation, ListRoutesInput,
-    ListRoutesOutcome, ListRoutesTask, ObservedDestinationEvidence, ObservedMessageEvidence,
-    ObservedProofEvidence, ObservedSourceEvidence, PrepareRecipientFact,
+    BridgeResumeAction, CheckProtocolAmountInput, CheckProtocolAmountTask, EvidenceExpectation,
+    InspectTransferAnswer, InspectTransferInput, InspectTransferOutcome, InspectTransferTask,
+    ListRoutesInput, ListRoutesOutcome, ListRoutesTask, ObservedDestinationEvidence,
+    ObservedMessageEvidence, ObservedProofEvidence, ObservedSourceEvidence, PrepareRecipientFact,
     PrepareTransferAllowanceFact, PrepareTransferApproval, PrepareTransferOutcome,
     PrepareTransferQuoteFact, PrepareTransferRecipientInput, PrepareTransferStep,
     PrepareTransferTask, ProofEvidenceState, QuoteTransferCosts, QuoteTransferFailure,
     QuoteTransferInput, QuoteTransferStep, QuoteTransferTask, RecordTransition,
     ResolveEvidenceInput, ResolveEvidenceOutcome, ResolveEvidenceTask, ResolvedEvidence,
     ResolvedRecordEvidence, ResumeTransferInput, ResumeTransferTask, SelectMessageInput,
-    SelectMessageOutcome, SelectMessageTask, SourceEvidenceState, StatusResolution,
+    SelectMessageOutcome, SelectMessageTask, SourceEvidenceState,
 };
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::contracts::ProcessResult;
@@ -1962,7 +1963,7 @@ fn query_status_attestation(
     })
 }
 
-fn proof_evidence_state(
+pub(crate) fn proof_evidence_state(
     outcome: &uniclaviger_cctp::IrisAttestationOutcome,
 ) -> ProofEvidenceState {
     match outcome.result_class {
@@ -1994,13 +1995,10 @@ impl OwnedProofObservation {
     }
 }
 
-fn status_resolution(outcome: ResolveEvidenceOutcome) -> StatusResolution {
-    match outcome {
-        ResolveEvidenceOutcome::Matched(ResolvedEvidence::Status(resolution))
-        | ResolveEvidenceOutcome::PendingVerification(ResolvedEvidence::Status(resolution))
-        | ResolveEvidenceOutcome::Conflicting(ResolvedEvidence::Status(resolution)) => resolution,
-        _ => unreachable!("Status input always answers status evidence"),
-    }
+fn inspect_transfer_answer(outcome: InspectTransferOutcome) -> InspectTransferAnswer {
+    outcome
+        .into_answer()
+        .expect("Inspect input always answers transfer inspection")
 }
 
 fn apply_status_transitions(
@@ -2089,8 +2087,8 @@ fn read_status_report(
         }),
         _ => None,
     };
-    let mut resolution = status_resolution(ResolveEvidenceTask::new().run(
-        ResolveEvidenceInput::Status {
+    let mut resolution = inspect_transfer_answer(InspectTransferTask::new().run(
+        InspectTransferInput::Inspect {
             record: &record,
             source: observed_source.as_ref(),
             proof: None,
@@ -2133,7 +2131,7 @@ fn read_status_report(
             rebound_message_id: query.rebound_message_id,
             observed_at: query.observed_at,
         });
-        let outcome = ResolveEvidenceTask::new().run(ResolveEvidenceInput::Status {
+        let outcome = InspectTransferTask::new().run(InspectTransferInput::Inspect {
             record: &record,
             source: observed_source.as_ref(),
             proof: proof_observation
@@ -2143,7 +2141,7 @@ fn read_status_report(
             destination: None,
             now,
         });
-        resolution = status_resolution(outcome);
+        resolution = inspect_transfer_answer(outcome);
         apply_status_transitions(
             deps,
             &mut record,
@@ -2157,7 +2155,7 @@ fn read_status_report(
             record.route().destination(),
             &transaction,
         );
-        let outcome = ResolveEvidenceTask::new().run(ResolveEvidenceInput::Status {
+        let outcome = InspectTransferTask::new().run(InspectTransferInput::Inspect {
             record: &record,
             source: observed_source.as_ref(),
             proof: proof_observation
@@ -2169,7 +2167,7 @@ fn read_status_report(
             }),
             now,
         });
-        resolution = status_resolution(outcome);
+        resolution = inspect_transfer_answer(outcome);
         apply_status_transitions(
             deps,
             &mut record,

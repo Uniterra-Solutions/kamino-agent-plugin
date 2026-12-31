@@ -14,15 +14,18 @@ use uniclaviger_component_bridge_transfer::{
     BridgeTransferTask, CheckProtocolAmountInput, CheckProtocolAmountTask, ListRoutesInput,
     ListRoutesOutcome, ListRoutesTask, PrepareRecipientFact, PrepareTransferAllowanceFact,
     PrepareTransferApproval, PrepareTransferQuoteFact, PrepareTransferRecipientInput,
-    EvidenceExpectation, ObservedMessageEvidence, ObservedProofEvidence, PrepareTransferStep,
+    EvidenceExpectation, InspectTransferInput, InspectTransferTask,
+    ObservedMessageEvidence, ObservedProofEvidence, PrepareTransferStep,
     PrepareTransferTask, ProofEvidenceState, QuoteTransferCosts, QuoteTransferFailure,
     QuoteTransferInput, QuoteTransferOutcome, QuoteTransferStep, QuoteTransferTask,
+    RefreshProofInput, RefreshProofTask,
     ResolveEvidenceInput, ResolveEvidenceOutcome, ResolveEvidenceTask, ResolvedEvidence,
     ResumeTransferInput, ResumeTransferTask, SelectMessageInput, SelectMessageOutcome, SelectMessageTask, StepDigestInput, StepDigestTask,
     approve_flow, bridge_attestation_flow, bridge_step_execution_flow,
-    bridge_step_simulation_flow, burn_flow, check_protocol_amount_flow, list_routes_flow,
-    prepare_transfer_flow, quote_transfer_flow, receive_flow, resolve_evidence_flow,
-    resume_transfer_flow, select_message_flow, step_digest_flow,
+    bridge_step_simulation_flow, burn_flow, check_protocol_amount_flow, inspect_transfer_flow,
+    list_routes_flow, prepare_transfer_flow, quote_transfer_flow, receive_flow,
+    refresh_proof_flow, resolve_evidence_flow, resume_transfer_flow, select_message_flow,
+    step_digest_flow,
 };
 use uniclaviger_component_bridge_transfer::{
     BurnAllowanceDecision, BurnGateTask, BurnInput, BurnTask, ReceiveGateTask, ReceiveInput,
@@ -599,6 +602,8 @@ fn every_machine_has_full_cells_and_bounded_reachable_paths() {
         &check_protocol_amount_flow::SPEC,
         &quote_transfer_flow::SPEC,
         &prepare_transfer_flow::SPEC,
+        &refresh_proof_flow::SPEC,
+        &inspect_transfer_flow::SPEC,
         &resolve_evidence_flow::SPEC,
         &resume_transfer_flow::SPEC,
         &select_message_flow::SPEC,
@@ -836,6 +841,82 @@ fn every_machine_has_full_cells_and_bounded_reachable_paths() {
             |state, event| state.step(event),
         ),
         resume_transfer_flow::State::ALL.len()
+    );
+
+    assert_eq!(
+        bounded_walk(
+            refresh_proof_flow::Event::ALL,
+            refresh_proof_flow::State::Requested,
+            3,
+            &|state, event| state.step(event),
+        ),
+        refresh_proof_flow::Event::ALL.len().pow(3)
+    );
+    for terminal in [
+        refresh_proof_flow::State::Ready,
+        refresh_proof_flow::State::Pending,
+        refresh_proof_flow::State::Expired,
+        refresh_proof_flow::State::RateLimited,
+        refresh_proof_flow::State::InvalidProof,
+    ] {
+        for event in refresh_proof_flow::Event::ALL {
+            assert_eq!(terminal.step(*event), None);
+        }
+    }
+    assert_eq!(
+        reachable_count(
+            refresh_proof_flow::State::Requested,
+            refresh_proof_flow::State::ALL,
+            refresh_proof_flow::Event::ALL,
+            |state, event| state.step(event),
+        ),
+        refresh_proof_flow::State::ALL.len()
+    );
+    assert_eq!(
+        refresh_proof_flow::State::Requested.step(refresh_proof_flow::Event::Ready),
+        None
+    );
+    assert_eq!(
+        refresh_proof_flow::State::Refreshing.step(refresh_proof_flow::Event::Begin),
+        None
+    );
+
+    assert_eq!(
+        bounded_walk(
+            inspect_transfer_flow::Event::ALL,
+            inspect_transfer_flow::State::Requested,
+            3,
+            &|state, event| state.step(event),
+        ),
+        inspect_transfer_flow::Event::ALL.len().pow(3)
+    );
+    for terminal in [
+        inspect_transfer_flow::State::Progress,
+        inspect_transfer_flow::State::Partial,
+        inspect_transfer_flow::State::ManualIntervention,
+        inspect_transfer_flow::State::NotFound,
+        inspect_transfer_flow::State::AmbiguousSource,
+    ] {
+        for event in inspect_transfer_flow::Event::ALL {
+            assert_eq!(terminal.step(*event), None);
+        }
+    }
+    assert_eq!(
+        reachable_count(
+            inspect_transfer_flow::State::Requested,
+            inspect_transfer_flow::State::ALL,
+            inspect_transfer_flow::Event::ALL,
+            |state, event| state.step(event),
+        ),
+        inspect_transfer_flow::State::ALL.len()
+    );
+    assert_eq!(
+        inspect_transfer_flow::State::Requested.step(inspect_transfer_flow::Event::Progress),
+        None
+    );
+    assert_eq!(
+        inspect_transfer_flow::State::Inspecting.step(inspect_transfer_flow::Event::Begin),
+        None
     );
 
     assert_eq!(
@@ -4887,4 +4968,209 @@ fn resolve_evidence_owns_credit_evidence_and_consumed_without_credit_stays_pendi
     assert_eq!(own_resolution.destination_tx, Some(own_receive_tx));
     assert!(own_resolution.warnings.is_empty());
     assert!(!own_resolution.conflicting);
+}
+
+#[test]
+fn inspect_transfer_and_refresh_proof_share_progress_status_recommendation_and_proof_eligibility() {
+    let route = eth_to_sol();
+    let record = burn_confirmed_record(route);
+    let now = Timestamp::from_millis(TIME);
+
+    // Both lookup kinds converge on the same InspectTransfer answer; missing
+    // and ambiguous lookup refusals are named terminals with no guessed record.
+    assert_eq!(
+        InspectTransferTask::new()
+            .run(InspectTransferInput::NotFound)
+            .terminal_state(),
+        inspect_transfer_flow::State::NotFound
+    );
+    assert_eq!(
+        InspectTransferTask::new()
+            .run(InspectTransferInput::AmbiguousSource)
+            .terminal_state(),
+        inspect_transfer_flow::State::AmbiguousSource
+    );
+    let partial = InspectTransferTask::new().run(InspectTransferInput::Inspect {
+        record: &record,
+        source: None,
+        proof: None,
+        destination: None,
+        now,
+    });
+    assert_eq!(
+        partial.terminal_state(),
+        inspect_transfer_flow::State::Partial
+    );
+    let partial_answer = partial.answer().expect("partial answer");
+    assert!(!partial_answer.complete);
+    assert!(partial_answer.proof_request.is_some());
+
+    // RefreshProof owns Ready/Pending/Expired/RateLimited/InvalidProof for the
+    // same transfer and carries the shared status/receive projections.
+    let refresh = RefreshProofTask::new();
+    let ready_evidence = ObservedProofEvidence {
+        state: ProofEvidenceState::Ready,
+        attestation: None,
+        rebound_message_id: None,
+        observed_at: now,
+    };
+    let ready = refresh.run(RefreshProofInput {
+        record: &record,
+        evidence: &ready_evidence,
+    });
+    assert_eq!(ready.terminal_state(), refresh_proof_flow::State::Ready);
+    assert_eq!(
+        ready.answer().report_status,
+        BridgeTransferStatus::AttestationReady
+    );
+    assert_eq!(ready.answer().report_next_step, BridgeNextStep::Receive);
+    assert!(ready.answer().report_error.is_none());
+    assert!(ready.answer().receive_error.is_none());
+
+    let pending_evidence = ObservedProofEvidence {
+        state: ProofEvidenceState::Pending,
+        attestation: None,
+        rebound_message_id: None,
+        observed_at: now,
+    };
+    let pending = refresh.run(RefreshProofInput {
+        record: &record,
+        evidence: &pending_evidence,
+    });
+    assert_eq!(pending.terminal_state(), refresh_proof_flow::State::Pending);
+    assert_eq!(
+        pending.answer().report_status,
+        BridgeTransferStatus::AttestationPending
+    );
+    assert_eq!(
+        pending.answer().receive_error.as_ref().map(BridgeError::code),
+        Some(BridgeErrorCode::AttestationPending)
+    );
+
+    let expired_evidence = ObservedProofEvidence {
+        state: ProofEvidenceState::FastExpired,
+        attestation: None,
+        rebound_message_id: None,
+        observed_at: now,
+    };
+    let expired = refresh.run(RefreshProofInput {
+        record: &record,
+        evidence: &expired_evidence,
+    });
+    assert_eq!(expired.terminal_state(), refresh_proof_flow::State::Expired);
+    assert_eq!(
+        expired.answer().report_next_step,
+        BridgeNextStep::RequestReattestation
+    );
+    assert_eq!(
+        expired.answer().receive_error.as_ref().map(BridgeError::code),
+        Some(BridgeErrorCode::AttestationExpired)
+    );
+
+    let rate_limited_evidence = ObservedProofEvidence {
+        state: ProofEvidenceState::RateLimited,
+        attestation: None,
+        rebound_message_id: None,
+        observed_at: now,
+    };
+    let rate_limited = refresh.run(RefreshProofInput {
+        record: &record,
+        evidence: &rate_limited_evidence,
+    });
+    assert_eq!(
+        rate_limited.terminal_state(),
+        refresh_proof_flow::State::RateLimited
+    );
+    assert_eq!(
+        rate_limited.answer().report_error.as_ref().map(BridgeError::code),
+        Some(BridgeErrorCode::AttestationRateLimited)
+    );
+    assert_eq!(
+        rate_limited
+            .answer()
+            .receive_error
+            .as_ref()
+            .map(BridgeError::code),
+        Some(BridgeErrorCode::AttestationRateLimited)
+    );
+
+    let refused_evidence = ObservedProofEvidence {
+        state: ProofEvidenceState::Refused,
+        attestation: None,
+        rebound_message_id: None,
+        observed_at: now,
+    };
+    let invalid = refresh.run(RefreshProofInput {
+        record: &record,
+        evidence: &refused_evidence,
+    });
+    assert_eq!(
+        invalid.terminal_state(),
+        refresh_proof_flow::State::InvalidProof
+    );
+    assert!(invalid.answer().conflicting);
+    assert_eq!(
+        invalid.answer().receive_error.as_ref().map(BridgeError::code),
+        Some(BridgeErrorCode::InvalidAttestation)
+    );
+
+    let unavailable_evidence = ObservedProofEvidence {
+        state: ProofEvidenceState::Unavailable,
+        attestation: None,
+        rebound_message_id: None,
+        observed_at: now,
+    };
+    let unavailable = refresh.run(RefreshProofInput {
+        record: &record,
+        evidence: &unavailable_evidence,
+    });
+    assert_eq!(
+        unavailable.terminal_state(),
+        refresh_proof_flow::State::InvalidProof
+    );
+    assert_eq!(
+        unavailable
+            .answer()
+            .receive_error
+            .as_ref()
+            .map(BridgeError::code),
+        Some(BridgeErrorCode::ManualIntervention)
+    );
+
+    // InspectTransfer consumes the same RefreshProof answer and reports the
+    // ready progress plus the recommended receive next step.
+    let inspected = InspectTransferTask::new().run(InspectTransferInput::Inspect {
+        record: &record,
+        source: None,
+        proof: Some(&ready_evidence),
+        destination: None,
+        now,
+    });
+    assert_eq!(
+        inspected.terminal_state(),
+        inspect_transfer_flow::State::Progress
+    );
+    let answer = inspected.answer().expect("progress answer");
+    assert!(answer.complete);
+    assert_eq!(
+        answer.report_status,
+        BridgeTransferStatus::AttestationReady
+    );
+    assert_eq!(answer.next_step, BridgeNextStep::Receive);
+    assert_eq!(
+        answer.proof.as_ref().map(|proof| proof.proof_state),
+        Some(ProofEvidenceState::Ready)
+    );
+
+    let manual = InspectTransferTask::new().run(InspectTransferInput::Inspect {
+        record: &record,
+        source: None,
+        proof: Some(&refused_evidence),
+        destination: None,
+        now,
+    });
+    assert_eq!(
+        manual.terminal_state(),
+        inspect_transfer_flow::State::ManualIntervention
+    );
 }
