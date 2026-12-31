@@ -234,35 +234,6 @@ impl<'a> PositionRpcTask<'a> {
         self.config
     }
 
-    /// Latest context floor from the prepared snapshot batch slot, an optional
-    /// selection re-review slot and the compiled blockhash context. A zero slot
-    /// is never accepted as a floor.
-    pub fn latest_context_floor(
-        batch_slot: Slot,
-        selection_review_slot: Option<Slot>,
-        blockhash_context_slot: Slot,
-    ) -> PositionTaskResult<Slot> {
-        let review = selection_review_slot.map_or(0, Slot::get);
-        if batch_slot.get() == 0 || blockhash_context_slot.get() == 0 {
-            return PositionTaskResult::Failed(PositionFailure::new(PositionError::from_write(
-                uniclaviger_data::write::WriteErrorCode::ContractViolation,
-            )));
-        }
-        if let Some(slot) = selection_review_slot
-            && slot.get() == 0
-        {
-            return PositionTaskResult::Failed(PositionFailure::new(PositionError::from_write(
-                uniclaviger_data::write::WriteErrorCode::ContractViolation,
-            )));
-        }
-        PositionTaskResult::Completed(Slot(
-            batch_slot
-                .get()
-                .max(review)
-                .max(blockhash_context_slot.get()),
-        ))
-    }
-
     pub fn get_balance(&self, wallet: &WalletAddress) -> TxSubmitOutcome<WalletBalance> {
         TxSubmitTask::new(self.transport, self.config).get_balance(wallet)
     }

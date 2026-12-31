@@ -1391,21 +1391,6 @@ fn position_context_floor_is_carried_through_blockhash_fee_simulation_and_valida
             .is_some()
     );
     assert!(transport.requests().is_empty());
-    assert!(
-        PositionRpcTask::latest_context_floor(Slot(0), Some(Slot(1)), Slot(2))
-            .failure()
-            .is_some()
-    );
-    assert!(
-        PositionRpcTask::latest_context_floor(Slot(1), Some(Slot(0)), Slot(2))
-            .failure()
-            .is_some()
-    );
-    assert!(
-        PositionRpcTask::latest_context_floor(Slot(1), Some(Slot(2)), Slot(0))
-            .failure()
-            .is_some()
-    );
 
     // Blockhash with an explicit floor: response below the floor is rejected.
     let blockhash_body = |slot: u64| {
@@ -1442,17 +1427,6 @@ fn position_context_floor_is_carried_through_blockhash_fee_simulation_and_valida
     assert_eq!(transport.requests().len(), 1);
     assert_eq!(transport.requests()[0].url, ENDPOINT);
 
-    // Latest floor combines B, selection review and compiled blockhash context.
-    let latest = PositionRpcTask::latest_context_floor(Slot(100), Some(Slot(120)), Slot(130))
-        .completed()
-        .expect("latest floor");
-    assert_eq!(latest, Slot(130));
-    let without_review =
-        PositionRpcTask::latest_context_floor(Slot(100), None, blockhash.context_slot)
-            .completed()
-            .unwrap();
-    assert_eq!(without_review, Slot(120));
-
     // Fee query with explicit floor: response below the floor is rejected.
     let fee_body = |slot: u64| ok_response(json!({"context": {"slot": slot}, "value": 5000u64}));
     let transport = ScriptedTransport::new(vec![fee_body(119)]);
@@ -1488,9 +1462,8 @@ fn position_context_floor_is_carried_through_blockhash_fee_simulation_and_valida
         Some(post_accounts_result(&before)),
         129,
     ))]);
-    let floor = PositionRpcTask::latest_context_floor(Slot(100), Some(Slot(120)), Slot(130))
-        .completed()
-        .expect("latest floor");
+    let floor = Slot(130);
+    assert_eq!(blockhash.context_slot, Slot(120));
     let early_simulation =
         simulate_position(&transport, &cfg, &message, digest, &before, Some(floor));
     assert_eq!(

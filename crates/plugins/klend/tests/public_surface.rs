@@ -143,11 +143,9 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
 
     let expected: Vec<(String, String)> = [
         ("lib.rs", "pub use position::PositionPlannerTask;"),
-        ("lib.rs", "pub fn build_simulation_evidence("),
-        (
-            "lib.rs",
-            "pub fn minimum_slot(&self) -> Slot {",
-        ),
+        ("lib.rs", "pub fn describe_post_accounts("),
+        ("lib.rs", "pub fn validate_simulation("),
+        ("lib.rs", "pub fn minimum_slot(&self) -> Slot {"),
         ("lib.rs", "pub fn describe_plan_admission("),
         ("lib.rs", "pub use position_oracle::PlanAdmissionEvidence;"),
         ("lib.rs", "pub fn describe_prices("),
@@ -156,14 +154,15 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         ("lib.rs", "pub fn accept_batch("),
         ("lib.rs", "pub fn new() -> Self {"),
         ("lib.rs", "pub fn start("),
+        ("lib.rs", "pub struct DescribePostAccountsTask;"),
         ("lib.rs", "pub struct DescribePricesTask;"),
+        ("lib.rs", "pub struct PostAccountsDemand {"),
         ("lib.rs", "pub struct ReadSnapshotTask {"),
+        ("lib.rs", "pub struct ValidateSimulationTask;"),
         (
             "lib.rs",
             "pub fn required_post_accounts(&self) -> PositionTaskResult<Vec<PositionAccountSnapshot>> {",
         ),
-        ("lib.rs", "pub fn validate_simulation_evidence("),
-        ("lib.rs", "pub struct SimulationEvidence {"),
         ("lib.rs", "pub use read::KlendTask;"),
         (
             "lib.rs",
@@ -373,8 +372,8 @@ fn t33_batch_oracle_and_plan_input_surfaces_match_the_frozen_t30_contracts() {
     };
     use uniclaviger_data::shapes::{AccountId, Timestamp};
     use uniclaviger_klend::{
-        DescribePricesTask, KlendAccountSource, PositionPlannerTask, ReadSnapshotStep,
-        ReadSnapshotTask,
+        DescribePostAccountsTask, DescribePricesTask, KlendAccountSource, PositionPlannerTask,
+        PostAccountsDemand, ReadSnapshotStep, ReadSnapshotTask, ValidateSimulationTask,
     };
 
     let _: fn(
@@ -394,6 +393,22 @@ fn t33_batch_oracle_and_plan_input_surfaces_match_the_frozen_t30_contracts() {
         &uniclaviger_data::position::PositionRequest,
         &PositionSnapshot,
     ) -> PositionTaskResult<PriceDemand> = DescribePricesTask::describe_prices;
+    let _: fn(
+        &DescribePostAccountsTask,
+        &uniclaviger_data::position::PositionPlan,
+        &PositionSnapshot,
+        Option<uniclaviger_data::shapes::Slot>,
+        uniclaviger_data::shapes::Slot,
+    ) -> PositionTaskResult<PostAccountsDemand> = DescribePostAccountsTask::describe_post_accounts;
+    let _: fn(
+        &ValidateSimulationTask,
+        &uniclaviger_data::position::PositionPlan,
+        &PositionSnapshot,
+        Option<uniclaviger_data::shapes::Slot>,
+        uniclaviger_data::shapes::Slot,
+        &uniclaviger_data::position::SimulationReceipt,
+    ) -> PositionTaskResult<uniclaviger_data::position::SimulationReceipt> =
+        ValidateSimulationTask::validate_simulation;
     let _: fn(&PositionPlannerTask, PositionPlanningInput) -> PositionTaskResult<PlannedPosition> =
         PositionPlannerTask::plan_position_input;
     // The forwarded batch event retains the frozen batch input/answer shapes.

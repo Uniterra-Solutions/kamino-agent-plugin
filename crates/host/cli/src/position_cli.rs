@@ -33,8 +33,9 @@ use uniclaviger_host::{
     RealTaskRunner, RuntimeNow, TerminalHostIo,
 };
 use uniclaviger_klend::{
-    DescribePricesTask, KlendAccountSource, PositionPlannerTask as KlendPlannerTask,
-    ReadSnapshotStep, ReadSnapshotTask,
+    DescribePostAccountsTask, DescribePricesTask, KlendAccountSource,
+    PositionPlannerTask as KlendPlannerTask, ReadSnapshotStep, ReadSnapshotTask,
+    ValidateSimulationTask,
 };
 use uniclaviger_rpc::{
     PositionReadEndpoint, RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTransportError,
@@ -400,7 +401,7 @@ impl PositionPlannerPort for KlendPlannerAdapter {
         PositionTaskResult::Completed(ScopeDecodePricesTask.run(&input))
     }
 
-    fn simulation_post_accounts(
+    fn describe_post_accounts(
         &mut self,
         task: uniclaviger_component_task_contract::contracts::TaskKind,
         plan: &PositionPlan,
@@ -418,18 +419,18 @@ impl PositionPlannerPort for KlendPlannerAdapter {
                 code: uniclaviger_data::write::WriteErrorCode::ContractViolation,
             }));
         }
-        let evidence = match KlendPlannerTask.build_simulation_evidence(
+        let demand = match DescribePostAccountsTask.describe_post_accounts(
             plan,
             snapshot,
             selection_review_slot,
             blockhash_context_slot,
         ) {
-            PositionTaskResult::Completed(evidence) => evidence,
+            PositionTaskResult::Completed(demand) => demand,
             PositionTaskResult::Failed(failure) => return PositionTaskResult::Failed(failure),
         };
-        match evidence.required_post_accounts() {
+        match demand.required_post_accounts() {
             PositionTaskResult::Completed(accounts) => {
-                PositionTaskResult::Completed((evidence.minimum_slot(), accounts))
+                PositionTaskResult::Completed((demand.minimum_slot(), accounts))
             }
             PositionTaskResult::Failed(failure) => PositionTaskResult::Failed(failure),
         }
@@ -451,16 +452,13 @@ impl PositionPlannerPort for KlendPlannerAdapter {
                 code: uniclaviger_data::write::WriteErrorCode::ContractViolation,
             }));
         }
-        let evidence = match KlendPlannerTask.build_simulation_evidence(
+        ValidateSimulationTask.validate_simulation(
             plan,
             snapshot,
             selection_review_slot,
             blockhash_context_slot,
-        ) {
-            PositionTaskResult::Completed(evidence) => evidence,
-            PositionTaskResult::Failed(failure) => return PositionTaskResult::Failed(failure),
-        };
-        KlendPlannerTask.validate_simulation_evidence(&evidence, receipt)
+            receipt,
+        )
     }
 }
 

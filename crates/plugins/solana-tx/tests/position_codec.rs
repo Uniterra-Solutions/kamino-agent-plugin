@@ -9,7 +9,6 @@ use base64::Engine as _;
 use ed25519_dalek::{Signer, SigningKey};
 use sha2::{Digest, Sha256};
 use solana_pubkey::Pubkey;
-use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::position::*;
 use uniclaviger_data::shapes::{AccountId, ExactDecimal, MintId, Network, Scope, WalletAddress};
 use uniclaviger_data::write::*;
@@ -570,27 +569,23 @@ fn rejects_invalid_blockhash_and_malformed_encodings() {
         None
     );
 
-    let completed = task
+    let execution = task
         .compile(&CompilePositionInput::Position(
             plan.clone(),
             FIXED_BLOCKHASH.to_string(),
         ))
-        .into_position_process_result();
-    match completed {
-        ProcessResult::Completed(execution) => {
-            assert!(execution.message().bytes().starts_with(&[0x80]));
-            assert_eq!(execution.signed_transaction(), None);
-            assert_eq!(execution.last_valid_block_height(), None);
-        }
-        other => panic!("unexpected process result: {other:?}"),
-    }
+        .into_position_result()
+        .expect("compiled position execution");
+    assert!(execution.message().bytes().starts_with(&[0x80]));
+    assert_eq!(execution.signed_transaction(), None);
+    assert_eq!(execution.last_valid_block_height(), None);
     let failed = task
         .compile(&CompilePositionInput::Position(
             plan,
             "bad-blockhash".to_string(),
         ))
-        .into_position_process_result();
-    assert!(matches!(failed, ProcessResult::Failed(_)));
+        .into_position_result();
+    assert!(failed.is_err());
 }
 
 #[test]

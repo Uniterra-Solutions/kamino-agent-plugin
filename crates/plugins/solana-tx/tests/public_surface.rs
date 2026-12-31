@@ -117,7 +117,6 @@ const ALLOWED_PUBLIC_DECLARATIONS: &[&str] = &[
     "pub fn from_terminal(state: decode_flow::State) -> Option<Self> {",
     "pub fn into_message_process_result(self) -> ProcessResult<UnsignedMessage> {",
     "pub fn into_message_result(self) -> Result<UnsignedMessage, TransactionError> {",
-    "pub fn into_position_process_result(self) -> ProcessResult<PositionExecution> {",
     "pub fn into_position_result(self) -> Result<PositionExecution, TransactionError> {",
     "pub fn into_result(self) -> Result<SignedTransaction, TransactionError> {",
     "pub fn into_result(self) -> Result<T, TransactionError> {",
