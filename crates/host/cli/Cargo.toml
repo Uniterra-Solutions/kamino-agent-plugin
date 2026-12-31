@@ -31,7 +31,6 @@ uniclaviger-solana-tx.workspace = true
 uniclaviger-store.workspace = true
 uniclaviger-terminal.workspace = true
 uniclaviger-tx-submit.workspace = true
-solana-pubkey.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 ureq.workspace = true
@@ -41,6 +40,7 @@ base64.workspace = true
 bs58.workspace = true
 ed25519-dalek.workspace = true
 serde_json.workspace = true
+solana-pubkey.workspace = true
 
 [lints.cargo]
 unused_dependencies = "allow"

@@ -6,8 +6,10 @@
 //! or has the wrong owner, mint, token program or state.
 
 use solana_pubkey::Pubkey;
-use uniclaviger_data::bridge::{BridgeError, BridgeErrorCode, BridgeStage};
-use uniclaviger_data::shapes::WalletAddress;
+use uniclaviger_data::bridge::{
+    BridgeError, BridgeErrorCode, BridgeStage, SolanaUsdcRecipient,
+};
+use uniclaviger_data::shapes::{MintId, WalletAddress};
 
 use crate::program::{self, bridge_error};
 use crate::task::ObservedSolanaAccount;
@@ -256,4 +258,123 @@ pub(crate) fn validate_usdc_ata_account(
         ));
     }
     Ok(info)
+}
+
+/// Resolve the canonical native-USDC mint and derived associated token account
+/// address for one wallet before the Host reads the observed account snapshot.
+pub(crate) fn resolve_recipient_address(owner: &WalletAddress) -> (WalletAddress, WalletAddress) {
+    let usdc_mint = program::pubkey_to_wallet(program::native_usdc_mint());
+    let ata = program::pubkey_to_wallet(derive_associated_token_address(owner, &usdc_mint));
+    (usdc_mint, ata)
+}
+
+fn validate_ownerless_usdc_ata_account(
+    usdc_mint: &WalletAddress,
+    account: &ObservedSolanaAccount,
+) -> Result<WalletAddress, BridgeError> {
+    if !account.exists {
+        return Err(bridge_error(
+            BridgeErrorCode::MissingAta,
+            BridgeStage::Precheck,
+            true,
+            "create the USDC associated token account outside this tool, then re-run",
+        ));
+    }
+    let owner_program = account.owner_program.as_ref().ok_or_else(|| {
+        bridge_error(
+            BridgeErrorCode::WrongOwner,
+            BridgeStage::Precheck,
+            false,
+            "USDC token account must be owned by the SPL Token program",
+        )
+    })?;
+    if owner_program.as_str() != program::SPL_TOKEN_PROGRAM {
+        return Err(bridge_error(
+            BridgeErrorCode::WrongOwner,
+            BridgeStage::Precheck,
+            false,
+            "USDC token account must be owned by the SPL Token program",
+        ));
+    }
+    let info = parse_token_account(account_data(account)?)?;
+    if info.state == TOKEN_ACCOUNT_STATE_FROZEN {
+        return Err(bridge_error(
+            BridgeErrorCode::Frozen,
+            BridgeStage::Precheck,
+            false,
+            "USDC token account is frozen; stop before burn",
+        ));
+    }
+    if info.state != TOKEN_ACCOUNT_STATE_INITIALIZED {
+        return Err(bridge_error(
+            BridgeErrorCode::MissingAta,
+            BridgeStage::Precheck,
+            true,
+            "USDC token account is not initialized",
+        ));
+    }
+    if info.mint != usdc_mint.bytes() {
+        return Err(bridge_error(
+            BridgeErrorCode::WrongMint,
+            BridgeStage::Precheck,
+            false,
+            "USDC token account mint does not match native USDC",
+        ));
+    }
+    let owner = WalletAddress::from_bytes(info.owner);
+    let derived = derive_associated_token_address(&owner, usdc_mint);
+    if derived.to_bytes() != account.address.bytes() {
+        return Err(bridge_error(
+            BridgeErrorCode::InvalidInput,
+            BridgeStage::Precheck,
+            false,
+            "associated token account address is not derived from the owner and USDC mint",
+        ));
+    }
+    Ok(owner)
+}
+
+/// Resolve one observed native-USDC recipient from its observed token account
+/// (and optional observed native USDC mint account). The plugin only validates
+/// observed snapshots: a missing account is refused and never created or
+/// funded by this tool.
+pub(crate) fn resolve_observed_recipient(
+    expected_owner: Option<&WalletAddress>,
+    recipient_token_account: &ObservedSolanaAccount,
+    usdc_mint_account: Option<&ObservedSolanaAccount>,
+) -> Result<SolanaUsdcRecipient, BridgeError> {
+    let usdc_mint = program::pubkey_to_wallet(program::native_usdc_mint());
+    if let Some(mint_account) = usdc_mint_account {
+        validate_native_usdc_mint_account(&usdc_mint, mint_account)?;
+    }
+    let owner = match expected_owner {
+        Some(owner) => {
+            let expected_ata =
+                program::pubkey_to_wallet(derive_associated_token_address(owner, &usdc_mint));
+            validate_usdc_ata_account(
+                &expected_ata,
+                owner,
+                &usdc_mint,
+                recipient_token_account,
+            )?;
+            owner.clone()
+        }
+        None => validate_ownerless_usdc_ata_account(&usdc_mint, recipient_token_account)?,
+    };
+    let mint_id = MintId(program::NATIVE_USDC_MINT.to_string());
+    SolanaUsdcRecipient::new(
+        owner.clone(),
+        mint_id.clone(),
+        recipient_token_account.address.clone(),
+        mint_id,
+        owner,
+    )
+    .map_err(|_| {
+        bridge_error(
+            BridgeErrorCode::InvalidAddress,
+            BridgeStage::Precheck,
+            false,
+            "Solana USDC recipient token account binding is invalid",
+        )
+    })
 }

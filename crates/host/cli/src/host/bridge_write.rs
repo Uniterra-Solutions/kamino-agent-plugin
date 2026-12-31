@@ -51,12 +51,12 @@ use uniclaviger_tx_submit::{
 };
 
 use super::bridge_read::{
-    MESSAGE_TRANSMITTER_PROGRAM, TOKEN_MESSENGER_PROGRAM, USDC_MINT, derive_usdc_ata,
-    effective_message_id, estimate_gas_task, evm_task, fact_value, load_record_by_id,
-    native_usdc_asset, persist_record, read_allowance_task, read_evm_transaction_nonce,
-    read_fee_quote_task, read_mint_account, read_nonce_task, read_receipt_task,
-    read_solana_account, read_solana_recipient, recipient_from_input, retry_evm, retry_solana,
-    solana_rent_fact, solana_tx_config, verify_network_task,
+    MESSAGE_TRANSMITTER_PROGRAM, TOKEN_MESSENGER_PROGRAM, USDC_MINT, effective_message_id,
+    estimate_gas_task, evm_task, fact_value, load_record_by_id, native_usdc_asset, persist_record,
+    read_allowance_task, read_evm_transaction_nonce, read_fee_quote_task, read_nonce_task,
+    read_receipt_task, read_solana_account, read_solana_recipient, recipient_from_input,
+    resolve_recipient_address, retry_evm, retry_solana, solana_rent_fact, solana_tx_config,
+    verify_network_task,
 };
 use super::{
     BridgeDependencies, EvmOutcomeInfo, EvmResultOutcome, ReportParts, RuntimeNow, bridge_error,
@@ -665,8 +665,9 @@ fn compile_burn_plan(
         Some(allocation) => WalletAddress::from_bytes(allocation.event_public_key().bytes()),
         None => RuntimeNow::event_account_for_transfer(record.transfer_id()),
     };
-    let burn_token_account = read_solana_account(deps, &derive_usdc_ata(&owner)?)?;
-    let usdc_mint_account = read_mint_account(deps)?;
+    let (usdc_mint, ata) = resolve_recipient_address(&owner)?;
+    let burn_token_account = read_solana_account(deps, &ata)?;
+    let usdc_mint_account = read_solana_account(deps, &usdc_mint)?;
     let mint_recipient = match record.recipient().address() {
         BridgeRecipientAddress::Evm(address) => address.clone(),
         _ => return Err(unsupported_stage(BridgeStage::Burn).into()),
@@ -1151,8 +1152,9 @@ fn solana_compiled_receive(
         BridgeRecipientAddress::Solana(value) => value.clone(),
         _ => return Err(unsupported_stage(BridgeStage::Receive)),
     };
+    let (usdc_mint, _ata) = resolve_recipient_address(solana_recipient.owner())?;
     let recipient_token_account = read_solana_account(deps, solana_recipient.ata())?;
-    let usdc_mint_account = read_mint_account(deps)?;
+    let usdc_mint_account = read_solana_account(deps, &usdc_mint)?;
     let config = solana_tx_config(deps)?;
     let blockhash = match retry_solana(deps, || {
         ReadBlockhashTask::new(deps.solana_transport, &config).run(&ReadBlockhashRequest {

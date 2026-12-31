@@ -5,7 +5,6 @@
 use std::collections::BTreeMap;
 
 use base64::Engine as _;
-use solana_pubkey::Pubkey;
 use uniclaviger_cctp::IrisAttestationOutcome;
 use uniclaviger_cctp::{
     CctpErrorCode, CctpMessageTask, CctpProtocolTask, CctpQuoteInput, CctpQuoteTask,
@@ -21,7 +20,7 @@ use uniclaviger_component_bridge_transfer::{
 };
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::contracts::ProcessResult;
-use uniclaviger_data::shapes::{AccountId, MintId, Revision, Timestamp, WalletAddress};
+use uniclaviger_data::shapes::{AccountId, Revision, Timestamp, WalletAddress};
 use uniclaviger_data::write::MessageDigest;
 use uniclaviger_evm::{
     DecideApprovalInput, DecideApprovalOutcome, DecideApprovalTask, EstimateGasTask, EvmError,
@@ -34,7 +33,10 @@ use uniclaviger_rpc::{
     ReadAccountRequest, ReadAccountResultClass, ReadAccountTask, ReadTransactionError,
     ReadTransactionRequest, ReadTransactionResultClass, ReadTransactionTask,
 };
-use uniclaviger_solana_cctp::{ObservedSolanaAccount, SolanaCctpTask, SolanaFeeQuote};
+use uniclaviger_solana_cctp::{
+    ObservedSolanaAccount, ResolveRecipientInput, ResolveRecipientOutcome, ResolveRecipientTask,
+    SolanaCctpTask, SolanaFeeQuote,
+};
 use uniclaviger_store::{BridgePreviewTask, BridgeRecordTask};
 use uniclaviger_terminal::{BridgeCommandInput, BridgeTransferLookup, ParsedBridgeCommand};
 use uniclaviger_tx_submit::{
@@ -51,8 +53,6 @@ use super::{
 };
 
 pub(crate) const USDC_MINT: &str = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
-pub(crate) const TOKEN_PROGRAM: &str = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
-pub(crate) const ATA_PROGRAM: &str = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
 pub(crate) const TOKEN_MESSENGER_PROGRAM: &str = "CCTPV2vPZJS2u2BBsUoscuikbYjnpFmbFsvVuJdgUMQe";
 pub(crate) const MESSAGE_TRANSMITTER_PROGRAM: &str = "CCTPV2Sm4AdWt5296sk4P66VBZ7bEhcARwFaaS9YPbeC";
 pub(crate) const CURRENT_SLOT_FALLBACK: u64 = 1;
@@ -300,147 +300,43 @@ pub(crate) fn read_solana_account(
     }
 }
 
-pub(crate) fn derive_usdc_ata(owner: &WalletAddress) -> Result<WalletAddress, BridgeError> {
-    let owner_key = Pubkey::new_from_array(owner.bytes());
-    let mint = Pubkey::try_from(USDC_MINT).map_err(|_| {
-        bridge_error(
+pub(crate) fn resolve_recipient_address(
+    owner: &WalletAddress,
+) -> Result<(WalletAddress, WalletAddress), BridgeError> {
+    match ResolveRecipientTask::new().run(ResolveRecipientInput::Address { owner }) {
+        ResolveRecipientOutcome::Address {
+            usdc_mint, ata, ..
+        } => Ok((usdc_mint, ata)),
+        ResolveRecipientOutcome::Rejected(error) => Err(error),
+        _ => Err(bridge_error(
             BridgeErrorCode::InvalidInput,
             BridgeStage::Precheck,
             false,
-            "native USDC mint constant is invalid",
-        )
-    })?;
-    let token_program = Pubkey::try_from(TOKEN_PROGRAM).map_err(|_| {
-        bridge_error(
-            BridgeErrorCode::InvalidInput,
-            BridgeStage::Precheck,
-            false,
-            "SPL token program constant is invalid",
-        )
-    })?;
-    let ata_program = Pubkey::try_from(ATA_PROGRAM).map_err(|_| {
-        bridge_error(
-            BridgeErrorCode::InvalidInput,
-            BridgeStage::Precheck,
-            false,
-            "associated token program constant is invalid",
-        )
-    })?;
-    let (ata, _) = Pubkey::find_program_address(
-        &[owner_key.as_ref(), token_program.as_ref(), mint.as_ref()],
-        &ata_program,
-    );
-    Ok(WalletAddress::from_bytes(ata.to_bytes()))
-}
-
-pub(crate) fn read_mint_account(
-    deps: &BridgeDependencies<'_>,
-) -> Result<ObservedSolanaAccount, BridgeError> {
-    let mint = WalletAddress::parse(USDC_MINT).map_err(|_| {
-        bridge_error(
-            BridgeErrorCode::InvalidInput,
-            BridgeStage::Precheck,
-            false,
-            "native USDC mint constant is invalid",
-        )
-    })?;
-    let account = read_solana_account(deps, &mint)?;
-    if !account.exists {
-        return Err(bridge_error(
-            BridgeErrorCode::MissingAta,
-            BridgeStage::Precheck,
-            false,
-            "native USDC mint account is unavailable on Solana",
-        ));
+            "resolve the canonical native USDC recipient address",
+        )),
     }
-    Ok(account)
 }
 
 pub(crate) fn read_solana_recipient(
     deps: &BridgeDependencies<'_>,
     owner: &WalletAddress,
 ) -> Result<SolanaUsdcRecipient, BridgeError> {
-    let ata = derive_usdc_ata(owner)?;
+    let (_usdc_mint, ata) = resolve_recipient_address(owner)?;
     let account = read_solana_account(deps, &ata)?;
-    if !account.exists {
-        return Err(bridge_error(
-            BridgeErrorCode::MissingAta,
-            BridgeStage::Precheck,
-            false,
-            "create the Solana native USDC token account before burning",
-        ));
-    }
-    let token_program = WalletAddress::parse(TOKEN_PROGRAM).map_err(|_| {
-        bridge_error(
+    match ResolveRecipientTask::new().run(ResolveRecipientInput::Observed {
+        expected_owner: Some(owner),
+        recipient_token_account: &account,
+        usdc_mint_account: None,
+    }) {
+        ResolveRecipientOutcome::Recipient(recipient) => Ok(recipient),
+        ResolveRecipientOutcome::Rejected(error) => Err(error),
+        _ => Err(bridge_error(
             BridgeErrorCode::InvalidInput,
             BridgeStage::Precheck,
             false,
-            "SPL token program constant is invalid",
-        )
-    })?;
-    if account.owner_program.as_ref() != Some(&token_program) {
-        return Err(bridge_error(
-            BridgeErrorCode::WrongOwner,
-            BridgeStage::Precheck,
-            false,
-            "Solana USDC token account owner program is not the SPL token program",
-        ));
+            "resolve the observed native USDC recipient account",
+        )),
     }
-    let data = account.data.as_deref().ok_or_else(|| {
-        bridge_error(
-            BridgeErrorCode::MissingAta,
-            BridgeStage::Precheck,
-            false,
-            "Solana USDC token account data is unavailable",
-        )
-    })?;
-    if data.len() != 165 || data[108] != 1 {
-        return Err(bridge_error(
-            BridgeErrorCode::WrongMint,
-            BridgeStage::Precheck,
-            false,
-            "Solana USDC token account is not an initialized SPL token account",
-        ));
-    }
-    let mut mint_bytes = [0u8; 32];
-    mint_bytes.copy_from_slice(&data[0..32]);
-    let mint_wallet = WalletAddress::parse(USDC_MINT).map_err(|_| {
-        bridge_error(
-            BridgeErrorCode::InvalidInput,
-            BridgeStage::Precheck,
-            false,
-            "native USDC mint constant is invalid",
-        )
-    })?;
-    if mint_bytes != mint_wallet.bytes() {
-        return Err(bridge_error(
-            BridgeErrorCode::WrongMint,
-            BridgeStage::Precheck,
-            false,
-            "Solana token account mint is not native USDC",
-        ));
-    }
-    let mut owner_bytes = [0u8; 32];
-    owner_bytes.copy_from_slice(&data[32..64]);
-    if owner_bytes != owner.bytes() {
-        return Err(bridge_error(
-            BridgeErrorCode::WrongOwner,
-            BridgeStage::Precheck,
-            false,
-            "Solana token account owner does not match the recipient",
-        ));
-    }
-    let mint_id = MintId(USDC_MINT.to_string());
-    SolanaUsdcRecipient::new(owner.clone(), mint_id.clone(), ata, mint_id, owner.clone()).map_err(
-        |_| {
-            bridge_error(
-                BridgeErrorCode::InvalidAddress,
-                BridgeStage::Precheck,
-                false,
-                "Solana USDC recipient token account binding is invalid",
-            )
-        },
-    )
 }
 
 pub(crate) fn recipient_from_input(
@@ -1659,18 +1555,17 @@ fn source_verified_from_raw(
                 }
             } else {
                 let account = read_solana_account(deps, &ata).ok()?;
-                let data = account.data?;
-                if data.len() != 165 {
-                    return None;
-                }
-                let mut owner_bytes = [0u8; 32];
-                owner_bytes.copy_from_slice(&data[32..64]);
-                let owner = WalletAddress::from_bytes(owner_bytes);
-                let mint_id = MintId(USDC_MINT.to_string());
-                let solana =
-                    SolanaUsdcRecipient::new(owner.clone(), mint_id.clone(), ata, mint_id, owner)
-                        .ok()?;
-                BridgeRecipient::solana(solana).ok()?
+                let recipient = match ResolveRecipientTask::new().run(
+                    ResolveRecipientInput::Observed {
+                        expected_owner: None,
+                        recipient_token_account: &account,
+                        usdc_mint_account: None,
+                    },
+                ) {
+                    ResolveRecipientOutcome::Recipient(recipient) => recipient,
+                    _ => return None,
+                };
+                BridgeRecipient::solana(recipient).ok()?
             }
         }
         BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne => {
