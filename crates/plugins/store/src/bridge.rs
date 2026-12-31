@@ -191,63 +191,116 @@ impl<'a> BridgeRecordTask<'a> {
         expected_revision: Revision,
         now: Timestamp,
     ) -> ProcessResult<BridgeTransferRecord> {
-        let dir = match ensure_namespace(self.store, BRIDGE_TRANSFER_NAMESPACE) {
-            Ok(dir) => dir,
-            Err(fault) => return run_write_setup_fault(fault),
+        match apply_record_write(self.store, record, expected_revision, now, false) {
+            Ok(record) => ProcessResult::Completed(record),
+            Err(RecordWriteFailure::RevisionConflict(error)) => ProcessResult::Refused(error),
+            Err(RecordWriteFailure::IllegalTransition(error)) => classify_store_error(error),
+        }
+    }
+}
+
+uniclaviger_kernel::machine! {
+    /// RecordStepProgress operation machine: CompareProgress -> Recorded /
+    /// RevisionConflict / IllegalTransition. One locked compare-CAS update
+    /// persists one per-step transfer record progress change at the
+    /// Host-injected time while the store alone answers revision conflicts and
+    /// progress/immutability refusals. Every event maps to a declared terminal
+    /// and there are no open states.
+    pub record_step_progress_flow {
+        initial: CompareProgress;
+        states { CompareProgress }
+        terminal { Recorded, RevisionConflict, IllegalTransition }
+        events { Recorded, RevisionConflict, IllegalTransition }
+        open {}
+        transitions {
+            CompareProgress {
+                Recorded => Recorded,
+                RevisionConflict => RevisionConflict,
+                IllegalTransition => IllegalTransition,
+            }
+        }
+    }
+}
+
+/// Typed answer of the single RecordStepProgress operation. `Recorded` carries
+/// the stored transfer record; `RevisionConflict` and `IllegalTransition`
+/// carry the unchanged safe error classification for the record revision CAS
+/// conflict and the remaining progress/immutability refusal conditions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecordStepProgressOutcome {
+    Recorded(BridgeTransferRecord),
+    RevisionConflict(SafeError),
+    IllegalTransition(SafeError),
+}
+
+impl RecordStepProgressOutcome {
+    pub fn terminal_state(&self) -> record_step_progress_flow::State {
+        match self {
+            Self::Recorded(_) => record_step_progress_flow::State::Recorded,
+            Self::RevisionConflict(_) => record_step_progress_flow::State::RevisionConflict,
+            Self::IllegalTransition(_) => record_step_progress_flow::State::IllegalTransition,
+        }
+    }
+
+    pub fn process_result(&self) -> ProcessResult<BridgeTransferRecord> {
+        match self {
+            Self::Recorded(record) => ProcessResult::Completed(record.clone()),
+            Self::RevisionConflict(error) => ProcessResult::Refused(error.clone()),
+            Self::IllegalTransition(error) => classify_store_error(error.clone()),
+        }
+    }
+}
+
+/// The single RecordStepProgress operation entry. The Host injects the
+/// proposed record progress snapshot, expected revision and timestamp; the
+/// store alone performs the locked compare/CAS and answers progress validity.
+pub struct RecordStepProgressTask<'a> {
+    store: &'a LocalStore,
+}
+
+impl<'a> RecordStepProgressTask<'a> {
+    pub fn new(store: &'a LocalStore) -> Self {
+        Self { store }
+    }
+
+    /// Execute one RecordStepProgress operation through its declared state
+    /// machine.
+    pub fn record(
+        &self,
+        record: BridgeTransferRecord,
+        expected_revision: Revision,
+        now: Timestamp,
+    ) -> RecordStepProgressOutcome {
+        use record_step_progress_flow::{Event, State};
+        let outcome = self.record_outcome(record, expected_revision, now);
+        let terminal = outcome.terminal_state();
+        let event = match terminal {
+            State::Recorded => Event::Recorded,
+            State::RevisionConflict => Event::RevisionConflict,
+            State::IllegalTransition => Event::IllegalTransition,
+            State::CompareProgress => unreachable!("record progress operation must terminate"),
         };
-        let _lock = match acquire_lock(&dir) {
-            Ok(lock) => lock,
-            Err(fault) => return run_write_setup_fault(fault),
-        };
-        let transfer_id = record.transfer_id().clone();
-        let current = match read_record(&dir, &transfer_id) {
-            Ok(current) => current.map(|decoded| decoded.stored),
-            Err(fault) => return run_fault(fault),
-        };
-        let record = match sanitize_legacy_record(&record) {
-            Ok(Some(cleaned)) => cleaned,
-            Ok(None) => record,
-            Err(error) => return ProcessResult::Refused(error),
-        };
-        let next_revision = match validate_record_change(
-            current.as_ref(),
-            &record,
-            &transfer_id,
-            expected_revision,
-            now,
-            self.store,
-        ) {
-            Ok(revision) => revision,
-            Err(error) => return ProcessResult::Refused(error),
-        };
-        let stored = StoredBridgeTransferRecord {
-            storage_version: RECORD_STORE_VERSION.to_string(),
-            revision: next_revision,
-            record: record.clone(),
-        };
-        let bytes = match encode_record(&stored) {
-            Ok(bytes) => bytes,
-            Err(error) => return ProcessResult::Refused(error),
-        };
-        let create_only = current.is_none();
-        match write_atomic(
-            &dir,
-            &record_file_name(&transfer_id),
-            transfer_id.as_str(),
-            &bytes,
-            create_only,
-            MAX_RECORD_FILE_BYTES,
-        ) {
-            Ok(()) => ProcessResult::Completed(record),
-            Err(WriteFault::Exists) => run_refused(SafeErrorCode::WriteConflict, RECORD_EXISTS),
-            Err(WriteFault::NotPersisted) => ProcessResult::Failed(SafeError::new(
-                SafeErrorCode::WriteNotSubmitted,
-                RECORD_NOT_PERSISTED,
-            )),
-            Err(WriteFault::Uncertain) => ProcessResult::Unavailable(SafeError::new(
-                SafeErrorCode::WriteUncertain,
-                RECORD_UNCERTAIN,
-            )),
+        let reached = State::CompareProgress
+            .step(event)
+            .expect("declared progress cell");
+        debug_assert_eq!(reached, terminal);
+        outcome
+    }
+
+    fn record_outcome(
+        &self,
+        record: BridgeTransferRecord,
+        expected_revision: Revision,
+        now: Timestamp,
+    ) -> RecordStepProgressOutcome {
+        match apply_record_write(self.store, record, expected_revision, now, true) {
+            Ok(record) => RecordStepProgressOutcome::Recorded(record),
+            Err(RecordWriteFailure::RevisionConflict(error)) => {
+                RecordStepProgressOutcome::RevisionConflict(error)
+            }
+            Err(RecordWriteFailure::IllegalTransition(error)) => {
+                RecordStepProgressOutcome::IllegalTransition(error)
+            }
         }
     }
 }
@@ -730,41 +783,6 @@ fn process_fault(fault: FileFault) -> ProcessResult<(Revision, BridgeTransferRec
     }
 }
 
-fn run_refused(code: SafeErrorCode, message: &'static str) -> ProcessResult<BridgeTransferRecord> {
-    ProcessResult::Refused(SafeError::new(code, message))
-}
-
-fn run_fault(fault: FileFault) -> ProcessResult<BridgeTransferRecord> {
-    match fault {
-        FileFault::Unreadable => ProcessResult::Unavailable(SafeError::new(
-            SafeErrorCode::SettingUnreadable,
-            RECORD_UNREADABLE,
-        )),
-        FileFault::Corrupt => ProcessResult::Refused(SafeError::new(
-            SafeErrorCode::SettingCorrupt,
-            RECORD_CORRUPT,
-        )),
-        FileFault::InvalidVersion => ProcessResult::Refused(SafeError::new(
-            SafeErrorCode::SettingInvalidVersion,
-            RECORD_INVALID_VERSION,
-        )),
-        FileFault::Insecure => ProcessResult::Refused(SafeError::new(
-            SafeErrorCode::SettingCorrupt,
-            RECORD_INSECURE,
-        )),
-    }
-}
-
-fn run_write_setup_fault(fault: FileFault) -> ProcessResult<BridgeTransferRecord> {
-    match fault {
-        FileFault::Corrupt | FileFault::InvalidVersion | FileFault::Insecure => run_fault(fault),
-        FileFault::Unreadable => ProcessResult::Failed(SafeError::new(
-            SafeErrorCode::WriteNotSubmitted,
-            RECORD_NOT_PERSISTED,
-        )),
-    }
-}
-
 fn read_record(
     dir: &std::path::Path,
     transfer_id: &BridgeTransferId,
@@ -895,6 +913,85 @@ fn decode_record(
         stored,
         legacy_cleaned,
     })
+}
+
+enum RecordWriteFailure {
+    RevisionConflict(SafeError),
+    IllegalTransition(SafeError),
+}
+
+fn apply_record_write(
+    store: &LocalStore,
+    record: BridgeTransferRecord,
+    expected_revision: Revision,
+    now: Timestamp,
+    require_existing: bool,
+) -> Result<BridgeTransferRecord, RecordWriteFailure> {
+    let dir = ensure_namespace(store, BRIDGE_TRANSFER_NAMESPACE)
+        .map_err(|fault| RecordWriteFailure::IllegalTransition(write_setup_fault_error(fault)))?;
+    let _lock = acquire_lock(&dir)
+        .map_err(|fault| RecordWriteFailure::IllegalTransition(write_setup_fault_error(fault)))?;
+    let transfer_id = record.transfer_id().clone();
+    let current = match read_record(&dir, &transfer_id) {
+        Ok(current) => current.map(|decoded| decoded.stored),
+        Err(fault) => {
+            return Err(RecordWriteFailure::IllegalTransition(
+                record_read_fault_error(fault),
+            ));
+        }
+    };
+    if require_existing && current.is_none() {
+        return Err(RecordWriteFailure::IllegalTransition(SafeError::new(
+            SafeErrorCode::SettingUnreadable,
+            RECORD_UNAVAILABLE,
+        )));
+    }
+    let record = match sanitize_legacy_record(&record) {
+        Ok(Some(cleaned)) => cleaned,
+        Ok(None) => record,
+        Err(error) => return Err(RecordWriteFailure::IllegalTransition(error)),
+    };
+    let next_revision = match validate_record_change(
+        current.as_ref(),
+        &record,
+        &transfer_id,
+        expected_revision,
+        now,
+        store,
+    ) {
+        Ok(revision) => revision,
+        Err(error) if error.code == SafeErrorCode::WriteConflict => {
+            return Err(RecordWriteFailure::RevisionConflict(error));
+        }
+        Err(error) => return Err(RecordWriteFailure::IllegalTransition(error)),
+    };
+    let stored = StoredBridgeTransferRecord {
+        storage_version: RECORD_STORE_VERSION.to_string(),
+        revision: next_revision,
+        record: record.clone(),
+    };
+    let bytes = encode_record(&stored)
+        .map_err(RecordWriteFailure::IllegalTransition)?;
+    let create_only = current.is_none();
+    match write_atomic(
+        &dir,
+        &record_file_name(&transfer_id),
+        transfer_id.as_str(),
+        &bytes,
+        create_only,
+        MAX_RECORD_FILE_BYTES,
+    ) {
+        Ok(()) => Ok(record),
+        Err(WriteFault::Exists) => Err(RecordWriteFailure::IllegalTransition(
+            SafeError::new(SafeErrorCode::WriteConflict, RECORD_EXISTS),
+        )),
+        Err(WriteFault::NotPersisted) => Err(RecordWriteFailure::IllegalTransition(
+            SafeError::new(SafeErrorCode::WriteNotSubmitted, RECORD_NOT_PERSISTED),
+        )),
+        Err(WriteFault::Uncertain) => Err(RecordWriteFailure::IllegalTransition(
+            SafeError::new(SafeErrorCode::WriteUncertain, RECORD_UNCERTAIN),
+        )),
+    }
 }
 
 fn validate_record_change(

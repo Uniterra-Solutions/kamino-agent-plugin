@@ -39,7 +39,9 @@ use uniclaviger_solana_cctp::{
     ExtractSentTask, ObservedSolanaAccount, ObservedSolanaInstruction, ObservedSolanaTransaction,
     ResolveRecipientInput, ResolveRecipientOutcome, ResolveRecipientTask, SolanaFeeAccount,
 };
-use uniclaviger_store::{BridgePreviewTask, BridgeRecordTask};
+use uniclaviger_store::{
+    BridgePreviewTask, BridgeRecordTask, RecordStepProgressOutcome, RecordStepProgressTask,
+};
 use uniclaviger_terminal::{BridgeCommandInput, BridgeTransferLookup, ParsedBridgeCommand};
 use uniclaviger_tx_submit::{
     Commitment, QuoteFeeOutcome, QuoteRentOutcome, QuoteRentRequest, QuoteRentTask, SendOutcome,
@@ -988,11 +990,20 @@ pub(crate) fn persist_record(
     record: BridgeTransferRecord,
     now: Timestamp,
 ) -> Result<(Revision, BridgeTransferRecord), BridgeError> {
-    let stored = from_safe_result(
-        BridgeRecordTask::new(&deps.store).run(record.clone(), expected_revision, now),
-        BridgeStage::Store,
-    )?;
-    Ok((expected_revision.next(), stored))
+    match RecordStepProgressTask::new(&deps.store).record(
+        record.clone(),
+        expected_revision,
+        now,
+    ) {
+        RecordStepProgressOutcome::Recorded(stored) => Ok((expected_revision.next(), stored)),
+        RecordStepProgressOutcome::RevisionConflict(_)
+        | RecordStepProgressOutcome::IllegalTransition(_) => Err(bridge_error(
+            BridgeErrorCode::StoreUnavailable,
+            BridgeStage::Store,
+            true,
+            "inspect the local bridge store and retry",
+        )),
+    }
 }
 
 fn record_content_eq(left: &BridgeTransferRecord, right: &BridgeTransferRecord) -> bool {

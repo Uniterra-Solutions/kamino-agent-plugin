@@ -158,12 +158,15 @@ use setting::{encode_binding_config, read_binding_setting};
 pub mod task;
 
 pub use bridge::{
-    BridgeRecordTask, SupersedeStepPreviewOutcome, SupersedeStepPreviewRefusal,
-    SupersedeStepPreviewTask, supersede_step_preview_flow,
+    BridgeRecordTask, RecordStepProgressOutcome, RecordStepProgressTask,
+    SupersedeStepPreviewOutcome, SupersedeStepPreviewRefusal, SupersedeStepPreviewTask,
+    record_step_progress_flow, supersede_step_preview_flow,
 };
 pub use bridge_preview::{
     BridgePreviewOutcome, BridgePreviewSignatureStage, BridgePreviewTask,
-    ClaimStepPreviewOutcome, ClaimStepPreviewTask, claim_step_preview_flow,
+    ClaimStepPreviewOutcome, ClaimStepPreviewTask, CloseStepPreviewOutcome,
+    CloseStepPreviewTask, RecordStepSignatureOutcome, RecordStepSignatureTask,
+    claim_step_preview_flow, close_step_preview_flow, record_step_signature_flow,
 };
 pub use preview::{
     ClaimPositionPreviewOutcome, ClaimPositionPreviewTask, ClosePositionPreviewOutcome,

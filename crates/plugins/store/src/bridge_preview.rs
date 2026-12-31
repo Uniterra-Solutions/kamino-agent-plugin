@@ -64,8 +64,9 @@ pub enum BridgePreviewOutcome {
     Unknown,
 }
 
-/// Host-exclusive one-step bridge preview task: create, load, claim, record a
-/// verified/frozen signature stage and record the terminal outcome.
+/// Host-exclusive one-step bridge preview task: create and load the
+/// immutable preview record; signature progress and terminal closing are
+/// answered only by their dedicated store operations.
 pub struct BridgePreviewTask<'a> {
     store: &'a LocalStore,
 }
@@ -73,20 +74,6 @@ pub struct BridgePreviewTask<'a> {
 impl<'a> BridgePreviewTask<'a> {
     pub fn new(store: &'a LocalStore) -> Self {
         Self { store }
-    }
-
-    /// Apply a proposed record with CAS. The proposed state selects create
-    /// (`Available` with no existing file), claim, signature progress or
-    /// terminal outcome; the Host-injected time must match every new state
-    /// timestamp and gates claim expiry.
-    pub fn run(
-        &self,
-        record: BridgePreviewRecord,
-        expected_revision: Revision,
-        now: Timestamp,
-    ) -> ProcessResult<BridgePreviewRecord> {
-        let digest = record.digest();
-        self.apply_proposed(digest, expected_revision, now, move |_| Ok(record))
     }
 
     /// Create a new available preview record. The file is created exclusively
@@ -140,18 +127,124 @@ impl<'a> BridgePreviewTask<'a> {
         ProcessResult::Completed(record)
     }
 
-    /// CAS-record a verified/frozen/submitted signature progress state. A
-    /// signature is first recorded only after local verification; later
-    /// states must preserve the same chain-bound signature bytes.
-    pub fn record_signature(
+    fn apply_proposed<F>(
+        &self,
+        digest: BridgeDigest,
+        expected_revision: Revision,
+        now: Timestamp,
+        prepare: F,
+    ) -> ProcessResult<BridgePreviewRecord>
+    where
+        F: FnOnce(Option<&BridgePreviewRecord>) -> Result<BridgePreviewRecord, SafeError>,
+    {
+        match apply_preview_change(self.store, digest, expected_revision, now, prepare) {
+            Ok(record) => ProcessResult::Completed(record),
+            Err(PreviewApplyError::Change(fault)) => ProcessResult::Refused(fault.error()),
+            Err(PreviewApplyError::Process(result)) => result,
+        }
+    }
+}
+
+uniclaviger_kernel::machine! {
+    /// RecordStepSignature operation machine: CompareAppend -> Recorded /
+    /// RevisionConflict / IllegalTransition. One locked compare-append CAS
+    /// records the next verified signature progress state at the Host-injected
+    /// time while preserving the preview's immutable fields and signature
+    /// consistency. Every event maps to a declared terminal and there are no
+    /// open states.
+    pub record_step_signature_flow {
+        initial: CompareAppend;
+        states { CompareAppend }
+        terminal { Recorded, RevisionConflict, IllegalTransition }
+        events { Recorded, RevisionConflict, IllegalTransition }
+        open {}
+        transitions {
+            CompareAppend {
+                Recorded => Recorded,
+                RevisionConflict => RevisionConflict,
+                IllegalTransition => IllegalTransition,
+            }
+        }
+    }
+}
+
+/// Typed answer of the single RecordStepSignature operation. `Recorded`
+/// carries the stored preview record; `RevisionConflict` and
+/// `IllegalTransition` carry the unchanged safe error classification for the
+/// revision CAS conflict and the remaining signature-progress refusal
+/// conditions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecordStepSignatureOutcome {
+    Recorded(BridgePreviewRecord),
+    RevisionConflict(SafeError),
+    IllegalTransition(SafeError),
+}
+
+impl RecordStepSignatureOutcome {
+    pub fn terminal_state(&self) -> record_step_signature_flow::State {
+        match self {
+            Self::Recorded(_) => record_step_signature_flow::State::Recorded,
+            Self::RevisionConflict(_) => record_step_signature_flow::State::RevisionConflict,
+            Self::IllegalTransition(_) => record_step_signature_flow::State::IllegalTransition,
+        }
+    }
+
+    pub fn process_result(&self) -> ProcessResult<BridgePreviewRecord> {
+        match self {
+            Self::Recorded(record) => ProcessResult::Completed(record.clone()),
+            Self::RevisionConflict(error) => ProcessResult::Refused(error.clone()),
+            Self::IllegalTransition(error) => classify_claim_error(error.clone()),
+        }
+    }
+}
+
+/// The single RecordStepSignature operation entry. A signature is first
+/// recorded only after local verification; later stages must preserve the
+/// same chain-bound signature bytes and the preview's immutable fields.
+pub struct RecordStepSignatureTask<'a> {
+    store: &'a LocalStore,
+}
+
+impl<'a> RecordStepSignatureTask<'a> {
+    pub fn new(store: &'a LocalStore) -> Self {
+        Self { store }
+    }
+
+    /// Execute one RecordStepSignature operation through its declared state
+    /// machine.
+    pub fn record(
         &self,
         digest: BridgeDigest,
         expected_revision: Revision,
         signature: BridgeSignature,
         stage: BridgePreviewSignatureStage,
         now: Timestamp,
-    ) -> ProcessResult<BridgePreviewRecord> {
-        self.apply_proposed(digest, expected_revision, now, |current| {
+    ) -> RecordStepSignatureOutcome {
+        use record_step_signature_flow::{Event, State};
+        let outcome = self.record_outcome(digest, expected_revision, signature, stage, now);
+        let terminal = outcome.terminal_state();
+        let event = match terminal {
+            State::Recorded => Event::Recorded,
+            State::RevisionConflict => Event::RevisionConflict,
+            State::IllegalTransition => Event::IllegalTransition,
+            State::CompareAppend => unreachable!("record operation must terminate"),
+        };
+        let reached = State::CompareAppend
+            .step(event)
+            .expect("declared record cell");
+        debug_assert_eq!(reached, terminal);
+        outcome
+    }
+
+    fn record_outcome(
+        &self,
+        digest: BridgeDigest,
+        expected_revision: Revision,
+        signature: BridgeSignature,
+        stage: BridgePreviewSignatureStage,
+        now: Timestamp,
+    ) -> RecordStepSignatureOutcome {
+        let applied = apply_preview_change(self.store, digest, expected_revision, now, |current| {
             let Some(current) = current else {
                 return Err(unavailable_error());
             };
@@ -171,20 +264,126 @@ impl<'a> BridgePreviewTask<'a> {
                 },
             };
             rebuild(current, next_revision, state)
-        })
+        });
+        match applied {
+            Ok(record) => RecordStepSignatureOutcome::Recorded(record),
+            Err(PreviewApplyError::Change(PreviewChangeFault::Conflict)) => {
+                RecordStepSignatureOutcome::RevisionConflict(
+                    PreviewChangeFault::Conflict.error(),
+                )
+            }
+            Err(PreviewApplyError::Change(fault)) => {
+                RecordStepSignatureOutcome::IllegalTransition(fault.error())
+            }
+            Err(PreviewApplyError::Process(ProcessResult::Completed(_))) => {
+                unreachable!("process failure cannot be completed")
+            }
+            Err(PreviewApplyError::Process(
+                ProcessResult::Refused(error)
+                | ProcessResult::Unavailable(error)
+                | ProcessResult::Failed(error),
+            )) => RecordStepSignatureOutcome::IllegalTransition(error),
+        }
+    }
+}
+
+uniclaviger_kernel::machine! {
+    /// CloseStepPreview operation machine: CompareClose -> Closed /
+    /// RevisionConflict / IllegalTransition. One locked compare-close CAS
+    /// records a terminal outcome at the Host-injected time while preserving
+    /// the preview's immutable fields, queryable signature and terminal-state
+    /// history. Every event maps to a declared terminal and there are no open
+    /// states.
+    pub close_step_preview_flow {
+        initial: CompareClose;
+        states { CompareClose }
+        terminal { Closed, RevisionConflict, IllegalTransition }
+        events { Closed, RevisionConflict, IllegalTransition }
+        open {}
+        transitions {
+            CompareClose {
+                Closed => Closed,
+                RevisionConflict => RevisionConflict,
+                IllegalTransition => IllegalTransition,
+            }
+        }
+    }
+}
+
+/// Typed answer of the single CloseStepPreview operation. `Closed` carries the
+/// stored preview record; `RevisionConflict` and `IllegalTransition` carry the
+/// unchanged safe error classification for the revision CAS conflict and the
+/// remaining terminal-transition refusal conditions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CloseStepPreviewOutcome {
+    Closed(BridgePreviewRecord),
+    RevisionConflict(SafeError),
+    IllegalTransition(SafeError),
+}
+
+impl CloseStepPreviewOutcome {
+    pub fn terminal_state(&self) -> close_step_preview_flow::State {
+        match self {
+            Self::Closed(_) => close_step_preview_flow::State::Closed,
+            Self::RevisionConflict(_) => close_step_preview_flow::State::RevisionConflict,
+            Self::IllegalTransition(_) => close_step_preview_flow::State::IllegalTransition,
+        }
     }
 
-    /// CAS-record a terminal outcome. Failed and unknown outcomes inherit the
-    /// current queryable signature when one exists; confirmation requires a
-    /// previously submitted signature and a chain-bound transaction identity.
-    pub fn outcome(
+    pub fn process_result(&self) -> ProcessResult<BridgePreviewRecord> {
+        match self {
+            Self::Closed(record) => ProcessResult::Completed(record.clone()),
+            Self::RevisionConflict(error) => ProcessResult::Refused(error.clone()),
+            Self::IllegalTransition(error) => classify_claim_error(error.clone()),
+        }
+    }
+}
+
+/// The single CloseStepPreview operation entry. The Host injects the expected
+/// revision and timestamp; the store alone decides the closed,
+/// revision-conflict and illegal-transition outcomes under one lock and CAS.
+pub struct CloseStepPreviewTask<'a> {
+    store: &'a LocalStore,
+}
+
+impl<'a> CloseStepPreviewTask<'a> {
+    pub fn new(store: &'a LocalStore) -> Self {
+        Self { store }
+    }
+
+    /// Execute one CloseStepPreview operation through its declared state
+    /// machine.
+    pub fn close(
         &self,
         digest: BridgeDigest,
         expected_revision: Revision,
         outcome: BridgePreviewOutcome,
         now: Timestamp,
-    ) -> ProcessResult<BridgePreviewRecord> {
-        self.apply_proposed(digest, expected_revision, now, |current| {
+    ) -> CloseStepPreviewOutcome {
+        use close_step_preview_flow::{Event, State};
+        let closed = self.close_outcome(digest, expected_revision, outcome, now);
+        let terminal = closed.terminal_state();
+        let event = match terminal {
+            State::Closed => Event::Closed,
+            State::RevisionConflict => Event::RevisionConflict,
+            State::IllegalTransition => Event::IllegalTransition,
+            State::CompareClose => unreachable!("close operation must terminate"),
+        };
+        let reached = State::CompareClose
+            .step(event)
+            .expect("declared close cell");
+        debug_assert_eq!(reached, terminal);
+        closed
+    }
+
+    fn close_outcome(
+        &self,
+        digest: BridgeDigest,
+        expected_revision: Revision,
+        outcome: BridgePreviewOutcome,
+        now: Timestamp,
+    ) -> CloseStepPreviewOutcome {
+        let applied = apply_preview_change(self.store, digest, expected_revision, now, |current| {
             let Some(current) = current else {
                 return Err(unavailable_error());
             };
@@ -211,66 +410,25 @@ impl<'a> BridgePreviewTask<'a> {
                 },
             };
             rebuild(current, next_revision, state)
-        })
-    }
-
-    fn apply_proposed<F>(
-        &self,
-        digest: BridgeDigest,
-        expected_revision: Revision,
-        now: Timestamp,
-        prepare: F,
-    ) -> ProcessResult<BridgePreviewRecord>
-    where
-        F: FnOnce(Option<&BridgePreviewRecord>) -> Result<BridgePreviewRecord, SafeError>,
-    {
-        let dir = match ensure_namespace(self.store, BRIDGE_PREVIEW_NAMESPACE) {
-            Ok(dir) => dir,
-            Err(fault) => return process_write_setup_fault(fault),
-        };
-        let _lock = match acquire_lock(&dir) {
-            Ok(lock) => lock,
-            Err(fault) => return process_write_setup_fault(fault),
-        };
-        let current = match read_preview(&dir, digest) {
-            Ok(current) => current,
-            Err(fault) => return process_fault(fault),
-        };
-        let proposed = match prepare(current.as_ref()) {
-            Ok(proposed) => proposed,
-            Err(error) if error.code == SafeErrorCode::SettingUnreadable => {
-                return ProcessResult::Unavailable(error);
+        });
+        match applied {
+            Ok(record) => CloseStepPreviewOutcome::Closed(record),
+            Err(PreviewApplyError::Change(PreviewChangeFault::Conflict)) => {
+                CloseStepPreviewOutcome::RevisionConflict(
+                    PreviewChangeFault::Conflict.error(),
+                )
             }
-            Err(error) => return ProcessResult::Refused(error),
-        };
-        let next = match validate_change(current.as_ref(), proposed, digest, expected_revision, now)
-        {
-            Ok(next) => next,
-            Err(error) => return ProcessResult::Refused(error),
-        };
-        let bytes = match encode_preview(&next) {
-            Ok(bytes) => bytes,
-            Err(error) => return ProcessResult::Refused(error),
-        };
-        let create_only = current.is_none();
-        match write_atomic(
-            &dir,
-            &preview_file_name(digest),
-            &digest.to_hex(),
-            &bytes,
-            create_only,
-            MAX_PREVIEW_FILE_BYTES,
-        ) {
-            Ok(()) => ProcessResult::Completed(next),
-            Err(WriteFault::Exists) => refused(SafeErrorCode::WriteConflict, PREVIEW_EXISTS),
-            Err(WriteFault::NotPersisted) => ProcessResult::Failed(SafeError::new(
-                SafeErrorCode::WriteNotSubmitted,
-                PREVIEW_NOT_PERSISTED,
-            )),
-            Err(WriteFault::Uncertain) => ProcessResult::Unavailable(SafeError::new(
-                SafeErrorCode::WriteUncertain,
-                PREVIEW_UNCERTAIN,
-            )),
+            Err(PreviewApplyError::Change(fault)) => {
+                CloseStepPreviewOutcome::IllegalTransition(fault.error())
+            }
+            Err(PreviewApplyError::Process(ProcessResult::Completed(_))) => {
+                unreachable!("process failure cannot be completed")
+            }
+            Err(PreviewApplyError::Process(
+                ProcessResult::Refused(error)
+                | ProcessResult::Unavailable(error)
+                | ProcessResult::Failed(error),
+            )) => CloseStepPreviewOutcome::IllegalTransition(error),
         }
     }
 }
@@ -647,54 +805,137 @@ fn encode_preview(record: &BridgePreviewRecord) -> Result<Vec<u8>, SafeError> {
     Ok(bytes)
 }
 
+#[derive(Clone, Copy)]
+enum PreviewChangeFault {
+    InvalidRecord,
+    Conflict,
+    Exists,
+    Backwards,
+    Expired,
+    ClockOrder,
+    InvalidTransition,
+}
+
+impl PreviewChangeFault {
+    fn error(self) -> SafeError {
+        match self {
+            Self::InvalidRecord => invalid_record(),
+            Self::Conflict => SafeError::new(SafeErrorCode::WriteConflict, PREVIEW_CONFLICT),
+            Self::Exists => SafeError::new(SafeErrorCode::WriteConflict, PREVIEW_EXISTS),
+            Self::Backwards => {
+                SafeError::new(SafeErrorCode::ContractViolation, PREVIEW_BACKWARDS)
+            }
+            Self::Expired => SafeError::new(SafeErrorCode::ContractViolation, PREVIEW_EXPIRED),
+            Self::ClockOrder => {
+                SafeError::new(SafeErrorCode::ContractViolation, PREVIEW_CLOCK_ORDER)
+            }
+            Self::InvalidTransition => invalid_transition(),
+        }
+    }
+}
+
+enum PreviewApplyError {
+    Process(ProcessResult<BridgePreviewRecord>),
+    Change(PreviewChangeFault),
+}
+
+fn apply_preview_change<F>(
+    store: &LocalStore,
+    digest: BridgeDigest,
+    expected_revision: Revision,
+    now: Timestamp,
+    prepare: F,
+) -> Result<BridgePreviewRecord, PreviewApplyError>
+where
+    F: FnOnce(Option<&BridgePreviewRecord>) -> Result<BridgePreviewRecord, SafeError>,
+{
+    let dir = match ensure_namespace(store, BRIDGE_PREVIEW_NAMESPACE) {
+        Ok(dir) => dir,
+        Err(fault) => return Err(PreviewApplyError::Process(process_write_setup_fault(fault))),
+    };
+    let _lock = match acquire_lock(&dir) {
+        Ok(lock) => lock,
+        Err(fault) => return Err(PreviewApplyError::Process(process_write_setup_fault(fault))),
+    };
+    let current = match read_preview(&dir, digest) {
+        Ok(current) => current,
+        Err(fault) => return Err(PreviewApplyError::Process(process_fault(fault))),
+    };
+    let proposed = match prepare(current.as_ref()) {
+        Ok(proposed) => proposed,
+        Err(error) if error.code == SafeErrorCode::SettingUnreadable => {
+            return Err(PreviewApplyError::Process(ProcessResult::Unavailable(error)));
+        }
+        Err(error) => return Err(PreviewApplyError::Process(ProcessResult::Refused(error))),
+    };
+    let next = match validate_change(current.as_ref(), proposed, digest, expected_revision, now) {
+        Ok(next) => next,
+        Err(fault) => return Err(PreviewApplyError::Change(fault)),
+    };
+    let bytes = match encode_preview(&next) {
+        Ok(bytes) => bytes,
+        Err(error) => return Err(PreviewApplyError::Process(ProcessResult::Refused(error))),
+    };
+    let create_only = current.is_none();
+    match write_atomic(
+        &dir,
+        &preview_file_name(digest),
+        &digest.to_hex(),
+        &bytes,
+        create_only,
+        MAX_PREVIEW_FILE_BYTES,
+    ) {
+        Ok(()) => Ok(next),
+        Err(WriteFault::Exists) => Err(PreviewApplyError::Change(PreviewChangeFault::Exists)),
+        Err(WriteFault::NotPersisted) => Err(PreviewApplyError::Process(ProcessResult::Failed(
+            SafeError::new(SafeErrorCode::WriteNotSubmitted, PREVIEW_NOT_PERSISTED),
+        ))),
+        Err(WriteFault::Uncertain) => Err(PreviewApplyError::Process(
+            ProcessResult::Unavailable(SafeError::new(
+                SafeErrorCode::WriteUncertain,
+                PREVIEW_UNCERTAIN,
+            )),
+        )),
+    }
+}
+
 fn validate_change(
     current: Option<&BridgePreviewRecord>,
     proposed: BridgePreviewRecord,
     digest: BridgeDigest,
     expected_revision: Revision,
     now: Timestamp,
-) -> Result<BridgePreviewRecord, SafeError> {
+) -> Result<BridgePreviewRecord, PreviewChangeFault> {
     if proposed.digest() != digest {
-        return Err(invalid_record());
+        return Err(PreviewChangeFault::InvalidRecord);
     }
     match current {
         None => {
             if expected_revision != Revision::INITIAL || proposed.revision() != Revision::INITIAL {
-                return Err(SafeError::new(
-                    SafeErrorCode::WriteConflict,
-                    PREVIEW_CONFLICT,
-                ));
+                return Err(PreviewChangeFault::Conflict);
             }
             if !matches!(proposed.state(), BridgePreviewState::Available) {
-                return Err(invalid_record());
+                return Err(PreviewChangeFault::InvalidRecord);
             }
             if now < proposed.issued_at() {
-                return Err(SafeError::new(
-                    SafeErrorCode::ContractViolation,
-                    PREVIEW_BACKWARDS,
-                ));
+                return Err(PreviewChangeFault::Backwards);
             }
             if now >= proposed.expires_at() {
-                return Err(SafeError::new(
-                    SafeErrorCode::ContractViolation,
-                    PREVIEW_EXPIRED,
-                ));
+                return Err(PreviewChangeFault::Expired);
             }
             Ok(proposed)
         }
         Some(current) => {
             if expected_revision != current.revision() {
-                return Err(SafeError::new(
-                    SafeErrorCode::WriteConflict,
-                    PREVIEW_CONFLICT,
-                ));
+                return Err(PreviewChangeFault::Conflict);
             }
             if matches!(proposed.state(), BridgePreviewState::Available) {
-                return Err(SafeError::new(SafeErrorCode::WriteConflict, PREVIEW_EXISTS));
+                return Err(PreviewChangeFault::Exists);
             }
-            let expected_next = next_revision(current.revision())?;
+            let expected_next =
+                next_revision(current.revision()).map_err(|_| PreviewChangeFault::InvalidRecord)?;
             if proposed.revision() != expected_next {
-                return Err(invalid_record());
+                return Err(PreviewChangeFault::InvalidRecord);
             }
             if proposed.digest() != current.digest()
                 || proposed.schema_version() != current.schema_version()
@@ -712,30 +953,21 @@ fn validate_change(
                 || proposed.issued_at() != current.issued_at()
                 || proposed.expires_at() != current.expires_at()
             {
-                return Err(invalid_record());
+                return Err(PreviewChangeFault::InvalidRecord);
             }
             if now < current.issued_at() {
-                return Err(SafeError::new(
-                    SafeErrorCode::ContractViolation,
-                    PREVIEW_BACKWARDS,
-                ));
+                return Err(PreviewChangeFault::Backwards);
             }
             if let Some(previous_timestamp) = state_timestamp(current.state()) {
                 if now < previous_timestamp {
-                    return Err(SafeError::new(
-                        SafeErrorCode::ContractViolation,
-                        PREVIEW_CLOCK_ORDER,
-                    ));
+                    return Err(PreviewChangeFault::ClockOrder);
                 }
             }
             if matches!(current.state(), BridgePreviewState::Available)
                 && matches!(proposed.state(), BridgePreviewState::Claimed { .. })
                 && now >= current.expires_at()
             {
-                return Err(SafeError::new(
-                    SafeErrorCode::ContractViolation,
-                    PREVIEW_EXPIRED,
-                ));
+                return Err(PreviewChangeFault::Expired);
             }
             validate_transition(current, &proposed, now)?;
             Ok(proposed)
@@ -747,8 +979,8 @@ fn validate_transition(
     current: &BridgePreviewRecord,
     proposed: &BridgePreviewRecord,
     now: Timestamp,
-) -> Result<(), SafeError> {
-    let invalid = invalid_transition;
+) -> Result<(), PreviewChangeFault> {
+    let invalid = || PreviewChangeFault::InvalidTransition;
     let current_signature = state_signature(current.state());
     match (current.state(), proposed.state()) {
         (BridgePreviewState::Available, BridgePreviewState::Superseded { superseded_at }) => {
@@ -1006,6 +1238,7 @@ pub(crate) fn supersede_preview_record(
                 },
             )
         })
+        .map_err(|_| PreviewChangeFault::InvalidRecord)
         .and_then(|proposed| {
             validate_change(
                 Some(&current),
@@ -1016,7 +1249,7 @@ pub(crate) fn supersede_preview_record(
             )
         }) {
         Ok(next) => next,
-        Err(error) => return ProcessResult::Refused(error),
+        Err(fault) => return ProcessResult::Refused(fault.error()),
     };
     let bytes = match encode_preview(&next) {
         Ok(bytes) => bytes,

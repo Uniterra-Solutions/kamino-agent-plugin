@@ -22,9 +22,11 @@ use uniclaviger_data::shapes::{
 use uniclaviger_data::write::SignatureBytes;
 use uniclaviger_store::{
     BridgePreviewOutcome, BridgePreviewSignatureStage, BridgePreviewTask, BridgeRecordTask,
-    ClaimStepPreviewOutcome, ClaimStepPreviewTask, LocalStore, StoreWriteTask,
+    ClaimStepPreviewOutcome, ClaimStepPreviewTask, CloseStepPreviewOutcome,
+    CloseStepPreviewTask, LocalStore, RecordStepProgressTask,
+    RecordStepSignatureOutcome, RecordStepSignatureTask, StoreWriteTask,
     SupersedeStepPreviewOutcome, SupersedeStepPreviewRefusal, SupersedeStepPreviewTask,
-    claim_step_preview_flow,
+    claim_step_preview_flow, record_step_progress_flow,
 };
 
 const ISSUED: i64 = 1_000_000;
@@ -558,14 +560,37 @@ fn assert_not_completed_record(result: ProcessResult<BridgeTransferRecord>) {
     );
 }
 
-fn assert_refused_preview(result: ProcessResult<BridgePreviewRecord>, code: SafeErrorCode) {
-    match result {
+trait PreviewResultExt {
+    fn into_process_result(self) -> ProcessResult<BridgePreviewRecord>;
+}
+
+impl PreviewResultExt for ProcessResult<BridgePreviewRecord> {
+    fn into_process_result(self) -> ProcessResult<BridgePreviewRecord> {
+        self
+    }
+}
+
+impl PreviewResultExt for RecordStepSignatureOutcome {
+    fn into_process_result(self) -> ProcessResult<BridgePreviewRecord> {
+        self.process_result()
+    }
+}
+
+impl PreviewResultExt for CloseStepPreviewOutcome {
+    fn into_process_result(self) -> ProcessResult<BridgePreviewRecord> {
+        self.process_result()
+    }
+}
+
+fn assert_refused_preview(result: impl PreviewResultExt, code: SafeErrorCode) {
+    match result.into_process_result() {
         ProcessResult::Refused(error) => assert_eq!(error.code, code),
         other => panic!("expected refusal with {code:?}, got {other:?}"),
     }
 }
 
-fn assert_not_completed_preview(result: ProcessResult<BridgePreviewRecord>) {
+fn assert_not_completed_preview(result: impl PreviewResultExt) {
+    let result = result.into_process_result();
     assert!(
         !matches!(result, ProcessResult::Completed(_)),
         "preview operation must not be accepted: {result:?}"
@@ -1279,14 +1304,14 @@ fn preview_create_claim_signature_outcome_and_reopen() {
     let other_sig = signature_for(route, BridgeWriteStep::Burn, 0x5b);
 
     // Wrong order, revision, signature and backwards clock fail while claimed.
-    assert_not_completed_preview(reopened_task.record_signature(
+    assert_not_completed_preview(RecordStepSignatureTask::new(&reopened).record(
         d,
         Revision(1),
         sig.clone(),
         BridgePreviewSignatureStage::Frozen,
         now(NOW + 100),
     ));
-    assert_not_completed_preview(reopened_task.outcome(
+    assert_not_completed_preview(CloseStepPreviewTask::new(&reopened).close(
         d,
         Revision(1),
         BridgePreviewOutcome::Confirmed {
@@ -1295,7 +1320,7 @@ fn preview_create_claim_signature_outcome_and_reopen() {
         now(NOW + 100),
     ));
     assert_refused_preview(
-        reopened_task.record_signature(
+        RecordStepSignatureTask::new(&reopened).record(
             d,
             Revision(1),
             sig.clone(),
@@ -1305,7 +1330,7 @@ fn preview_create_claim_signature_outcome_and_reopen() {
         SafeErrorCode::ContractViolation,
     );
     assert_refused_preview(
-        reopened_task.record_signature(
+        RecordStepSignatureTask::new(&reopened).record(
             d,
             Revision::INITIAL,
             sig.clone(),
@@ -1315,54 +1340,54 @@ fn preview_create_claim_signature_outcome_and_reopen() {
         SafeErrorCode::WriteConflict,
     );
 
-    let signed = match reopened_task.record_signature(
+    let signed = match RecordStepSignatureTask::new(&reopened).record(
         d,
         Revision(1),
         sig.clone(),
         BridgePreviewSignatureStage::SignedVerified,
         now(NOW + 100),
     ) {
-        ProcessResult::Completed(record) => record,
+        RecordStepSignatureOutcome::Recorded(record) => record,
         other => panic!("signed stage failed: {other:?}"),
     };
     assert_eq!(signed.revision(), Revision(2));
-    assert_not_completed_preview(reopened_task.record_signature(
+    assert_not_completed_preview(RecordStepSignatureTask::new(&reopened).record(
         d,
         Revision(2),
         sig.clone(),
         BridgePreviewSignatureStage::SignedVerified,
         now(NOW + 150),
     ));
-    assert_not_completed_preview(reopened_task.record_signature(
+    assert_not_completed_preview(RecordStepSignatureTask::new(&reopened).record(
         d,
         Revision(2),
         other_sig.clone(),
         BridgePreviewSignatureStage::Frozen,
         now(NOW + 150),
     ));
-    let frozen = match reopened_task.record_signature(
+    let frozen = match RecordStepSignatureTask::new(&reopened).record(
         d,
         Revision(2),
         sig.clone(),
         BridgePreviewSignatureStage::Frozen,
         now(NOW + 200),
     ) {
-        ProcessResult::Completed(record) => record,
+        RecordStepSignatureOutcome::Recorded(record) => record,
         other => panic!("frozen stage failed: {other:?}"),
     };
     assert_eq!(frozen.revision(), Revision(3));
-    let submitted = match reopened_task.record_signature(
+    let submitted = match RecordStepSignatureTask::new(&reopened).record(
         d,
         Revision(3),
         sig.clone(),
         BridgePreviewSignatureStage::Submitted,
         now(NOW + 300),
     ) {
-        ProcessResult::Completed(record) => record,
+        RecordStepSignatureOutcome::Recorded(record) => record,
         other => panic!("submitted stage failed: {other:?}"),
     };
     assert_eq!(submitted.revision(), Revision(4));
-    let confirmed = match reopened_task.outcome(
+    let confirmed = match CloseStepPreviewTask::new(&reopened).close(
         d,
         Revision(4),
         BridgePreviewOutcome::Confirmed {
@@ -1370,7 +1395,7 @@ fn preview_create_claim_signature_outcome_and_reopen() {
         },
         now(NOW + 400),
     ) {
-        ProcessResult::Completed(record) => record,
+        CloseStepPreviewOutcome::Closed(record) => record,
         other => panic!("confirmed outcome failed: {other:?}"),
     };
     assert_eq!(confirmed.revision(), Revision(5));
@@ -1384,13 +1409,13 @@ fn preview_create_claim_signature_outcome_and_reopen() {
 
     // Terminal states reject every further mutation.
     let terminal = fs::read(&file).unwrap();
-    assert_not_completed_preview(reopened_task.outcome(
+    assert_not_completed_preview(CloseStepPreviewTask::new(&reopened).close(
         d,
         Revision(5),
         BridgePreviewOutcome::Unknown,
         now(NOW + 500),
     ));
-    assert_not_completed_preview(reopened_task.record_signature(
+    assert_not_completed_preview(RecordStepSignatureTask::new(&reopened).record(
         d,
         Revision(5),
         sig.clone(),
@@ -1430,7 +1455,7 @@ fn preview_cross_step_reuse_expiry_and_unknown_retention() {
             claimed_at: now(NOW),
         },
     );
-    assert_not_completed_preview(task.run(receive_same_digest, Revision::INITIAL, now(NOW)));
+    assert_not_completed_preview(task.create(&receive_same_digest, Revision::INITIAL, now(NOW)));
     let other_transfer = preview_record(
         d,
         "transfer-other",
@@ -1440,7 +1465,7 @@ fn preview_cross_step_reuse_expiry_and_unknown_retention() {
             claimed_at: now(NOW),
         },
     );
-    assert_not_completed_preview(task.run(other_transfer, Revision::INITIAL, now(NOW)));
+    assert_not_completed_preview(task.create(&other_transfer, Revision::INITIAL, now(NOW)));
     let duplicate_receive = preview_record(
         d,
         "transfer-cross",
@@ -1540,32 +1565,32 @@ fn preview_cross_step_reuse_expiry_and_unknown_retention() {
         ClaimStepPreviewOutcome::Claimed(_)
     ));
     assert!(matches!(
-        task.record_signature(
+        RecordStepSignatureTask::new(&store).record(
             unknown_digest,
             Revision(1),
             sig.clone(),
             BridgePreviewSignatureStage::SignedVerified,
             now(NOW + 100),
         ),
-        ProcessResult::Completed(_)
+        RecordStepSignatureOutcome::Recorded(_)
     ));
     assert!(matches!(
-        task.record_signature(
+        RecordStepSignatureTask::new(&store).record(
             unknown_digest,
             Revision(2),
             sig.clone(),
             BridgePreviewSignatureStage::Frozen,
             now(NOW + 200),
         ),
-        ProcessResult::Completed(_)
+        RecordStepSignatureOutcome::Recorded(_)
     ));
-    let unknown = match task.outcome(
+    let unknown = match CloseStepPreviewTask::new(&store).close(
         unknown_digest,
         Revision(3),
         BridgePreviewOutcome::Unknown,
         now(NOW + 300),
     ) {
-        ProcessResult::Completed(record) => record,
+        CloseStepPreviewOutcome::Closed(record) => record,
         other => panic!("unknown outcome failed: {other:?}"),
     };
     assert!(matches!(
@@ -1581,13 +1606,13 @@ fn preview_cross_step_reuse_expiry_and_unknown_retention() {
     };
     assert_eq!(retained, unknown);
     assert!(preview_path(&temp.path, unknown_digest).exists());
-    assert_not_completed_preview(task.outcome(
+    assert_not_completed_preview(CloseStepPreviewTask::new(&store).close(
         unknown_digest,
         Revision(4),
         BridgePreviewOutcome::Failed,
         now(NOW + 400),
     ));
-    assert_not_completed_preview(task.outcome(
+    assert_not_completed_preview(CloseStepPreviewTask::new(&store).close(
         unknown_digest,
         Revision(4),
         BridgePreviewOutcome::Confirmed {
@@ -1638,13 +1663,13 @@ fn preview_cross_step_reuse_expiry_and_unknown_retention() {
         ),
         ClaimStepPreviewOutcome::Claimed(_)
     ));
-    let failed = match task.outcome(
+    let failed = match CloseStepPreviewTask::new(&store).close(
         failed_digest,
         Revision(1),
         BridgePreviewOutcome::Failed,
         now(NOW + 100),
     ) {
-        ProcessResult::Completed(record) => record,
+        CloseStepPreviewOutcome::Closed(record) => record,
         other => panic!("failed outcome failed: {other:?}"),
     };
     assert!(matches!(
@@ -2006,7 +2031,7 @@ fn bridge_tasks_connect_only_by_checked_transfer_id_and_step_digest() {
             claimed_at: now(NOW + 100),
         },
     );
-    assert_not_completed_preview(preview_task.run(wrong_transfer, Revision(1), now(NOW + 100)));
+    assert_not_completed_preview(preview_task.create(&wrong_transfer, Revision(1), now(NOW + 100)));
     // Missing record for a different id stays unavailable, never guessed.
     assert!(matches!(
         record_task.load(&transfer_id("transfer-missing"), now(NOW)),
@@ -2428,8 +2453,8 @@ fn pointer_replacement_refuses_claimed_signed_broadcast_unknown_and_fact_mismatc
             (4, BridgePreviewSignatureStage::Submitted, NOW + 400),
         ] {
             if target_level >= stage_level {
-                current = preview_task
-                    .record_signature(preview_digest, revision, sig.clone(), stage, now(at))
+                current = RecordStepSignatureTask::new(&store)
+                    .record(preview_digest, revision, sig.clone(), stage, now(at))
                     .completed()
                     .unwrap();
                 revision = current.revision();
@@ -2438,8 +2463,8 @@ fn pointer_replacement_refuses_claimed_signed_broadcast_unknown_and_fact_mismatc
         if target_level == 5 {
             match &state {
                 BridgePreviewState::Unknown { .. } => {
-                    current = preview_task
-                        .outcome(
+                    current = CloseStepPreviewTask::new(&store)
+                        .close(
                             preview_digest,
                             revision,
                             BridgePreviewOutcome::Unknown,
@@ -2449,8 +2474,8 @@ fn pointer_replacement_refuses_claimed_signed_broadcast_unknown_and_fact_mismatc
                         .unwrap();
                 }
                 BridgePreviewState::Confirmed { .. } => {
-                    current = preview_task
-                        .outcome(
+                    current = CloseStepPreviewTask::new(&store)
+                        .close(
                             preview_digest,
                             revision,
                             BridgePreviewOutcome::Confirmed {
@@ -2730,12 +2755,35 @@ impl CompletedExt for ProcessResult<BridgePreviewRecord> {
     }
 }
 
+impl CompletedExt for RecordStepSignatureOutcome {
+    fn completed(self) -> Option<BridgePreviewRecord> {
+        match self {
+            RecordStepSignatureOutcome::Recorded(record) => Some(record),
+            _ => None,
+        }
+    }
+}
+
+impl CompletedExt for CloseStepPreviewOutcome {
+    fn completed(self) -> Option<BridgePreviewRecord> {
+        match self {
+            CloseStepPreviewOutcome::Closed(record) => Some(record),
+            _ => None,
+        }
+    }
+}
+
 #[test]
 fn preview_supersede_is_immutable_history_transition_only() {
     let temp = TempDir::new("preview-superseded");
     let store = temp.store();
     let task = BridgePreviewTask::new(&store);
+    let record_task = BridgeRecordTask::new(&store);
+    let supersede_task = SupersedeStepPreviewTask::new(&store);
     let d = digest(0x7a);
+    let new_d = digest(0x7b);
+    let fail_time_d = digest(0x7c);
+    let fail_revision_d = digest(0x7d);
     let available = preview_record(
         d,
         "transfer-preview-superseded",
@@ -2747,48 +2795,101 @@ fn preview_supersede_is_immutable_history_transition_only() {
         task.create(&available, Revision::INITIAL, now(NOW)),
         ProcessResult::Completed(available.clone())
     );
-    let file = preview_path(&temp.path, d);
-    let before_bytes = fs::read(&file).unwrap();
-    let superseded = available
-        .with_state(
-            Revision(1),
-            BridgePreviewState::Superseded {
-                superseded_at: now(NOW + 100),
-            },
+    for byte in [0x7bu8, 0x7c, 0x7d] {
+        let preview = preview_record(
+            digest(byte),
+            "transfer-preview-superseded",
+            BridgeWriteStep::Burn,
+            Revision::INITIAL,
+            BridgePreviewState::Available,
+        );
+        assert_eq!(
+            task.create(&preview, Revision::INITIAL, now(NOW)),
+            ProcessResult::Completed(preview)
+        );
+    }
+    let initial_record = record_for_preview(&available);
+    assert_eq!(
+        record_task.run(initial_record.clone(), Revision::INITIAL, now(NOW)),
+        ProcessResult::Completed(initial_record.clone())
+    );
+    let proposal_for = |new_d: BridgeDigest, updated_at: i64| {
+        let new_burn = BridgeStepRecord::with_pointer(
+            BridgeWriteStep::Burn,
+            BridgeStepState::Simulated,
+            None,
+            Some(new_d),
+            Revision::INITIAL,
+            Revision::INITIAL,
+            vec![BridgePreviewReference::new(d, Revision::INITIAL)],
         )
         .unwrap();
-    // Stale revision or timestamp conflict never rewrites preview bytes.
-    assert_refused_preview(
-        task.run(superseded.clone(), Revision::INITIAL, now(NOW + 101)),
+        initial_record
+            .with_step_record(new_burn, now(updated_at))
+            .unwrap()
+    };
+    let file = preview_path(&temp.path, d);
+    let before_bytes = fs::read(&file).unwrap();
+    // Stale revision or timestamp conflict never rewrites the old preview
+    // bytes.
+    assert_refused_record(
+        supersede_task
+            .commit(
+                proposal_for(fail_time_d, NOW + 100),
+                Revision(1),
+                Revision(2),
+                BridgeWriteStep::Burn,
+                now(NOW + 101),
+            )
+            .process_result(),
         SafeErrorCode::ContractViolation,
     );
-    assert_refused_preview(
-        task.run(superseded.clone(), Revision(1), now(NOW + 100)),
+    assert_refused_record(
+        supersede_task
+            .commit(
+                proposal_for(fail_revision_d, NOW + 100),
+                Revision(0),
+                Revision(2),
+                BridgeWriteStep::Burn,
+                now(NOW + 100),
+            )
+            .process_result(),
         SafeErrorCode::WriteConflict,
     );
     assert_eq!(fs::read(&file).unwrap(), before_bytes);
-    let stored = match task.run(superseded, Revision::INITIAL, now(NOW + 100)) {
-        ProcessResult::Completed(record) => record,
+    let stored = match supersede_task.commit(
+        proposal_for(new_d, NOW + 100),
+        Revision(1),
+        Revision(2),
+        BridgeWriteStep::Burn,
+        now(NOW + 100),
+    ) {
+        SupersedeStepPreviewOutcome::Superseded(record) => record,
         other => panic!("supersede failed: {other:?}"),
     };
-    assert_eq!(stored.revision(), Revision(1));
+    assert_eq!(stored.burn().record_revision(), Revision(2));
+    let superseded = match task.load(d, now(NOW + 100)) {
+        ProcessResult::Completed(record) => record,
+        other => panic!("superseded preview load failed: {other:?}"),
+    };
+    assert_eq!(superseded.revision(), Revision(1));
     assert!(matches!(
-        stored.state(),
+        superseded.state(),
         BridgePreviewState::Superseded { superseded_at } if *superseded_at == now(NOW + 100)
     ));
     // Content, digest, facts, expiry and identity are unchanged.
-    assert_eq!(stored.digest(), available.digest());
-    assert_eq!(stored.canonical_payload(), available.canonical_payload());
-    assert_eq!(stored.issued_at(), available.issued_at());
-    assert_eq!(stored.expires_at(), available.expires_at());
-    assert_eq!(stored.nonce(), available.nonce());
-    assert_eq!(stored.transfer_id(), available.transfer_id());
-    assert_eq!(stored.step(), available.step());
+    assert_eq!(superseded.digest(), available.digest());
+    assert_eq!(superseded.canonical_payload(), available.canonical_payload());
+    assert_eq!(superseded.issued_at(), available.issued_at());
+    assert_eq!(superseded.expires_at(), available.expires_at());
+    assert_eq!(superseded.nonce(), available.nonce());
+    assert_eq!(superseded.transfer_id(), available.transfer_id());
+    assert_eq!(superseded.step(), available.step());
     // Superseded history stays readable beyond expiry but cannot be claimed or
     // mutated further.
     assert_eq!(
         BridgePreviewTask::new(&LocalStore::new(&temp.path)).load(d, now(EXPIRES + 60_000)),
-        ProcessResult::Completed(stored.clone())
+        ProcessResult::Completed(superseded.clone())
     );
     let claim_record = record_for_preview(&available);
     assert_not_completed_preview(
@@ -2796,7 +2897,7 @@ fn preview_supersede_is_immutable_history_transition_only() {
             .claim(&claim_record, BridgeWriteStep::Burn, d, Revision(1), now(NOW + 200))
             .process_result(),
     );
-    assert_not_completed_preview(task.outcome(
+    assert_not_completed_preview(CloseStepPreviewTask::new(&store).close(
         d,
         Revision(1),
         BridgePreviewOutcome::Failed,
@@ -2956,4 +3057,61 @@ fn legacy_record_load_write_path_sanitizes_and_new_record_does_not_rewrite() {
         ProcessResult::Completed((Revision(1), new_clean))
     );
     assert_eq!(fs::read(&new_path).unwrap(), bytes_before);
+}
+
+#[test]
+fn record_step_progress_is_the_single_typed_store_progress_cas() {
+    let temp = TempDir::new("record-progress");
+    let store = temp.store();
+    let record_task = BridgeRecordTask::new(&store);
+    let progress_task = RecordStepProgressTask::new(&store);
+    let id = transfer_id("transfer-progress");
+    let initial = initial_record(id.as_str(), NOW);
+    let missing = progress_task.record(initial.clone(), Revision::INITIAL, now(NOW));
+    assert_eq!(
+        missing.terminal_state(),
+        record_step_progress_flow::State::IllegalTransition
+    );
+    assert!(matches!(
+        missing.process_result(),
+        ProcessResult::Unavailable(error) if error.code == SafeErrorCode::SettingUnreadable
+    ));
+    assert_eq!(
+        record_task.run(initial.clone(), Revision::INITIAL, now(NOW)),
+        ProcessResult::Completed(initial.clone())
+    );
+    let file = record_path(&temp.path, id.as_str());
+    let updated = record_with_facts(id.as_str(), legacy_facts(), NOW + 10);
+    let recorded = progress_task.record(updated.clone(), Revision(1), now(NOW + 10));
+    assert_eq!(
+        recorded.terminal_state(),
+        record_step_progress_flow::State::Recorded
+    );
+    assert_eq!(recorded.process_result(), ProcessResult::Completed(updated.clone()));
+    assert_eq!(
+        record_task.load(&id, now(NOW + 10)),
+        ProcessResult::Completed((Revision(2), updated.clone()))
+    );
+    let bytes = fs::read(&file).unwrap();
+    let stale = progress_task.record(
+        record_with_facts(id.as_str(), legacy_facts(), NOW + 20),
+        Revision(1),
+        now(NOW + 20),
+    );
+    assert_eq!(
+        stale.terminal_state(),
+        record_step_progress_flow::State::RevisionConflict
+    );
+    assert_refused_record(stale.process_result(), SafeErrorCode::WriteConflict);
+    let invalid = progress_task.record(
+        record_with_facts(id.as_str(), Vec::new(), NOW + 20),
+        Revision(2),
+        now(NOW + 20),
+    );
+    assert_eq!(
+        invalid.terminal_state(),
+        record_step_progress_flow::State::IllegalTransition
+    );
+    assert_refused_record(invalid.process_result(), SafeErrorCode::ContractViolation);
+    assert_eq!(fs::read(&file).unwrap(), bytes);
 }
