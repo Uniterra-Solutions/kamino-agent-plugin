@@ -11,6 +11,7 @@ use uniclaviger_cctp::{
     BindMessageInput, BindMessageTask, IrisAttestationRequest, IrisAttestationResultClass,
     VerifyProofInput, VerifyProofTask,
 };
+use uniclaviger_component_bridge_transfer::task::ClaimStepPreviewAnswer;
 use uniclaviger_component_bridge_transfer::{
     BridgeExecutionAuthority, BridgeRequestMode, BridgeResumePlan, BridgeTaskRequirement,
     BridgeTaskStep, BridgeTransferTask,
@@ -43,7 +44,8 @@ use uniclaviger_solana_cctp::{
 };
 use uniclaviger_store::{
     BridgePreviewOutcome, BridgePreviewSignatureStage, BridgePreviewTask, BridgeRecordTask,
-    SupersedeStepPreviewOutcome, SupersedeStepPreviewRefusal, SupersedeStepPreviewTask,
+    ClaimStepPreviewOutcome, ClaimStepPreviewTask, SupersedeStepPreviewOutcome,
+    SupersedeStepPreviewRefusal, SupersedeStepPreviewTask,
 };
 use uniclaviger_terminal::{BridgeCommandInput, BridgeExecutionMode, ParsedBridgeCommand};
 use uniclaviger_tx_submit::{
@@ -405,20 +407,15 @@ fn load_preview_store(
     )
 }
 
-fn claim_preview_store(
-    deps: &BridgeDependencies<'_>,
-    digest: BridgeDigest,
-    expected_revision: Revision,
-    now: Timestamp,
-) -> Result<BridgePreviewRecord, BridgeError> {
-    match BridgePreviewTask::new(&deps.store).claim(digest, expected_revision, now) {
-        ProcessResult::Completed(record) => Ok(record),
-        _ => Err(bridge_error(
-            BridgeErrorCode::PreviewConsumed,
-            BridgeStage::Confirm,
-            false,
-            "the preview was already claimed or is unavailable; re-simulate a fresh preview",
-        )),
+fn claim_step_preview_answer(outcome: ClaimStepPreviewOutcome) -> ClaimStepPreviewAnswer {
+    match outcome {
+        ClaimStepPreviewOutcome::Claimed(record) => ClaimStepPreviewAnswer::Claimed(record),
+        ClaimStepPreviewOutcome::AlreadyClaimed(_) => ClaimStepPreviewAnswer::AlreadyClaimed,
+        ClaimStepPreviewOutcome::ExpiredAtClaim(_) => ClaimStepPreviewAnswer::ExpiredAtClaim,
+        ClaimStepPreviewOutcome::StalePointer(_) => ClaimStepPreviewAnswer::StalePointer,
+        ClaimStepPreviewOutcome::PointerMismatch(_) => ClaimStepPreviewAnswer::PointerMismatch,
+        ClaimStepPreviewOutcome::RevisionConflict(_) => ClaimStepPreviewAnswer::RevisionConflict,
+        ClaimStepPreviewOutcome::IllegalTransition(_) => ClaimStepPreviewAnswer::IllegalTransition,
     }
 }
 
@@ -2757,16 +2754,27 @@ fn execute_task(
                         digest: pd,
                         expected_revision,
                     } => {
-                        let claimed = claim_preview_store(deps, pd, expected_revision, current_now);
-                        match claimed {
-                            Ok(claimed) => {
-                                preview_revision = Some(claimed.revision());
-                                next = task.claim_preview(true, current_now)?;
+                        let outcome = ClaimStepPreviewTask::new(&deps.store).claim(
+                            task.record(),
+                            step,
+                            pd,
+                            expected_revision,
+                            current_now,
+                        );
+                        let claimed_revision = match &outcome {
+                            ClaimStepPreviewOutcome::Claimed(record) => Some(record.revision()),
+                            _ => None,
+                        };
+                        let answer = claim_step_preview_answer(outcome);
+                        match claimed_revision {
+                            Some(preview_rev) => {
+                                preview_revision = Some(preview_rev);
+                                next = task.claim_preview(answer, current_now)?;
                                 let updated = task.record().clone();
                                 save_record_cas(deps, revision, updated)?;
                             }
-                            Err(_) => {
-                                next = task.claim_preview(false, current_now)?;
+                            None => {
+                                next = task.claim_preview(answer, current_now)?;
                             }
                         }
                     }

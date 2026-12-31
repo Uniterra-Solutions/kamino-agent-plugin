@@ -11,7 +11,9 @@ use uniclaviger_data::write::SignatureBytes;
 use uniclaviger_evm::{
     DecodeTransactionInput, DecodeTransactionTask, DecodedEvmTransaction,
 };
-use uniclaviger_store::{BridgePreviewTask, BridgeRecordTask};
+use uniclaviger_store::{
+    BridgePreviewTask, BridgeRecordTask, ClaimStepPreviewOutcome, ClaimStepPreviewTask,
+};
 
 fn run_argv(h: &mut BridgeHarness, argv: &[String]) -> (u8, String) {
     let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
@@ -1121,9 +1123,19 @@ fn claimed_and_unknown_previews_cannot_be_replaced_by_resimulation() {
     let digest = BridgeDigest::parse_hex(first["confirmationDigest"].as_str().unwrap()).unwrap();
     let transfer_id = BridgeTransferId::parse(first["transferId"].as_str().unwrap()).unwrap();
     let now = h.clock.now();
+    let (_, stored_record) = match BridgeRecordTask::new(&h.root.store()).load(&transfer_id, now) {
+        uniclaviger_data::contracts::ProcessResult::Completed(value) => value,
+        other => panic!("record load failed: {other:?}"),
+    };
     assert!(matches!(
-        BridgePreviewTask::new(&h.root.store()).claim(digest, Revision::INITIAL, now),
-        uniclaviger_data::contracts::ProcessResult::Completed(_)
+        ClaimStepPreviewTask::new(&h.root.store()).claim(
+            &stored_record,
+            BridgeWriteStep::Burn,
+            digest,
+            Revision::INITIAL,
+            now,
+        ),
+        ClaimStepPreviewOutcome::Claimed(_)
     ));
     h.evm.clear_trace();
     h.solana.clear_trace();

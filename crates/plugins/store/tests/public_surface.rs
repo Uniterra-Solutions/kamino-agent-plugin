@@ -161,7 +161,7 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         ("lib.rs", "pub use bridge::{"),
         (
             "lib.rs",
-            "pub use bridge_preview::{BridgePreviewOutcome, BridgePreviewSignatureStage, BridgePreviewTask};",
+            "pub use bridge_preview::{",
         ),
         ("lib.rs", "pub use preview::{"),
         ("lib.rs", "pub enum LoadVersionsOutcome {"),
@@ -320,9 +320,22 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         ("bridge_preview.rs", "pub fn run("),
         ("bridge_preview.rs", "pub fn create("),
         ("bridge_preview.rs", "pub fn load(&self, digest: BridgeDigest, now: Timestamp) -> ProcessResult<BridgePreviewRecord> {"),
-        ("bridge_preview.rs", "pub fn claim("),
         ("bridge_preview.rs", "pub fn record_signature("),
         ("bridge_preview.rs", "pub fn outcome("),
+        ("bridge_preview.rs", "pub claim_step_preview_flow {"),
+        ("bridge_preview.rs", "pub enum ClaimStepPreviewOutcome {"),
+        (
+            "bridge_preview.rs",
+            "pub fn terminal_state(&self) -> claim_step_preview_flow::State {",
+        ),
+        ("bridge_preview.rs", "pub fn error(&self) -> Option<&SafeError> {"),
+        (
+            "bridge_preview.rs",
+            "pub fn process_result(&self) -> ProcessResult<BridgePreviewRecord> {",
+        ),
+        ("bridge_preview.rs", "pub struct ClaimStepPreviewTask<'a> {"),
+        ("bridge_preview.rs", "pub fn new(store: &'a LocalStore) -> Self {"),
+        ("bridge_preview.rs", "pub fn claim("),
     ]
     .into_iter()
     .map(|(file, text)| (file.to_string(), text.to_string()))
