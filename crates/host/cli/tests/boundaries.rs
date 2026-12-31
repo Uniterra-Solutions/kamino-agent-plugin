@@ -253,8 +253,12 @@ fn host_has_no_direct_pure_function_dependency_edges() {
         fs::read_to_string(workspace_root().join("crates/host/cli/src/host/mod.rs")).unwrap();
     // I20d withdrew the legacy v1 HostTasks/RealTaskRunner signer/broadcast
     // pass-through entries; v2 position capabilities stay separated.
-    let host_tasks_trait = &host_mod[host_mod.find("pub trait HostTasks {").expect("HostTasks trait")
-        ..host_mod.find("/// Terminal status of one Host invocation.").expect("trait end")];
+    let host_tasks_trait = &host_mod[host_mod
+        .find("pub trait HostTasks {")
+        .expect("HostTasks trait")
+        ..host_mod
+            .find("/// Terminal status of one Host invocation.")
+            .expect("trait end")];
     for forbidden in [
         "fn signer_identity(",
         "fn sign_message(",
@@ -982,7 +986,8 @@ fn position_management_crates_keep_normal_dependency_direction_and_no_cross_plug
         !write_transaction_cargo.contains("uniclaviger-component-task-contract"),
         "write-transaction must not keep the unused task-contract Cargo edge"
     );
-    let host_cargo = fs::read_to_string(workspace_root().join("crates/host/cli/Cargo.toml")).unwrap();
+    let host_cargo =
+        fs::read_to_string(workspace_root().join("crates/host/cli/Cargo.toml")).unwrap();
     assert!(
         !host_cargo.contains("sha3.workspace = true"),
         "CLI Host must not keep the unused sha3 Cargo edge"
@@ -1809,6 +1814,11 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
     assert!(host_bridge.contains("ExtractSentTask::new("));
     assert!(host_bridge.contains("MatchEventTemplateTask::new("));
     assert!(host_bridge.contains("AssessFeesTask::new("));
+    assert!(host_bridge.contains("PlanBurnTask::new("));
+    assert!(host_bridge.contains("PlanReceiveTask::new("));
+    assert!(host_bridge.contains("CompileTask::new("));
+    assert!(host_bridge.contains("AssembleBurnTask::new("));
+    assert!(host_bridge.contains("AssembleReceiveTask::new("));
     for forbidden in [
         "StoreWriteTask::new(",
         "StoreReadTask::new(",
@@ -1857,6 +1867,11 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
         "SolanaRentEstimate::new(",
         "solana_fee_quote(deps, &owner, 428",
         "solana_fee_quote(deps, &payer, 9",
+        ".plan_burn(",
+        ".plan_receive(",
+        ".compile(&CctpPlan",
+        "assemble_frozen_burn_signed_bytes",
+        "assemble_frozen_signed_bytes",
     ] {
         assert!(
             !host_bridge.contains(forbidden),

@@ -7,6 +7,9 @@
 //! operation (including the v2 position-plan v0 compile and single-signer
 //! verification path).
 //!
+//! The program allowlist is KLend/ComputeBudget/ATA only; bridge CCTP
+//! instructions and programs never enter this position compile path.
+//!
 //! All codec, key-ordering, lookup-table and signature helpers are crate
 //! private. External callers use the task machines and declared boundary types
 //! only:

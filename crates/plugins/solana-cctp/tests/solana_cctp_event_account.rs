@@ -12,9 +12,10 @@ use uniclaviger_data::bridge::*;
 use uniclaviger_data::shapes::WalletAddress;
 use uniclaviger_data::write::SignatureBytes;
 use uniclaviger_solana_cctp::{
-    BurnPlanRequest, CctpPlan, CctpSignerSignature, CheckEventAccountInput,
-    CheckEventAccountOutcome, CheckEventAccountTask, ObservedSolanaAccount, SolanaCctpTask,
-    SolanaFeeQuote,
+    AssembleBurnInput, AssembleBurnOutcome, AssembleBurnTask, BurnPlan, BurnPlanRequest, CctpPlan,
+    CctpSignerSignature, CheckEventAccountInput, CheckEventAccountOutcome, CheckEventAccountTask,
+    CompileInput, CompileOutcome, CompileTask, CompiledCctpTransaction, ObservedSolanaAccount,
+    PlanBurnInput, PlanBurnOutcome, PlanBurnTask, SolanaCctpTask, SolanaFeeQuote,
 };
 
 const USDC_MINT: &str = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
@@ -94,6 +95,47 @@ fn token_account(
     }
 }
 
+fn plan_burn(request: &BurnPlanRequest) -> Result<BurnPlan, BridgeError> {
+    match PlanBurnTask::new().run(PlanBurnInput { request }) {
+        PlanBurnOutcome::Planned(plan) => Ok(plan),
+        PlanBurnOutcome::Rejected(error) => Err(error),
+    }
+}
+
+fn compile(
+    plan: &CctpPlan,
+    recent_blockhash: &str,
+) -> Result<CompiledCctpTransaction, BridgeError> {
+    match CompileTask::new().run(CompileInput {
+        plan,
+        recent_blockhash,
+    }) {
+        CompileOutcome::Compiled(compiled) => Ok(compiled),
+        CompileOutcome::Rejected(error) => Err(error),
+    }
+}
+
+fn assemble_burn(
+    unsigned_message: &uniclaviger_data::write::UnsignedMessage,
+    expected_digest: &uniclaviger_data::write::MessageDigest,
+    owner: &WalletAddress,
+    event_account: &WalletAddress,
+    message_account: &WalletAddress,
+    signatures: &[CctpSignerSignature],
+) -> Result<FrozenSignedBytes, BridgeError> {
+    match AssembleBurnTask::new().run(AssembleBurnInput {
+        unsigned_message,
+        expected_digest,
+        owner,
+        event_account,
+        message_account,
+        signatures,
+    }) {
+        AssembleBurnOutcome::Frozen(envelope) => Ok(envelope),
+        AssembleBurnOutcome::Rejected(error) => Err(error),
+    }
+}
+
 fn burn_request(
     owner: &WalletAddress,
     event: &WalletAddress,
@@ -132,24 +174,23 @@ fn burn_frozen_bytes_bind_both_identities_event_account_and_message_account() {
     let (event_key, event) = key(22);
     let (other_key, other) = key(23);
     let ata = derive_ata(&owner, &wallet(USDC_MINT));
-    let plan = task.plan_burn(&burn_request(&owner, &event, &ata)).unwrap();
-    let compiled = task.compile(&CctpPlan::Burn(plan), BLOCKHASH).unwrap();
+    let plan = plan_burn(&burn_request(&owner, &event, &ata)).unwrap();
+    let compiled = compile(&CctpPlan::Burn(plan), BLOCKHASH).unwrap();
     let message = compiled.unsigned_message().bytes();
     assert_eq!(compiled.required_signers(), &[owner.clone(), event.clone()]);
     let owner_signature = sign(message, &owner_key, &owner);
     let event_signature = sign(message, &event_key, &event);
     let message_account = wallet(MT_PROGRAM);
 
-    let envelope = task
-        .assemble_frozen_burn_signed_bytes(
-            compiled.unsigned_message(),
-            &compiled.message_digest(),
-            &owner,
-            &event,
-            &message_account,
-            &[owner_signature.clone(), event_signature.clone()],
-        )
-        .expect("two signatures bind exact frozen bytes");
+    let envelope = assemble_burn(
+        compiled.unsigned_message(),
+        &compiled.message_digest(),
+        &owner,
+        &event,
+        &message_account,
+        &[owner_signature.clone(), event_signature.clone()],
+    )
+    .expect("two signatures bind exact frozen bytes");
     assert_eq!(envelope.bytes()[0], 2);
     assert_eq!(&envelope.bytes()[1..65], &owner_signature.signature.bytes());
     assert_eq!(
@@ -165,7 +206,7 @@ fn burn_frozen_bytes_bind_both_identities_event_account_and_message_account() {
     // Missing/extra signature, wrong identity order, wrong event key and
     // wrong message account all fail closed.
     assert!(
-        task.assemble_frozen_burn_signed_bytes(
+        assemble_burn(
             compiled.unsigned_message(),
             &compiled.message_digest(),
             &owner,
@@ -177,7 +218,7 @@ fn burn_frozen_bytes_bind_both_identities_event_account_and_message_account() {
     );
     let wrong_event_signature = sign(message, &other_key, &other);
     assert!(
-        task.assemble_frozen_burn_signed_bytes(
+        assemble_burn(
             compiled.unsigned_message(),
             &compiled.message_digest(),
             &owner,
@@ -194,7 +235,7 @@ fn burn_frozen_bytes_bind_both_identities_event_account_and_message_account() {
         .is_err()
     );
     assert!(
-        task.assemble_frozen_burn_signed_bytes(
+        assemble_burn(
             compiled.unsigned_message(),
             &compiled.message_digest(),
             &event,
@@ -205,7 +246,7 @@ fn burn_frozen_bytes_bind_both_identities_event_account_and_message_account() {
         .is_err()
     );
     assert!(
-        task.assemble_frozen_burn_signed_bytes(
+        assemble_burn(
             compiled.unsigned_message(),
             &compiled.message_digest(),
             &owner,
@@ -216,7 +257,7 @@ fn burn_frozen_bytes_bind_both_identities_event_account_and_message_account() {
         .is_err()
     );
     assert!(
-        task.assemble_frozen_burn_signed_bytes(
+        assemble_burn(
             compiled.unsigned_message(),
             &compiled.message_digest(),
             &owner,
@@ -272,9 +313,7 @@ fn event_account_status_is_read_only_and_reports_original_rent_payer() {
             exists,
             data: data.map(|bytes| bytes.to_vec()),
         };
-        match CheckEventAccountTask::new().run(CheckEventAccountInput {
-            account: &observed,
-        }) {
+        match CheckEventAccountTask::new().run(CheckEventAccountInput { account: &observed }) {
             CheckEventAccountOutcome::Status(status) => status,
         }
     };

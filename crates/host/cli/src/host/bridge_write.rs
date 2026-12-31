@@ -12,8 +12,8 @@ use uniclaviger_cctp::{
     IrisAttestationResultClass, IrisAttestationTask, IrisConfig,
 };
 use uniclaviger_component_bridge_transfer::{
-    BridgeExecutionAuthority, BridgeRequestMode, BridgeResumePlan,
-    BridgeTaskRequirement, BridgeTaskStep, BridgeTransferTask,
+    BridgeExecutionAuthority, BridgeRequestMode, BridgeResumePlan, BridgeTaskRequirement,
+    BridgeTaskStep, BridgeTransferTask,
 };
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::contracts::ProcessResult;
@@ -23,9 +23,8 @@ use uniclaviger_data::shapes::{
 use uniclaviger_data::signer::{
     EvmAddress as SignerEvmAddress, SIGNER_PROTOCOL_VERSION_V2, SignMessageRequestV2,
     SignerAllocateEventAccountRequest, SignerChain, SignerEventAccountAllocation,
-    SignerEventAccountCapability, SignerRetireEventAccountRequest,
-    SignerSignEventAccountRequest, SignerSignature, SignerSlotIdentity, SignerSlotPublicIdentity,
-    SignerState,
+    SignerEventAccountCapability, SignerRetireEventAccountRequest, SignerSignEventAccountRequest,
+    SignerSignature, SignerSlotIdentity, SignerSlotPublicIdentity, SignerState,
 };
 use uniclaviger_data::write::{MessageDigest, SignatureBytes, SignedTransaction, UnsignedMessage};
 use uniclaviger_evm::{
@@ -37,10 +36,13 @@ use uniclaviger_evm::{
     VerifySignatureInput, VerifySignatureTask,
 };
 use uniclaviger_solana_cctp::{
-    AssessFeesInput, AssessFeesOutcome, AssessFeesTask, BurnPlanRequest, CctpPlan,
-    CctpSignerSignature, CompiledCctpTransaction, ExtractSentInput, ExtractSentOutcome,
-    ExtractSentTask, MatchEventTemplateInput, MatchEventTemplateOutcome, MatchEventTemplateTask,
-    ObservedSolanaAccount, ReceivePlanRequest, SolanaCctpTask, SolanaFeeAccount, SolanaFeeQuote,
+    AssembleBurnInput, AssembleBurnOutcome, AssembleBurnTask, AssembleReceiveInput,
+    AssembleReceiveOutcome, AssembleReceiveTask, AssessFeesInput, AssessFeesOutcome,
+    AssessFeesTask, BurnPlanRequest, CctpPlan, CctpSignerSignature, CompileInput, CompileOutcome,
+    CompileTask, CompiledCctpTransaction, ExtractSentInput, ExtractSentOutcome, ExtractSentTask,
+    MatchEventTemplateInput, MatchEventTemplateOutcome, MatchEventTemplateTask, PlanBurnInput,
+    PlanBurnOutcome, PlanBurnTask, PlanReceiveInput, PlanReceiveOutcome, PlanReceiveTask,
+    ReceivePlanRequest, SolanaCctpTask, SolanaFeeAccount, SolanaFeeQuote,
 };
 use uniclaviger_store::{
     BridgePreviewOutcome, BridgePreviewSignatureStage, BridgePreviewTask, BridgeRecordTask,
@@ -57,8 +59,7 @@ use super::bridge_read::{
     estimate_gas_task, evm_task, fact_value, load_record_by_id, native_usdc_asset, persist_record,
     read_allowance_task, read_evm_transaction_nonce, read_fee_quote_task, read_nonce_task,
     read_receipt_task, read_solana_account, read_solana_recipient, recipient_from_input,
-    resolve_recipient_address, retry_evm, retry_solana, solana_tx_config,
-    verify_network_task,
+    resolve_recipient_address, retry_evm, retry_solana, solana_tx_config, verify_network_task,
 };
 use super::{
     BridgeDependencies, EvmOutcomeInfo, EvmResultOutcome, ReportParts, RuntimeNow, bridge_error,
@@ -537,20 +538,14 @@ fn evm_plan_and_receipt(
     now: Timestamp,
 ) -> Result<SimulatedPlan, SimulationFailure> {
     let verify_task = verify_network_task(deps, chain)?;
-    let _ = evm_plan_outcome(
-        retry_evm(deps, || verify_task.run()),
-        BridgeStage::Simulate,
-    )?;
+    let _ = evm_plan_outcome(retry_evm(deps, || verify_task.run()), BridgeStage::Simulate)?;
     let nonce_task = read_nonce_task(deps, chain)?;
     let nonce = evm_plan_outcome(
         read_evm_transaction_nonce(deps, &nonce_task, from),
         BridgeStage::Simulate,
     )?;
     let fee_task = read_fee_quote_task(deps, chain)?;
-    let quote = evm_plan_outcome(
-        retry_evm(deps, || fee_task.run()),
-        BridgeStage::Simulate,
-    )?;
+    let quote = evm_plan_outcome(retry_evm(deps, || fee_task.run()), BridgeStage::Simulate)?;
     let gas_task = estimate_gas_task(deps, chain)?;
     let gas = evm_plan_outcome(gas_task.run(from, call), BridgeStage::Simulate)?;
     let encoded = EncodeTransactionTask::new()
@@ -687,7 +682,6 @@ fn compile_burn_plan(
         Ok(value) => value,
         Err(error) => return Err(tx_error(error, BridgeStage::Burn).into()),
     };
-    let planner = SolanaCctpTask::new();
     let fee_account = SolanaFeeAccount::BurnEvent {
         amount: record.amount(),
         fee_bound: record.fee_bound(),
@@ -707,9 +701,17 @@ fn compile_burn_plan(
         event_account: event_account.clone(),
         fee_quote: placeholder_quote,
     };
-    let placeholder_plan = planner.plan_burn(&request)?;
-    let placeholder_compiled =
-        planner.compile(&CctpPlan::Burn(placeholder_plan), &blockhash.blockhash)?;
+    let placeholder_plan = match PlanBurnTask::new().run(PlanBurnInput { request: &request }) {
+        PlanBurnOutcome::Planned(plan) => plan,
+        PlanBurnOutcome::Rejected(error) => return Err(error.into()),
+    };
+    let placeholder_compiled = match CompileTask::new().run(CompileInput {
+        plan: &CctpPlan::Burn(placeholder_plan),
+        recent_blockhash: &blockhash.blockhash,
+    }) {
+        CompileOutcome::Compiled(compiled) => compiled,
+        CompileOutcome::Rejected(error) => return Err(error.into()),
+    };
     let network_fee = match retry_solana(deps, || {
         QuoteFeeTask::new(deps.solana_transport, &config).run(&QuoteFeeRequest::new(
             placeholder_compiled.unsigned_message().clone(),
@@ -729,8 +731,17 @@ fn compile_burn_plan(
         fee_quote: real_quote,
         ..request
     };
-    let plan = planner.plan_burn(&request)?;
-    let compiled = planner.compile(&CctpPlan::Burn(plan), &blockhash.blockhash)?;
+    let plan = match PlanBurnTask::new().run(PlanBurnInput { request: &request }) {
+        PlanBurnOutcome::Planned(plan) => plan,
+        PlanBurnOutcome::Rejected(error) => return Err(error.into()),
+    };
+    let compiled = match CompileTask::new().run(CompileInput {
+        plan: &CctpPlan::Burn(plan),
+        recent_blockhash: &blockhash.blockhash,
+    }) {
+        CompileOutcome::Compiled(compiled) => compiled,
+        CompileOutcome::Rejected(error) => return Err(error.into()),
+    };
     let simulated = SimulateTask::new(deps.solana_transport, &config).run(&SimulateRequest::new(
         compiled.unsigned_message().clone(),
         compiled.message_digest(),
@@ -938,27 +949,26 @@ fn receive_proof_payload(
                     "source event account data is unavailable",
                 )));
             }
-            let template = match ExtractSentTask::new()
-                .run(ExtractSentInput::Account { account: &account })
-            {
-                ExtractSentOutcome::Event(event) => event.message,
-                ExtractSentOutcome::Rejected(error) => {
-                    return Err(SimulationFailure::from(bridge_error(
-                        error.code(),
-                        BridgeStage::Receive,
-                        false,
-                        "decode the source MessageSent event",
-                    )));
-                }
-                _ => {
-                    return Err(SimulationFailure::from(bridge_error(
-                        BridgeErrorCode::InvalidInput,
-                        BridgeStage::Receive,
-                        false,
-                        "decode the source MessageSent event",
-                    )));
-                }
-            };
+            let template =
+                match ExtractSentTask::new().run(ExtractSentInput::Account { account: &account }) {
+                    ExtractSentOutcome::Event(event) => event.message,
+                    ExtractSentOutcome::Rejected(error) => {
+                        return Err(SimulationFailure::from(bridge_error(
+                            error.code(),
+                            BridgeStage::Receive,
+                            false,
+                            "decode the source MessageSent event",
+                        )));
+                    }
+                    _ => {
+                        return Err(SimulationFailure::from(bridge_error(
+                            BridgeErrorCode::InvalidInput,
+                            BridgeStage::Receive,
+                            false,
+                            "decode the source MessageSent event",
+                        )));
+                    }
+                };
             let config = solana_tx_config(deps)?;
             let task = TxSubmitTask::new(deps.solana_transport, &config);
             let block = task.get_block_height().result.unwrap_or(1);
@@ -1186,7 +1196,6 @@ fn solana_compiled_receive(
         Ok(value) => value,
         Err(error) => return Err(tx_error(error, BridgeStage::Receive)),
     };
-    let planner = SolanaCctpTask::new();
     let fee_account = SolanaFeeAccount::UsedNonce;
     let placeholder_fee = Fact::Known(1u64);
     let placeholder_quote = solana_fee_quote(deps, &payer, fee_account, placeholder_fee)?;
@@ -1196,14 +1205,23 @@ fn solana_compiled_receive(
         recipient: solana_recipient,
         recipient_token_account,
         usdc_mint_account,
-        fee_recipient: planner.fee_recipient(),
+        fee_recipient: SolanaCctpTask::new().fee_recipient(),
         payer: payer.clone(),
         current_slot: Slot(blockhash.context_slot.get().max(1)),
         fee_quote: placeholder_quote,
     };
-    let placeholder_plan = planner.plan_receive(&request)?;
-    let placeholder_compiled =
-        planner.compile(&CctpPlan::Receive(placeholder_plan), &blockhash.blockhash)?;
+    let placeholder_plan = match PlanReceiveTask::new().run(PlanReceiveInput { request: &request })
+    {
+        PlanReceiveOutcome::Planned(plan) => plan,
+        PlanReceiveOutcome::Rejected(error) => return Err(error),
+    };
+    let placeholder_compiled = match CompileTask::new().run(CompileInput {
+        plan: &CctpPlan::Receive(placeholder_plan),
+        recent_blockhash: &blockhash.blockhash,
+    }) {
+        CompileOutcome::Compiled(compiled) => compiled,
+        CompileOutcome::Rejected(error) => return Err(error),
+    };
     let network_fee = match retry_solana(deps, || {
         QuoteFeeTask::new(deps.solana_transport, &config).run(&QuoteFeeRequest::new(
             placeholder_compiled.unsigned_message().clone(),
@@ -1223,8 +1241,17 @@ fn solana_compiled_receive(
         fee_quote: real_quote,
         ..request
     };
-    let plan = planner.plan_receive(&request)?;
-    let compiled = planner.compile(&CctpPlan::Receive(plan), &blockhash.blockhash)?;
+    let plan = match PlanReceiveTask::new().run(PlanReceiveInput { request: &request }) {
+        PlanReceiveOutcome::Planned(plan) => plan,
+        PlanReceiveOutcome::Rejected(error) => return Err(error),
+    };
+    let compiled = match CompileTask::new().run(CompileInput {
+        plan: &CctpPlan::Receive(plan),
+        recent_blockhash: &blockhash.blockhash,
+    }) {
+        CompileOutcome::Compiled(compiled) => compiled,
+        CompileOutcome::Rejected(error) => return Err(error),
+    };
     let simulated = SimulateTask::new(deps.solana_transport, &config).run(&SimulateRequest::new(
         compiled.unsigned_message().clone(),
         compiled.message_digest(),
@@ -1915,34 +1942,35 @@ fn local_verify_and_artifact(
                             "message transmitter program identity is invalid",
                         )
                     })?;
-                let envelope = SolanaCctpTask::new()
-                    .assemble_frozen_burn_signed_bytes(
-                        compiled.unsigned_message(),
-                        &compiled.message_digest(),
-                        &owner,
-                        &event_account,
-                        &message_account,
-                        &signatures,
-                    )
-                    .map_err(|error| {
-                        bridge_error(
+                let envelope = match AssembleBurnTask::new().run(AssembleBurnInput {
+                    unsigned_message: compiled.unsigned_message(),
+                    expected_digest: &compiled.message_digest(),
+                    owner: &owner,
+                    event_account: &event_account,
+                    message_account: &message_account,
+                    signatures: &signatures,
+                }) {
+                    AssembleBurnOutcome::Frozen(envelope) => envelope,
+                    AssembleBurnOutcome::Rejected(error) => {
+                        return Err(bridge_error(
                             error.code(),
                             BridgeStage::Sign,
                             false,
                             "local Solana burn frozen bytes assembly failed; zero broadcast",
-                        )
-                    })?;
+                        ));
+                    }
+                };
                 event_account_out = Some(event_account);
                 event_signature_out = Some(event_signature);
                 envelope
             } else {
-                match SolanaCctpTask::new().assemble_frozen_signed_bytes(
-                    compiled.unsigned_message(),
-                    &compiled.message_digest(),
-                    &signatures,
-                ) {
-                    Ok(envelope) => envelope,
-                    Err(_) => {
+                match AssembleReceiveTask::new().run(AssembleReceiveInput {
+                    unsigned_message: compiled.unsigned_message(),
+                    expected_digest: &compiled.message_digest(),
+                    signatures: &signatures,
+                }) {
+                    AssembleReceiveOutcome::Frozen(envelope) => envelope,
+                    AssembleReceiveOutcome::Rejected(_) => {
                         return Ok(Err(bridge_error(
                             BridgeErrorCode::InvalidSignature,
                             BridgeStage::Sign,
@@ -3373,10 +3401,9 @@ fn run_approve(
                             "confirmationDigest",
                             "approval skipped; no preview digest is issued",
                         ));
-                        parts.missing.push((
-                            "expiresAt",
-                            "approval skipped; no preview expiry is issued",
-                        ));
+                        parts
+                            .missing
+                            .push(("expiresAt", "approval skipped; no preview expiry is issued"));
                         return seal_report(parts);
                     }
                     DecideApprovalOutcome::ExactAmount { .. } => {}

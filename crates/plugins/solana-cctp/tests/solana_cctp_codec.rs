@@ -14,9 +14,12 @@ use uniclaviger_data::bridge::{UnknownReason, UnknownReasonCode};
 use uniclaviger_data::shapes::{MintId, Slot, WalletAddress};
 use uniclaviger_data::write::{MessageDigest, SignatureBytes, UnsignedMessage};
 use uniclaviger_solana_cctp::{
-    AssessFeesInput, AssessFeesOutcome, AssessFeesTask, BurnPlanRequest, CctpPlan,
-    CctpSignerSignature, ObservedSolanaAccount, ReceivePlanRequest, SolanaCctpTask,
-    SolanaFeeAccount, SolanaFeeQuote,
+    AssembleReceiveInput, AssembleReceiveOutcome, AssembleReceiveTask, AssessFeesInput,
+    AssessFeesOutcome, AssessFeesTask, BurnPlan, BurnPlanRequest, CctpPlan, CctpSignerSignature,
+    CompileInput, CompileOutcome, CompileTask, CompiledCctpTransaction, ObservedSolanaAccount,
+    PlanBurnInput, PlanBurnOutcome, PlanBurnTask, PlanReceiveInput, PlanReceiveOutcome,
+    PlanReceiveTask, ReceivePlan, ReceivePlanRequest, SolanaCctpTask, SolanaFeeAccount,
+    SolanaFeeQuote,
 };
 
 const USDC_MINT: &str = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
@@ -41,6 +44,48 @@ fn fixture_vector(id: &str) -> Value {
         .find(|vector| vector["id"].as_str() == Some(id))
         .unwrap_or_else(|| panic!("missing fixture vector {id}"))["value"]
         .clone()
+}
+
+fn plan_burn(request: &BurnPlanRequest) -> Result<BurnPlan, BridgeError> {
+    match PlanBurnTask::new().run(PlanBurnInput { request }) {
+        PlanBurnOutcome::Planned(plan) => Ok(plan),
+        PlanBurnOutcome::Rejected(error) => Err(error),
+    }
+}
+
+fn plan_receive(request: &ReceivePlanRequest) -> Result<ReceivePlan, BridgeError> {
+    match PlanReceiveTask::new().run(PlanReceiveInput { request }) {
+        PlanReceiveOutcome::Planned(plan) => Ok(plan),
+        PlanReceiveOutcome::Rejected(error) => Err(error),
+    }
+}
+
+fn compile(
+    plan: &CctpPlan,
+    recent_blockhash: &str,
+) -> Result<CompiledCctpTransaction, BridgeError> {
+    match CompileTask::new().run(CompileInput {
+        plan,
+        recent_blockhash,
+    }) {
+        CompileOutcome::Compiled(compiled) => Ok(compiled),
+        CompileOutcome::Rejected(error) => Err(error),
+    }
+}
+
+fn assemble_receive(
+    unsigned_message: &UnsignedMessage,
+    expected_digest: &MessageDigest,
+    signatures: &[CctpSignerSignature],
+) -> Result<FrozenSignedBytes, BridgeError> {
+    match AssembleReceiveTask::new().run(AssembleReceiveInput {
+        unsigned_message,
+        expected_digest,
+        signatures,
+    }) {
+        AssembleReceiveOutcome::Frozen(envelope) => Ok(envelope),
+        AssembleReceiveOutcome::Rejected(error) => Err(error),
+    }
 }
 
 fn wallet(text: &str) -> WalletAddress {
@@ -188,12 +233,8 @@ fn burn_message_encoding_signature_verification_and_frozen_envelope() {
     let (owner_signing, owner) = key(1);
     let (event_signing, event) = key(2);
     let ata = derive_ata(&owner, &wallet(USDC_MINT));
-    let plan = task
-        .plan_burn(&burn_request(&owner, &event, &ata))
-        .expect("burn plan");
-    let compiled = task
-        .compile(&CctpPlan::Burn(plan), BLOCKHASH)
-        .expect("compile burn");
+    let plan = plan_burn(&burn_request(&owner, &event, &ata)).expect("burn plan");
+    let compiled = compile(&CctpPlan::Burn(plan), BLOCKHASH).expect("compile burn");
     let message_bytes = compiled.unsigned_message().bytes();
     assert!(message_bytes.len() <= 1232);
     assert_eq!(message_bytes[0], 2); // owner + event account signers
@@ -219,13 +260,12 @@ fn burn_message_encoding_signature_verification_and_frozen_envelope() {
 
     // Signatures may be supplied out of order; assembly orders them by the
     // message's required signer order.
-    let envelope = task
-        .assemble_frozen_signed_bytes(
-            compiled.unsigned_message(),
-            &compiled.message_digest(),
-            &[event_signature.clone(), owner_signature.clone()],
-        )
-        .expect("assemble frozen envelope");
+    let envelope = assemble_receive(
+        compiled.unsigned_message(),
+        &compiled.message_digest(),
+        &[event_signature.clone(), owner_signature.clone()],
+    )
+    .expect("assemble frozen envelope");
     assert_eq!(envelope.chain(), BridgeChain::SolanaMainnetBeta);
     assert_eq!(envelope.unsigned_digest(), compiled.message_digest());
     let signed = envelope.bytes();
@@ -266,30 +306,27 @@ fn burn_message_encoding_signature_verification_and_frozen_envelope() {
         .expect_err("tampered bytes");
     assert_eq!(error.code().as_str(), "InvalidSignature");
 
-    let error = task
-        .assemble_frozen_signed_bytes(
-            compiled.unsigned_message(),
-            &compiled.message_digest(),
-            &[owner_signature.clone()],
-        )
-        .expect_err("missing signature");
+    let error = assemble_receive(
+        compiled.unsigned_message(),
+        &compiled.message_digest(),
+        &[owner_signature.clone()],
+    )
+    .expect_err("missing signature");
     assert_eq!(error.code().as_str(), "SignerIdentityMismatch");
-    let error = task
-        .assemble_frozen_signed_bytes(
-            compiled.unsigned_message(),
-            &compiled.message_digest(),
-            &[owner_signature.clone(), wrong_signed.clone()],
-        )
-        .expect_err("unexpected signer identity");
+    let error = assemble_receive(
+        compiled.unsigned_message(),
+        &compiled.message_digest(),
+        &[owner_signature.clone(), wrong_signed.clone()],
+    )
+    .expect_err("unexpected signer identity");
     assert_eq!(error.code().as_str(), "SignerIdentityMismatch");
     let wrong_digest = MessageDigest::from_bytes([0u8; 32]);
-    let error = task
-        .assemble_frozen_signed_bytes(
-            compiled.unsigned_message(),
-            &wrong_digest,
-            &[owner_signature.clone(), event_signature.clone()],
-        )
-        .expect_err("wrong digest");
+    let error = assemble_receive(
+        compiled.unsigned_message(),
+        &wrong_digest,
+        &[owner_signature.clone(), event_signature.clone()],
+    )
+    .expect_err("wrong digest");
     assert_eq!(error.code().as_str(), "InvalidSignature");
 
     let error = task
@@ -347,45 +384,40 @@ fn receive_message_compiles_single_signer_and_rejects_bad_blockhash() {
         current_slot: Slot(24_000_000),
         fee_quote: fees(),
     };
-    let plan = task.plan_receive(&request).expect("receive plan");
+    let plan = plan_receive(&request).expect("receive plan");
     assert_eq!(plan.fee().account_bytes, 9);
-    let compiled = task
-        .compile(&CctpPlan::Receive(plan), BLOCKHASH)
-        .expect("compile receive");
+    let compiled = compile(&CctpPlan::Receive(plan), BLOCKHASH).expect("compile receive");
     let message_bytes = compiled.unsigned_message().bytes();
     assert_eq!(message_bytes[0], 1);
     assert_eq!(compiled.required_signers(), &[payer.clone()]);
     let signature = sign(message_bytes, &payer_signing, &payer);
-    let envelope = task
-        .assemble_frozen_signed_bytes(
-            compiled.unsigned_message(),
-            &compiled.message_digest(),
-            &[signature],
-        )
-        .expect("assemble receive envelope");
+    let envelope = assemble_receive(
+        compiled.unsigned_message(),
+        &compiled.message_digest(),
+        &[signature],
+    )
+    .expect("assemble receive envelope");
     assert_eq!(envelope.bytes()[0], 1);
     assert_eq!(envelope.bytes().len(), 1 + 64 + message_bytes.len());
     task.verify_frozen_signed_bytes(&envelope, &[payer])
         .expect("verify receive envelope");
 
-    let error = task
-        .compile(
-            &CctpPlan::Receive(task.plan_receive(&request).unwrap()),
-            "not a blockhash",
-        )
-        .expect_err("invalid blockhash");
+    let error = compile(
+        &CctpPlan::Receive(plan_receive(&request).unwrap()),
+        "not a blockhash",
+    )
+    .expect_err("invalid blockhash");
     assert_eq!(error.code().as_str(), "InvalidInput");
 }
 
 #[test]
 fn fee_and_rent_facts_are_explicit_and_unknown_never_becomes_zero() {
-    let task = SolanaCctpTask::new();
     let assess_task = AssessFeesTask::new();
-    let assess = |account: SolanaFeeAccount, quote: &SolanaFeeQuote| {
-        match assess_task.run(AssessFeesInput::Assess { account, quote }) {
-            AssessFeesOutcome::Costs(assessment) => assessment,
-            other => panic!("expected Costs, got {other:?}"),
-        }
+    let assess = |account: SolanaFeeAccount, quote: &SolanaFeeQuote| match assess_task
+        .run(AssessFeesInput::Assess { account, quote })
+    {
+        AssessFeesOutcome::Costs(assessment) => assessment,
+        other => panic!("expected Costs, got {other:?}"),
     };
     let burn_account = SolanaFeeAccount::BurnEvent {
         amount: UsdcAmount::parse_decimal("100").unwrap(),
@@ -504,33 +536,27 @@ fn fee_and_rent_facts_are_explicit_and_unknown_never_becomes_zero() {
         "InvalidInput"
     );
 
-    let account_bytes = |account: SolanaFeeAccount| {
-        match assess_task.run(AssessFeesInput::AccountBytes { account }) {
-            AssessFeesOutcome::AccountBytes(bytes) => bytes,
-            other => panic!("expected AccountBytes, got {other:?}"),
-        }
+    let account_bytes = |account: SolanaFeeAccount| match assess_task
+        .run(AssessFeesInput::AccountBytes { account })
+    {
+        AssessFeesOutcome::AccountBytes(bytes) => bytes,
+        other => panic!("expected AccountBytes, got {other:?}"),
     };
     assert_eq!(account_bytes(burn_account), 428);
     assert_eq!(account_bytes(SolanaFeeAccount::UsedNonce), 9);
     assert_eq!(account_bytes(SolanaFeeAccount::RecipientAta), 165);
 
-    let rent = |account: SolanaFeeAccount, rent_lamports: &Fact<u64>| {
-        match assess_task.run(AssessFeesInput::Rent {
+    let rent = |account: SolanaFeeAccount, rent_lamports: &Fact<u64>| match assess_task.run(
+        AssessFeesInput::Rent {
             account,
             rent_lamports,
-        }) {
-            AssessFeesOutcome::Rent(fact) => fact,
-            other => panic!("expected Rent, got {other:?}"),
-        }
+        },
+    ) {
+        AssessFeesOutcome::Rent(fact) => fact,
+        other => panic!("expected Rent, got {other:?}"),
     };
-    let recipient_rent = rent(
-        SolanaFeeAccount::RecipientAta,
-        &Fact::Known(2_039_280),
-    );
-    assert_eq!(
-        recipient_rent.known().unwrap().account_bytes(),
-        165
-    );
+    let recipient_rent = rent(SolanaFeeAccount::RecipientAta, &Fact::Known(2_039_280));
+    assert_eq!(recipient_rent.known().unwrap().account_bytes(), 165);
     assert_eq!(recipient_rent.known().unwrap().lamports(), 2_039_280);
     let unknown_rent_reason =
         UnknownReason::new(UnknownReasonCode::SourceUnavailable, "rent unavailable").unwrap();
@@ -543,10 +569,7 @@ fn fee_and_rent_facts_are_explicit_and_unknown_never_becomes_zero() {
         unknown_rent_fact.unknown_reason().unwrap().code(),
         UnknownReasonCode::SourceUnavailable
     );
-    let zero_rent_fact = rent(
-        SolanaFeeAccount::RecipientAta,
-        &Fact::Known(0),
-    );
+    let zero_rent_fact = rent(SolanaFeeAccount::RecipientAta, &Fact::Known(0));
     assert!(zero_rent_fact.known().is_none());
     assert_eq!(
         zero_rent_fact.unknown_reason().unwrap().code(),
@@ -559,9 +582,7 @@ fn fee_and_rent_facts_are_explicit_and_unknown_never_becomes_zero() {
     let ata = derive_ata(&owner, &wallet(USDC_MINT));
     let mut request = burn_request(&owner, &event, &ata);
     request.fee_quote.network_fee_lamports = Fact::Known(0);
-    let error = task
-        .plan_burn(&request)
-        .expect_err("unknown/zero fee blocks plan");
+    let error = plan_burn(&request).expect_err("unknown/zero fee blocks plan");
     assert_eq!(error.code().as_str(), "FeeUnknown");
 
     let _ = wallet(TM_PROGRAM);
