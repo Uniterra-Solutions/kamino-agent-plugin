@@ -79,7 +79,7 @@ fn fixed_legacy_and_v0_alt_vectors_compile_roundtrip_and_match_fixture() {
             "{name}: message length mismatch"
         );
 
-        let decoded = TransactionDecoder::new()
+        let decoded = DecodeMessageTask::new()
             .decode_message(&DecodeRequest {
                 bytes: message.bytes().to_vec(),
                 lookup_tables: lookup_tables.clone(),

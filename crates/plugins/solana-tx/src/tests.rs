@@ -109,7 +109,7 @@ fn compile_ok(
     );
     let message = outcome.message.clone().unwrap();
     let digest = outcome.message_digest.unwrap();
-    let decoded = TransactionDecoder::new()
+    let decoded = DecodeMessageTask::new()
         .decode_message(&DecodeRequest {
             bytes: message.bytes().to_vec(),
             lookup_tables,
@@ -181,7 +181,7 @@ fn canonical_legacy_message_ordering_and_digest() {
         bytes
     });
 
-    let decoded = TransactionDecoder::new()
+    let decoded = DecodeMessageTask::new()
         .decode_message(&DecodeRequest {
             bytes: message.bytes().to_vec(),
             lookup_tables: Vec::new(),
@@ -261,7 +261,7 @@ fn duplicate_account_with_consistent_signer_and_different_writable_is_merged() {
         lookup_tables: Vec::new(),
     });
     assert!(outcome.error.is_none());
-    let decoded = TransactionDecoder::new()
+    let decoded = DecodeMessageTask::new()
         .decode_message(&DecodeRequest {
             bytes: outcome.message.unwrap().bytes().to_vec(),
             lookup_tables: Vec::new(),
@@ -320,7 +320,7 @@ fn v0_message_with_address_lookup_tables_roundtrips_and_decompresses() {
     );
     let message = outcome.message.unwrap();
     assert_eq!(message.bytes()[0], 0x80);
-    let decoded = TransactionDecoder::new()
+    let decoded = DecodeMessageTask::new()
         .decode_message(&DecodeRequest {
             bytes: message.bytes().to_vec(),
             lookup_tables: lookup_tables.clone(),
@@ -345,7 +345,7 @@ fn v0_message_with_address_lookup_tables_roundtrips_and_decompresses() {
         vec![payer, reserve, writable_loaded, readonly_loaded,]
     );
     // Missing table resolution rejects the same message.
-    let missing = TransactionDecoder::new().decode_message(&DecodeRequest {
+    let missing = DecodeMessageTask::new().decode_message(&DecodeRequest {
         bytes: message.bytes().to_vec(),
         lookup_tables: vec![lookup_tables[0].clone()],
     });
@@ -377,7 +377,7 @@ fn v0_messages_with_unused_lookup_tables_omit_empty_entries() {
     assert!(outcome.error.is_none());
     let message = outcome.message.unwrap();
     assert_eq!(message.bytes()[0], 0x80);
-    let decoded = TransactionDecoder::new()
+    let decoded = DecodeMessageTask::new()
         .decode_message(&DecodeRequest {
             bytes: message.bytes().to_vec(),
             lookup_tables: Vec::new(),
@@ -443,11 +443,11 @@ fn transaction_size_boundary_is_1232_bytes_including_signature() {
     signed.extend_from_slice(&[0u8; 64]);
     signed.extend_from_slice(message.bytes());
     assert_eq!(signed.len(), 1232);
-    let decoded = TransactionDecoder::new()
-        .decode_signed_transaction(&DecodeRequest {
+    let decoded = DecodeTransactionTask::new()
+        .decode_transaction(&DecodeTransactionInput::Bytes(DecodeRequest {
             bytes: signed.clone(),
             lookup_tables: Vec::new(),
-        })
+        }))
         .into_result()
         .unwrap();
     assert_eq!(decoded.signatures.len(), 1);
@@ -456,11 +456,16 @@ fn transaction_size_boundary_is_1232_bytes_including_signature() {
         exact.message_digest.unwrap()
     );
     signed.push(0);
-    let rejected = TransactionDecoder::new().decode_signed_transaction(&DecodeRequest {
-        bytes: signed,
-        lookup_tables: Vec::new(),
-    });
-    assert_eq!(rejected.result_class, DecodeResultClass::TooLarge);
+    let rejected = DecodeTransactionTask::new().decode_transaction(&DecodeTransactionInput::Bytes(
+        DecodeRequest {
+            bytes: signed,
+            lookup_tables: Vec::new(),
+        },
+    ));
+    assert_eq!(
+        rejected.result_class,
+        DecodeTransactionResultClass::TooLarge
+    );
     assert_eq!(rejected.error, Some(TransactionError::TransactionTooLarge));
 }
 
@@ -711,8 +716,9 @@ fn invalid_plans_are_rejected_with_fixed_errors() {
 
 #[test]
 fn decode_rejects_unknown_versions_malformed_and_conflicting_messages() {
-    let decoder = TransactionDecoder::new();
-    let unknown = decoder.decode_message(&DecodeRequest {
+    let message_decoder = DecodeMessageTask::new();
+    let transaction_decoder = DecodeTransactionTask::new();
+    let unknown = message_decoder.decode_message(&DecodeRequest {
         bytes: vec![0x81, 0, 0, 0],
         lookup_tables: Vec::new(),
     });
@@ -720,8 +726,8 @@ fn decode_rejects_unknown_versions_malformed_and_conflicting_messages() {
         unknown.error,
         Some(TransactionError::UnsupportedMessageVersion)
     );
-    assert_eq!(unknown.result_class, DecodeResultClass::Rejected);
-    let unknown_127 = decoder.decode_message(&DecodeRequest {
+    assert_eq!(unknown.result_class, DecodeMessageResultClass::Rejected);
+    let unknown_127 = message_decoder.decode_message(&DecodeRequest {
         bytes: vec![0xff, 0, 0, 0],
         lookup_tables: Vec::new(),
     });
@@ -730,13 +736,13 @@ fn decode_rejects_unknown_versions_malformed_and_conflicting_messages() {
         Some(TransactionError::UnsupportedMessageVersion)
     );
 
-    let empty = decoder.decode_message(&DecodeRequest {
+    let empty = message_decoder.decode_message(&DecodeRequest {
         bytes: Vec::new(),
         lookup_tables: Vec::new(),
     });
     assert_eq!(empty.error, Some(TransactionError::MalformedMessage));
 
-    let truncated = decoder.decode_message(&DecodeRequest {
+    let truncated = message_decoder.decode_message(&DecodeRequest {
         bytes: vec![1, 0, 0],
         lookup_tables: Vec::new(),
     });
@@ -745,14 +751,14 @@ fn decode_rejects_unknown_versions_malformed_and_conflicting_messages() {
     let (message, _, _) = compile_ok(simple_plan(), wallet(), Vec::new());
     let mut trailing = message.bytes().to_vec();
     trailing.push(0);
-    let outcome = decoder.decode_message(&DecodeRequest {
+    let outcome = message_decoder.decode_message(&DecodeRequest {
         bytes: trailing,
         lookup_tables: Vec::new(),
     });
     assert_eq!(outcome.error, Some(TransactionError::MalformedMessage));
 
     // Non-canonical shortvec: header + overlong zero key count.
-    let outcome = decoder.decode_message(&DecodeRequest {
+    let outcome = message_decoder.decode_message(&DecodeRequest {
         bytes: vec![1, 0, 0, 0x80, 0x00],
         lookup_tables: Vec::new(),
     });
@@ -765,7 +771,7 @@ fn decode_rejects_unknown_versions_malformed_and_conflicting_messages() {
     duplicate.extend_from_slice(&key);
     duplicate.extend_from_slice(&[0u8; 32]);
     duplicate.push(0); // no instructions
-    let outcome = decoder.decode_message(&DecodeRequest {
+    let outcome = message_decoder.decode_message(&DecodeRequest {
         bytes: duplicate,
         lookup_tables: Vec::new(),
     });
@@ -780,7 +786,7 @@ fn decode_rejects_unknown_versions_malformed_and_conflicting_messages() {
     fee_payer_as_program.extend_from_slice(&[0u8; 32]);
     fee_payer_as_program.push(1); // one instruction
     fee_payer_as_program.extend_from_slice(&[0, 0, 0]); // program index 0, no accounts/data
-    let outcome = decoder.decode_message(&DecodeRequest {
+    let outcome = message_decoder.decode_message(&DecodeRequest {
         bytes: fee_payer_as_program,
         lookup_tables: Vec::new(),
     });
@@ -794,16 +800,17 @@ fn decode_rejects_unknown_versions_malformed_and_conflicting_messages() {
     empty_lookup.push(1); // one lookup
     empty_lookup.extend_from_slice(&[3u8; 32]);
     empty_lookup.extend_from_slice(&[0, 0]); // empty writable and readonly
-    let outcome = decoder.decode_message(&DecodeRequest {
+    let outcome = message_decoder.decode_message(&DecodeRequest {
         bytes: empty_lookup,
         lookup_tables: Vec::new(),
     });
     assert_eq!(outcome.error, Some(TransactionError::MalformedMessage));
 
-    let outcome = decoder.decode_signed_transaction(&DecodeRequest {
-        bytes: vec![0],
-        lookup_tables: Vec::new(),
-    });
+    let outcome =
+        transaction_decoder.decode_transaction(&DecodeTransactionInput::Bytes(DecodeRequest {
+            bytes: vec![0],
+            lookup_tables: Vec::new(),
+        }));
     assert_eq!(outcome.error, Some(TransactionError::MalformedTransaction));
 }
 
@@ -843,64 +850,70 @@ fn signature_assembly_verifies_ed25519_against_confirmed_fee_payer() {
     let signature = SignatureBytes::from_bytes(ed_signature.to_bytes());
     let signer_public_key = SignerPublicKey::from_bytes(public_bytes);
 
-    let assembler = TransactionAssembler::new();
+    let verifier = VerifyFrozenTask::new();
     let request = AssembleRequest {
         unsigned_message: message.clone(),
         signature,
         signer_public_key,
         expected_fee_payer: fee_payer.clone(),
     };
-    let assembled = assembler.assemble(&request);
-    assert_eq!(assembled.terminal, assemble_flow::State::Signed);
-    assert_eq!(assembled.result_class, AssembleResultClass::Signed);
+    let assembled = verifier.verify(&VerifyFrozenInput::Assemble(request.clone()));
+    assert_eq!(assembled.terminal, verify_frozen_flow::State::Frozen);
+    assert_eq!(assembled.result_class, VerifyFrozenResultClass::Frozen);
     let signed = assembled.signed_transaction.unwrap();
     assert_eq!(signed.signature(), signature);
     assert_eq!(signed.message_digest(), digest);
     assert!(signed.bytes().len() <= MAX_TRANSACTION_BYTES);
-    let decoded = TransactionDecoder::new()
-        .decode_signed_transaction(&DecodeRequest {
+    let decoded = DecodeTransactionTask::new()
+        .decode_transaction(&DecodeTransactionInput::Bytes(DecodeRequest {
             bytes: signed.bytes().to_vec(),
             lookup_tables: Vec::new(),
-        })
+        }))
         .into_result()
         .unwrap();
     assert_eq!(decoded.signatures, vec![signature]);
     assert_eq!(decoded.message.fee_payer, fee_payer);
     assert_eq!(decoded.message.message_digest, digest);
     let encoded = base64::engine::general_purpose::STANDARD.encode(signed.bytes());
-    let decoded_b64 = TransactionDecoder::new()
-        .decode_base64_transaction(&encoded, &[])
+    let decoded_b64 = DecodeTransactionTask::new()
+        .decode_transaction(&DecodeTransactionInput::Encoded {
+            encoded: encoded.clone(),
+            lookup_tables: Vec::new(),
+        })
         .into_result()
         .unwrap();
     assert_eq!(decoded_b64, decoded);
     assert_eq!(
-        TransactionDecoder::new()
-            .decode_base64_transaction("!!!not-base64!!!", &[])
+        DecodeTransactionTask::new()
+            .decode_transaction(&DecodeTransactionInput::Encoded {
+                encoded: "!!!not-base64!!!".to_string(),
+                lookup_tables: Vec::new()
+            })
             .error,
         Some(TransactionError::MalformedTransaction)
     );
 
     let mut bad_signature = signature.bytes();
     bad_signature[0] ^= 0x01;
-    let bad = assembler.assemble(&AssembleRequest {
+    let bad = verifier.verify(&VerifyFrozenInput::Assemble(AssembleRequest {
         signature: SignatureBytes::from_bytes(bad_signature),
         ..request.clone()
-    });
+    }));
     assert_eq!(bad.error, Some(TransactionError::SignatureInvalid));
     assert!(bad.signed_transaction.is_none());
 
     let other_key = ephemeral_signing_key();
     let other_public = other_key.verifying_key().to_bytes();
-    let wrong_signer = assembler.assemble(&AssembleRequest {
+    let wrong_signer = verifier.verify(&VerifyFrozenInput::Assemble(AssembleRequest {
         signer_public_key: SignerPublicKey::from_bytes(other_public),
         ..request.clone()
-    });
+    }));
     assert_eq!(wrong_signer.error, Some(TransactionError::SignerMismatch));
 
-    let wrong_payer = assembler.assemble(&AssembleRequest {
+    let wrong_payer = verifier.verify(&VerifyFrozenInput::Assemble(AssembleRequest {
         expected_fee_payer: account(other_public),
         ..request.clone()
-    });
+    }));
     assert_eq!(wrong_payer.error, Some(TransactionError::FeePayerMismatch));
 
     // Two required signers cannot be assembled from one signature.
@@ -925,28 +938,29 @@ fn signature_assembly_verifies_ed25519_against_confirmed_fee_payer() {
     })
     .message
     .unwrap();
-    let multi = assembler.assemble(&AssembleRequest {
+    let multi = verifier.verify(&VerifyFrozenInput::Assemble(AssembleRequest {
         unsigned_message: multi_message,
         signature,
         signer_public_key: SignerPublicKey::from_bytes(public_bytes),
         expected_fee_payer: fee_payer,
-    });
+    }));
     assert_eq!(multi.error, Some(TransactionError::UnsupportedMultiSigner));
 
-    let malformed = assembler.assemble(&AssembleRequest {
+    let malformed = verifier.verify(&VerifyFrozenInput::Assemble(AssembleRequest {
         unsigned_message: UnsignedMessage::new(vec![1, 2, 3]).unwrap(),
         signature,
         signer_public_key: SignerPublicKey::from_bytes(public_bytes),
         expected_fee_payer: account(public_bytes),
-    });
+    }));
     assert_eq!(malformed.error, Some(TransactionError::MalformedMessage));
 }
 
 #[test]
 fn task_machines_are_valid_and_result_classes_roundtrip() {
     validate_machine(&compile_position_flow::SPEC).unwrap();
-    validate_machine(&assemble_flow::SPEC).unwrap();
-    validate_machine(&decode_flow::SPEC).unwrap();
+    validate_machine(&verify_frozen_flow::SPEC).unwrap();
+    validate_machine(&decode_message_flow::SPEC).unwrap();
+    validate_machine(&decode_transaction_flow::SPEC).unwrap();
 
     assert_eq!(
         compile_position_flow::State::Accepted.step(compile_position_flow::Event::Accept),
@@ -974,17 +988,37 @@ fn task_machines_are_valid_and_result_classes_roundtrip() {
             assert_eq!(class.terminal_state(), *state);
         }
     }
-    for state in assemble_flow::State::ALL {
-        if let Some(class) = AssembleResultClass::from_terminal(*state) {
+    for state in verify_frozen_flow::State::ALL {
+        if let Some(class) = VerifyFrozenResultClass::from_terminal(*state) {
             assert_eq!(class.terminal_state(), *state);
         }
     }
-    for state in decode_flow::State::ALL {
-        if let Some(class) = DecodeResultClass::from_terminal(*state) {
+    for state in decode_message_flow::State::ALL {
+        if let Some(class) = DecodeMessageResultClass::from_terminal(*state) {
+            assert_eq!(class.terminal_state(), *state);
+        }
+    }
+    for state in decode_transaction_flow::State::ALL {
+        if let Some(class) = DecodeTransactionResultClass::from_terminal(*state) {
             assert_eq!(class.terminal_state(), *state);
         }
     }
     assert!(compile_position_flow::SPEC.open.is_empty());
+    assert!(verify_frozen_flow::SPEC.open.is_empty());
+    assert!(decode_message_flow::SPEC.open.is_empty());
+    assert!(decode_transaction_flow::SPEC.open.is_empty());
+    assert_eq!(
+        verify_frozen_flow::State::Accepted.step(verify_frozen_flow::Event::Assembled),
+        None
+    );
+    assert_eq!(
+        decode_message_flow::State::Accepted.step(decode_message_flow::Event::DecodeOk),
+        None
+    );
+    assert_eq!(
+        decode_transaction_flow::State::Accepted.step(decode_transaction_flow::Event::DecodeOk),
+        None
+    );
     assert_eq!(
         compile_position_flow::State::Accepted.step(compile_position_flow::Event::Reject),
         None
@@ -1114,10 +1148,10 @@ fn decode_rejects_unknown_program_ids() {
         lookups: vec![],
     };
     let bytes = encode_message(&raw).unwrap();
-    let outcome = TransactionDecoder::new().decode_message(&DecodeRequest {
+    let outcome = DecodeMessageTask::new().decode_message(&DecodeRequest {
         bytes,
         lookup_tables: Vec::new(),
     });
     assert_eq!(outcome.error, Some(TransactionError::UnknownProgram));
-    assert_eq!(outcome.result_class, DecodeResultClass::Rejected);
+    assert_eq!(outcome.result_class, DecodeMessageResultClass::Rejected);
 }

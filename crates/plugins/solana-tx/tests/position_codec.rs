@@ -649,11 +649,13 @@ fn compile_accepts_exactly_1232_bytes_and_rejects_1233_bytes() {
         1060,
     ));
     assert_eq!(oversized_signed.len(), 1233);
-    let decoded = TransactionDecoder::new().decode_signed_transaction(&DecodeRequest {
-        bytes: oversized_signed,
-        lookup_tables: Vec::new(),
-    });
-    assert_eq!(decoded.result_class, DecodeResultClass::TooLarge);
+    let decoded = DecodeTransactionTask::new().decode_transaction(&DecodeTransactionInput::Bytes(
+        DecodeRequest {
+            bytes: oversized_signed,
+            lookup_tables: Vec::new(),
+        },
+    ));
+    assert_eq!(decoded.result_class, DecodeTransactionResultClass::TooLarge);
     assert_eq!(decoded.error, Some(TransactionError::TransactionTooLarge));
 }
 
@@ -682,22 +684,25 @@ fn rejects_wrong_signature_wrong_key_wrong_bytes_and_malformed_messages() {
     let message = execution.message().clone();
     let signature = signing_key.sign(message.bytes());
     let signature_bytes = SignatureBytes::from_bytes(signature.to_bytes());
-    let assembler = TransactionAssembler::new();
+    let verifier = VerifyFrozenTask::new();
 
     let mut bad_signature = signature.to_bytes();
     bad_signature[0] ^= 0x01;
-    let bad = assembler.assemble_position(&message, SignatureBytes::from_bytes(bad_signature));
-    assert_eq!(bad.result_class, AssembleResultClass::Rejected);
+    let bad = verifier.verify(&VerifyFrozenInput::Position(
+        message.clone(),
+        SignatureBytes::from_bytes(bad_signature),
+    ));
+    assert_eq!(bad.result_class, VerifyFrozenResultClass::Rejected);
     assert_eq!(bad.error, Some(TransactionError::SignatureInvalid));
     assert!(bad.signed_transaction.is_none());
 
     // A signature by another key is not accepted for the message's payer.
     let other_key = ephemeral_signing_key();
     let wrong_key_signature = other_key.sign(message.bytes());
-    let wrong_key = assembler.assemble_position(
-        &message,
+    let wrong_key = verifier.verify(&VerifyFrozenInput::Position(
+        message.clone(),
         SignatureBytes::from_bytes(wrong_key_signature.to_bytes()),
-    );
+    ));
     assert_eq!(wrong_key.error, Some(TransactionError::SignatureInvalid));
     assert!(wrong_key.signed_transaction.is_none());
 
@@ -712,7 +717,10 @@ fn rejects_wrong_signature_wrong_key_wrong_bytes_and_malformed_messages() {
         .message()
         .clone();
     assert_ne!(other_message.bytes(), message.bytes());
-    let wrong_bytes = assembler.assemble_position(&other_message, signature_bytes);
+    let wrong_bytes = verifier.verify(&VerifyFrozenInput::Position(
+        other_message.clone(),
+        signature_bytes,
+    ));
     assert_eq!(wrong_bytes.error, Some(TransactionError::SignatureInvalid));
     assert!(wrong_bytes.signed_transaction.is_none());
 
@@ -722,10 +730,10 @@ fn rejects_wrong_signature_wrong_key_wrong_bytes_and_malformed_messages() {
     foreign_payer_message[5] ^= 0x01; // alter payer key byte inside static keys
     let foreign_payer_message = UnsignedMessage::new(foreign_payer_message).unwrap();
     let foreign_signature = signing_key.sign(foreign_payer_message.bytes());
-    let foreign = assembler.assemble_position(
-        &foreign_payer_message,
+    let foreign = verifier.verify(&VerifyFrozenInput::Position(
+        foreign_payer_message.clone(),
         SignatureBytes::from_bytes(foreign_signature.to_bytes()),
-    );
+    ));
     assert!(foreign.signed_transaction.is_none());
     assert!(foreign.error.is_some());
 
@@ -733,7 +741,10 @@ fn rejects_wrong_signature_wrong_key_wrong_bytes_and_malformed_messages() {
     let mut trailing = message.bytes().to_vec();
     trailing.push(0);
     let trailing = UnsignedMessage::new(trailing).unwrap();
-    let trailing_outcome = assembler.assemble_position(&trailing, signature_bytes);
+    let trailing_outcome = verifier.verify(&VerifyFrozenInput::Position(
+        trailing.clone(),
+        signature_bytes,
+    ));
     assert_eq!(
         trailing_outcome.error,
         Some(TransactionError::MalformedMessage)
@@ -741,7 +752,10 @@ fn rejects_wrong_signature_wrong_key_wrong_bytes_and_malformed_messages() {
     assert!(trailing_outcome.signed_transaction.is_none());
 
     let truncated = UnsignedMessage::new(message.bytes()[..message.len() - 1].to_vec()).unwrap();
-    let truncated_outcome = assembler.assemble_position(&truncated, signature_bytes);
+    let truncated_outcome = verifier.verify(&VerifyFrozenInput::Position(
+        truncated.clone(),
+        signature_bytes,
+    ));
     assert!(truncated_outcome.signed_transaction.is_none());
     assert!(truncated_outcome.error.is_some());
 }
@@ -751,24 +765,24 @@ fn assemble_rejects_extra_signer_and_legacy_messages() {
     let signing_key = ephemeral_signing_key();
     let payer = signing_key.verifying_key().to_bytes();
     let other = ephemeral_signing_key().verifying_key().to_bytes();
-    let assembler = TransactionAssembler::new();
+    let verifier = VerifyFrozenTask::new();
 
     let multi_message = UnsignedMessage::new(manual_v0_multi_signer_message(payer, other)).unwrap();
     let multi_signature = signing_key.sign(multi_message.bytes());
-    let multi = assembler.assemble_position(
-        &multi_message,
+    let multi = verifier.verify(&VerifyFrozenInput::Position(
+        multi_message.clone(),
         SignatureBytes::from_bytes(multi_signature.to_bytes()),
-    );
-    assert_eq!(multi.result_class, AssembleResultClass::Rejected);
+    ));
+    assert_eq!(multi.result_class, VerifyFrozenResultClass::Rejected);
     assert_eq!(multi.error, Some(TransactionError::UnsupportedMultiSigner));
     assert!(multi.signed_transaction.is_none());
 
     let legacy_message = UnsignedMessage::new(manual_legacy_single_signer_message(payer)).unwrap();
     let legacy_signature = signing_key.sign(legacy_message.bytes());
-    let legacy = assembler.assemble_position(
-        &legacy_message,
+    let legacy = verifier.verify(&VerifyFrozenInput::Position(
+        legacy_message.clone(),
         SignatureBytes::from_bytes(legacy_signature.to_bytes()),
-    );
+    ));
     assert_eq!(
         legacy.error,
         Some(TransactionError::UnsupportedMessageVersion)
@@ -784,7 +798,7 @@ fn compiles_all_four_actions_to_v0_and_decode_matches_plan() {
         PositionAction::repay(40).unwrap(),
         PositionAction::borrow(100).unwrap(),
     ];
-    let decoder = TransactionDecoder::new();
+    let message_decoder = DecodeMessageTask::new();
     for action in cases {
         let plan = plan_for_action(action);
         let outcome = CompilePositionTask::new().compile(&CompilePositionInput::Position(
@@ -816,7 +830,7 @@ fn compiles_all_four_actions_to_v0_and_decode_matches_plan() {
         assert_eq!(execution.signed_transaction(), None);
         assert_eq!(execution.last_valid_block_height(), None);
 
-        let decoded = decoder
+        let decoded = message_decoder
             .decode_message(&DecodeRequest {
                 bytes: message.bytes().to_vec(),
                 lookup_tables: Vec::new(),
@@ -888,9 +902,12 @@ fn assemble_position_verifies_and_freezes_exact_v0_message() {
     let signature = signing_key.sign(message.bytes());
     let signature_bytes = SignatureBytes::from_bytes(signature.to_bytes());
 
-    let outcome = TransactionAssembler::new().assemble_position(&message, signature_bytes);
-    assert_eq!(outcome.terminal, assemble_flow::State::Signed);
-    assert_eq!(outcome.result_class, AssembleResultClass::Signed);
+    let outcome = VerifyFrozenTask::new().verify(&VerifyFrozenInput::Position(
+        message.clone(),
+        signature_bytes,
+    ));
+    assert_eq!(outcome.terminal, verify_frozen_flow::State::Frozen);
+    assert_eq!(outcome.result_class, VerifyFrozenResultClass::Frozen);
     let signed = outcome.into_result().unwrap();
     assert_eq!(signed.signature(), signature_bytes);
     assert_eq!(signed.message_digest(), digest);
@@ -900,11 +917,11 @@ fn assemble_position_verifies_and_freezes_exact_v0_message() {
     assert_eq!(&signed.bytes()[65..], message.bytes());
     assert!(signed.bytes().len() <= MAX_TRANSACTION_BYTES);
 
-    let decoded = TransactionDecoder::new()
-        .decode_signed_transaction(&DecodeRequest {
+    let decoded = DecodeTransactionTask::new()
+        .decode_transaction(&DecodeTransactionInput::Bytes(DecodeRequest {
             bytes: signed.bytes().to_vec(),
             lookup_tables: Vec::new(),
-        })
+        }))
         .into_result()
         .unwrap();
     assert_eq!(decoded.signatures, vec![signature_bytes]);
@@ -920,8 +937,11 @@ fn assemble_position_verifies_and_freezes_exact_v0_message() {
     assert_eq!(decoded.message.instructions[1].data, vec![4, 5, 6]);
 
     let base64 = base64::engine::general_purpose::STANDARD.encode(signed.bytes());
-    let decoded_base64 = TransactionDecoder::new()
-        .decode_base64_transaction(&base64, &[])
+    let decoded_base64 = DecodeTransactionTask::new()
+        .decode_transaction(&DecodeTransactionInput::Encoded {
+            encoded: base64.clone(),
+            lookup_tables: Vec::new(),
+        })
         .into_result()
         .unwrap();
     assert_eq!(decoded_base64, decoded);
@@ -953,9 +973,12 @@ fn assemble_position_accepts_1232_bytes_and_rejects_1233_bytes() {
     assert_eq!(message.len(), 1167);
     let signature = signing_key.sign(message.bytes());
     let signature_bytes = SignatureBytes::from_bytes(signature.to_bytes());
-    let assembler = TransactionAssembler::new();
-    let signed = assembler
-        .assemble_position(&message, signature_bytes)
+    let verifier = VerifyFrozenTask::new();
+    let signed = verifier
+        .verify(&VerifyFrozenInput::Position(
+            message.clone(),
+            signature_bytes,
+        ))
         .into_result()
         .unwrap();
     assert_eq!(signed.bytes().len(), 1232);
@@ -969,11 +992,11 @@ fn assemble_position_accepts_1232_bytes_and_rejects_1233_bytes() {
     .unwrap();
     assert_eq!(oversized_message.len(), 1168);
     let oversized_signature = signing_key.sign(oversized_message.bytes());
-    let oversized = assembler.assemble_position(
-        &oversized_message,
+    let oversized = verifier.verify(&VerifyFrozenInput::Position(
+        oversized_message.clone(),
         SignatureBytes::from_bytes(oversized_signature.to_bytes()),
-    );
-    assert_eq!(oversized.result_class, AssembleResultClass::TooLarge);
+    ));
+    assert_eq!(oversized.result_class, VerifyFrozenResultClass::TooLarge);
     assert_eq!(oversized.error, Some(TransactionError::TransactionTooLarge));
     assert!(oversized.signed_transaction.is_none());
 }
@@ -1026,7 +1049,7 @@ fn t36_scope_refresh_six_metas_roundtrip_with_readonly_feed() {
     ));
     let execution = outcome.into_position_result().unwrap();
     let message = execution.message();
-    let decoded = TransactionDecoder::new()
+    let decoded = DecodeMessageTask::new()
         .decode_message(&DecodeRequest {
             bytes: message.bytes().to_vec(),
             lookup_tables: Vec::new(),
@@ -1242,7 +1265,8 @@ fn t44_static_flags(decoded: &DecodedMessage) -> Vec<(AccountId, bool, bool)> {
 
 #[test]
 fn t44_v2_farm_slots_roundtrip_through_v0_codec() {
-    let decoder = TransactionDecoder::new();
+    let message_decoder = DecodeMessageTask::new();
+    let transaction_decoder = DecodeTransactionTask::new();
     let compiler = CompilePositionTask::new();
     for action in [
         PositionAction::deposit(100).unwrap(),
@@ -1266,7 +1290,7 @@ fn t44_v2_farm_slots_roundtrip_through_v0_codec() {
             ));
             assert_eq!(outcome.result_class, CompileResultClass::Compiled);
             let execution = outcome.into_position_result().unwrap();
-            let decoded = decoder
+            let decoded = message_decoder
                 .decode_message(&DecodeRequest {
                     bytes: execution.message().bytes().to_vec(),
                     lookup_tables: Vec::new(),
@@ -1429,11 +1453,15 @@ fn t44_v2_farm_slots_roundtrip_through_v0_codec() {
     let mut oversized = envelope.clone();
     oversized.push(0);
     assert_eq!(oversized.len(), 1233);
-    let too_large_decode = decoder.decode_signed_transaction(&DecodeRequest {
-        bytes: oversized,
-        lookup_tables: Vec::new(),
-    });
-    assert_eq!(too_large_decode.result_class, DecodeResultClass::TooLarge);
+    let too_large_decode =
+        transaction_decoder.decode_transaction(&DecodeTransactionInput::Bytes(DecodeRequest {
+            bytes: oversized,
+            lookup_tables: Vec::new(),
+        }));
+    assert_eq!(
+        too_large_decode.result_class,
+        DecodeTransactionResultClass::TooLarge
+    );
     assert_eq!(
         too_large_decode.error,
         Some(TransactionError::TransactionTooLarge)
