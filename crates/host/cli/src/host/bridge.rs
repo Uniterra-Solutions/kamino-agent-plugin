@@ -908,45 +908,6 @@ pub(crate) fn tx_error(error: TxSubmitError, stage: BridgeStage) -> BridgeError 
     bridge_error(code, stage, retryable, action)
 }
 
-pub(crate) fn cctp_error(
-    error: uniclaviger_cctp::CctpErrorCode,
-    stage: BridgeStage,
-) -> BridgeError {
-    use uniclaviger_cctp::CctpErrorCode as C;
-    let code = match error {
-        C::UnsupportedNetwork => BridgeErrorCode::UnsupportedNetwork,
-        C::WrongDomain => BridgeErrorCode::WrongChain,
-        C::WrongAsset => BridgeErrorCode::WrongMint,
-        C::WrongRecipient => BridgeErrorCode::InvalidAddress,
-        C::AmountMismatch => BridgeErrorCode::InvalidAmount,
-        C::InvalidFee => BridgeErrorCode::InvalidFeeBound,
-        C::NetNotPositive => BridgeErrorCode::NetAmountNotPositive,
-        C::ProtocolFeeUnknown | C::QuoteUnavailable => BridgeErrorCode::QuoteUnavailable,
-        C::FastAllowanceInsufficient => BridgeErrorCode::FeeExceeded,
-        C::RequestedFastActualStandard => BridgeErrorCode::FeeExceeded,
-        C::ProofForDifferentTransfer => BridgeErrorCode::MessageMismatch,
-        C::InvalidAttestationLength | C::InvalidAttestation => BridgeErrorCode::InvalidAttestation,
-        C::AttestationExpired | C::FastAttestationExpired => BridgeErrorCode::AttestationExpired,
-        C::RateLimited => BridgeErrorCode::AttestationRateLimited,
-        C::SourceUnavailable | C::TimedOut => BridgeErrorCode::SourceUnavailable,
-        C::MultipleCandidates => BridgeErrorCode::MultipleCandidates,
-        C::ProtocolVersionUnsupported => BridgeErrorCode::ProtocolVersionUnsupported,
-        C::MessageMismatch => BridgeErrorCode::MessageMismatch,
-        C::UnsupportedHookData
-        | C::UnsupportedMessageVersion
-        | C::InvalidLength
-        | C::InvalidHex => BridgeErrorCode::InvalidInput,
-        C::UnexpectedSender => BridgeErrorCode::InvalidAddress,
-        _ => BridgeErrorCode::InvalidInput,
-    };
-    bridge_error(
-        code,
-        stage,
-        matches!(error, C::RateLimited | C::SourceUnavailable | C::TimedOut),
-        "fix the CCTP input or re-query the same endpoint",
-    )
-}
-
 /// All fields for one sealed bridge report. Missing fields receive exactly one
 /// reason from the override list or a fixed default reason.
 pub(crate) struct ReportParts {
