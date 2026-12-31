@@ -30,8 +30,9 @@ use uniclaviger_data::write::{MessageDigest, SignatureBytes, SignedTransaction};
 use uniclaviger_evm::{
     BuildApprovalInput, BuildApprovalTask, BuildBurnInput, BuildBurnTask, BuildReceiveInput,
     BuildReceiveTask, DecideApprovalInput, DecideApprovalOutcome, DecideApprovalTask,
-    EncodeTransactionInput, EncodeTransactionTask, EvmError, EvmProfile, EvmResultClass,
-    EvmTransaction, ExtractBurnInput, ExtractBurnTask, submit_raw_flow, ValidateAssetInput,
+    EncodeTransactionInput, EncodeTransactionTask, EvmError, EvmOutcomeDiagnostics, EvmProfile,
+    EvmResultClass, EvmTransaction, ExtractBurnInput, ExtractBurnTask, submit_raw_flow,
+    ValidateAssetInput,
     ValidateAssetTask,
     ValidateSpenderInput, ValidateSpenderTask, VerifyAndFreezeInput, VerifyAndFreezeTask,
     VerifySignatureInput, VerifySignatureTask,
@@ -68,11 +69,9 @@ use super::bridge_read::{
     solana_tx_config, verify_attested_message_binding, verify_network_task,
 };
 use super::{
-    BridgeDependencies, EvmOutcomeInfo, EvmResultOutcome, RuntimeNow, bridge_error,
-    bridge_evm_diagnostics, bridge_simulation_diagnostics_from_tx_error,
-    bridge_simulation_diagnostics_from_write_error, bridge_submit_solana_diagnostics, evm_error,
-    from_safe_result, legacy_record_cleanup_permission, poll_with_schedule,
-    query_iris_attestation_with_wait, retry_evm, retry_solana, submit_raw_task, tx_error,
+    BridgeDependencies, EvmResultOutcome, RuntimeNow, bridge_error, evm_error, from_safe_result,
+    legacy_record_cleanup_permission, poll_with_schedule, query_iris_attestation_with_wait,
+    retry_evm, retry_solana, submit_raw_task, tx_error,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -422,11 +421,11 @@ fn close_step_preview(
     }
 }
 
-fn evm_plan_outcome<O: EvmOutcomeInfo + EvmResultOutcome>(
+fn evm_plan_outcome<O: EvmOutcomeDiagnostics + EvmResultOutcome>(
     outcome: O,
     stage: BridgeStage,
 ) -> Result<O::Output, SimulationFailure> {
-    let diagnostics = bridge_evm_diagnostics(&outcome);
+    let diagnostics = outcome.bridge_diagnostics();
     outcome
         .into_evm_result()
         .map_err(|error| SimulationFailure {
@@ -658,7 +657,7 @@ fn compile_burn_plan(
         compiled.unsigned_message().clone(),
         compiled.message_digest(),
     ));
-    let raw_diagnostic = simulated.diagnostic;
+    let simulation_diagnostics = simulated.bridge_diagnostics();
     let receipt = match (simulated.terminal, simulated.simulation, simulated.error) {
         (
             uniclaviger_tx_submit::simulate_flow::State::Receipt,
@@ -686,17 +685,9 @@ fn compile_burn_plan(
         }
         (
             uniclaviger_tx_submit::simulate_flow::State::ProgramRejected,
-            Some(uniclaviger_data::write::SimulationOutcome::Failed {
-                error: write_error,
-                units_consumed,
-            }),
+            Some(uniclaviger_data::write::SimulationOutcome::Failed { .. }),
             _,
         ) => {
-            let diagnostics = bridge_simulation_diagnostics_from_write_error(
-                write_error,
-                units_consumed,
-                raw_diagnostic.as_ref(),
-            );
             return Err(SimulationFailure {
                 error: bridge_error(
                     BridgeErrorCode::SimulationFailed,
@@ -704,7 +695,7 @@ fn compile_burn_plan(
                     false,
                     "fix the Solana burn simulation failure before requesting a new preview",
                 ),
-                diagnostics,
+                diagnostics: simulation_diagnostics,
             });
         }
         (
@@ -713,11 +704,9 @@ fn compile_burn_plan(
             _,
             Some(error),
         ) => {
-            let diagnostics =
-                bridge_simulation_diagnostics_from_tx_error(error, raw_diagnostic.as_ref());
             return Err(SimulationFailure {
                 error: tx_error(error, BridgeStage::Simulate),
-                diagnostics,
+                diagnostics: simulation_diagnostics,
             });
         }
         _ => return Err(unsupported_stage(BridgeStage::Simulate).into()),
@@ -2009,7 +1998,7 @@ fn submit_precondition_diagnostic(message: &str) -> Option<BridgeSimulationDiagn
     BridgeSimulationDiagnostics::new(
         BridgeSimulationDiagnosticCategory::Precondition,
         None,
-        super::sanitize_diagnostic_text(message, BRIDGE_DIAGNOSTIC_MAX_MESSAGE_CHARS),
+        Some(message.to_string()),
         Vec::new(),
         None,
     )
@@ -2040,7 +2029,7 @@ fn broadcast_artifact(
                 );
             };
             let outcome = task.run(signed_bytes);
-            let diagnostics = bridge_evm_diagnostics(&outcome);
+            let diagnostics = outcome.bridge_diagnostics();
             let error = outcome.error;
             match outcome.terminal {
                 submit_raw_flow::State::Accepted => match outcome.result {
@@ -2119,7 +2108,7 @@ fn broadcast_artifact(
             };
             let task = SendFrozenTask::new(deps.solana_transport, &config);
             let outcome = task.run(signed_transaction);
-            let diagnostics = bridge_submit_solana_diagnostics(&outcome);
+            let diagnostics = outcome.bridge_diagnostics();
             let SendFrozenOutcome {
                 terminal,
                 result,

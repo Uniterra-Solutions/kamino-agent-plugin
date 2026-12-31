@@ -1213,3 +1213,131 @@ fn receive_write_step_operation_owns_intent_gate_and_no_auto_receive() {
         }
     }
 }
+
+#[test]
+fn bridge_diagnostics_are_owned_by_adapters_and_host_only_carries_them() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let host = manifest_dir.join("src/host");
+    let bridge = std::fs::read_to_string(host.join("bridge.rs")).unwrap();
+    let read = std::fs::read_to_string(host.join("bridge_read.rs")).unwrap();
+    let write = std::fs::read_to_string(host.join("bridge_write.rs")).unwrap();
+    for removed in [
+        "fn sanitize_diagnostic_text(",
+        "fn bridge_evm_diagnostics",
+        "fn bridge_submit_solana_diagnostics",
+        "fn classify_simulation_diagnostic",
+        "fn bridge_simulation_diagnostics",
+        "fn bridge_simulation_diagnostics_from_tx_error",
+        "fn bridge_simulation_diagnostics_from_write_error",
+    ] {
+        assert!(
+            !bridge.contains(removed),
+            "host/bridge.rs must not keep duplicate diagnostics judgement: {removed}"
+        );
+    }
+    assert!(
+        !bridge.contains("BridgeSimulationDiagnosticCategory::"),
+        "host/bridge.rs must not classify provider diagnostics"
+    );
+    for removed in [
+        "fn sanitize_diagnostic_text(",
+        "fn bridge_evm_diagnostics",
+        "fn bridge_submit_solana_diagnostics",
+        "fn classify_simulation_diagnostic",
+        "fn bridge_simulation_diagnostics",
+        "insufficient funds",
+        "blockhash expired",
+    ] {
+        assert!(
+            !write.contains(removed),
+            "host/bridge_write.rs must not keep duplicate diagnostics judgement or string parsing: {removed}"
+        );
+    }
+    assert_eq!(
+        write.matches("BridgeSimulationDiagnostics::new(").count(),
+        1,
+        "host/bridge_write.rs may only construct the fixed Host precondition diagnostic"
+    );
+    assert!(
+        write.contains("simulated.bridge_diagnostics()"),
+        "host/bridge_write.rs must carry the Solana Simulate diagnosis unchanged"
+    );
+    assert!(
+        write.matches("outcome.bridge_diagnostics()").count() >= 3,
+        "host/bridge_write.rs must project EVM/Solana adapter outcomes through bridge_diagnostics()"
+    );
+    assert!(
+        read.contains("diagnostic.bridge_diagnostics()"),
+        "host/bridge_read.rs must carry the Iris adapter diagnosis unchanged"
+    );
+
+    let evm = std::fs::read_to_string(
+        manifest_dir.join("../../plugins/evm/src/task.rs"),
+    )
+    .unwrap();
+    for required in [
+        "pub trait EvmOutcomeDiagnostics",
+        "fn bridge_diagnostics(&self) -> Option<BridgeSimulationDiagnostics>",
+        "fn sanitize_diagnostic_text(",
+        "fn project_bridge_diagnostics(",
+        "use BridgeSimulationDiagnosticCategory as C;",
+        "C::RpcRejected",
+        "C::HttpRejected",
+        "C::MalformedResponse",
+        "diagnostics.with_http_status(status)",
+        "diagnostics.with_rpc_error_data(data)",
+    ] {
+        assert!(
+            evm.contains(required),
+            "evm adapter must own bounded EVM diagnostics projection: {required}"
+        );
+    }
+    let tx_submit = std::fs::read_to_string(
+        manifest_dir.join("../../plugins/tx-submit/src/task.rs"),
+    )
+    .unwrap();
+    for required in [
+        "pub fn bridge_diagnostics(&self) -> Option<BridgeSimulationDiagnostics>",
+        "fn sanitize_diagnostic_text(",
+        "fn classify_simulation_diagnostic(",
+        "fn bridge_simulation_diagnostics(",
+        "fn bridge_simulation_diagnostics_from_tx_error(",
+        "fn bridge_simulation_diagnostics_from_write_error(",
+        "use BridgeSimulationDiagnosticCategory as C;",
+        "C::RpcRejected",
+        "C::Precondition",
+        "diagnostics.with_http_status(status)",
+        "diagnostics.with_rpc_error_data(data)",
+    ] {
+        assert!(
+            tx_submit.contains(required),
+            "tx-submit adapter must own bounded Solana diagnostics projection: {required}"
+        );
+    }
+    let cctp_iris = std::fs::read_to_string(
+        manifest_dir.join("../../plugins/cctp/src/iris.rs"),
+    )
+    .unwrap();
+    let cctp_task = std::fs::read_to_string(
+        manifest_dir.join("../../plugins/cctp/src/task.rs"),
+    )
+    .unwrap();
+    for required in [
+        "pub(crate) fn diagnostic_to_bridge(",
+        "use BridgeSimulationDiagnosticCategory as C;",
+        "C::IrisTransportError",
+        "C::IrisHttpError",
+        "C::IrisNonJsonResponse",
+        "C::IrisShapeMismatch",
+        "diagnostics.with_http_status(status)",
+    ] {
+        assert!(
+            cctp_iris.contains(required),
+            "cctp Iris adapter must own bounded Iris diagnostics projection: {required}"
+        );
+    }
+    assert!(
+        cctp_task.contains("pub fn bridge_diagnostics(&self) -> Option<BridgeSimulationDiagnostics>"),
+        "cctp Iris diagnostic must expose the owner projection"
+    );
+}
