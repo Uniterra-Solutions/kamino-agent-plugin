@@ -21,10 +21,10 @@ use uniclaviger_host_signer::{
     AllocateEventInput, AllocateEventOutcome, AllocateEventTask, GetIdentityV1Input,
     GetIdentityV1Outcome, GetIdentityV1Task, GetIdentityV2Input, GetIdentityV2Outcome,
     GetIdentityV2Task, LockInput, LockOutcome, LockReason, LockTarget, LockTask, SignChannel,
-    SignEventInput, SignEventOutcome, SignEventTask, SignMessageV2Input, SignMessageV2Outcome,
-    SignMessageV2Task, SignerEngine, StatusInput, StatusOutcome, StatusTarget, StatusTask,
-    UnlockInput, UnlockOutcome, UnlockTask, allocate_event_flow, lock_flow, sign_event_flow,
-    signer_unlock_flow,
+    RetireEventInput, RetireEventOutcome, RetireEventTask, SignEventInput, SignEventOutcome,
+    SignEventTask, SignMessageV2Input, SignMessageV2Outcome, SignMessageV2Task, SignerEngine,
+    StatusInput, StatusOutcome, StatusTarget, StatusTask, UnlockInput, UnlockOutcome, UnlockTask,
+    allocate_event_flow, lock_flow, retire_event_flow, sign_event_flow, signer_unlock_flow,
 };
 use uniclaviger_openssl_signer::{PassphraseBytes, verify_message};
 
@@ -152,6 +152,26 @@ fn sign_event(
     ) {
         SignEventOutcome::Signed(signed) => SignerResponseV2::EventAccountSigned(signed),
         SignEventOutcome::Rejected(error) => SignerResponseV2::Error(error),
+    }
+}
+
+fn retire_event(
+    engine: &mut SignerEngine,
+    request: &SignerRetireEventAccountRequest,
+    now_ms: u64,
+) -> SignerResponseV2 {
+    match RetireEventTask::new().retire(
+        engine,
+        RetireEventInput::Request {
+            channel: SignChannel::SignSocket,
+            frame_version: SIGNER_PROTOCOL_VERSION_V2,
+            request: request.clone(),
+            now_ms,
+        },
+    ) {
+        RetireEventOutcome::Retired(retired) => SignerResponseV2::EventAccountRetired(retired),
+        RetireEventOutcome::Rejected(error) => SignerResponseV2::Error(error),
+        other => panic!("unexpected retire outcome {other:?}"),
     }
 }
 
@@ -292,6 +312,65 @@ fn allocate_event_machine_declares_every_cell_and_rejects_illegal_events() {
     );
     assert_eq!(
         sign_event_flow::State::Signed.step(sign_event_flow::Event::Start),
+        None
+    );
+    assert_eq!(
+        uniclaviger_kernel::validate_machine(&retire_event_flow::SPEC),
+        Ok(())
+    );
+    assert!(retire_event_flow::SPEC.open.is_empty());
+    assert_eq!(
+        retire_event_flow::State::Requested.step(retire_event_flow::Event::Start),
+        Some(retire_event_flow::State::Validating)
+    );
+    assert_eq!(
+        retire_event_flow::State::Requested.step(retire_event_flow::Event::Expire),
+        Some(retire_event_flow::State::Expiring)
+    );
+    assert_eq!(
+        retire_event_flow::State::Requested
+            .step(retire_event_flow::Event::ServiceEnd),
+        Some(retire_event_flow::State::Sweeping)
+    );
+    assert_eq!(
+        retire_event_flow::State::Requested
+            .step(retire_event_flow::Event::InvalidChannel),
+        Some(retire_event_flow::State::Rejected)
+    );
+    assert_eq!(
+        retire_event_flow::State::Requested
+            .step(retire_event_flow::Event::InvalidVersion),
+        Some(retire_event_flow::State::Rejected)
+    );
+    assert_eq!(
+        retire_event_flow::State::Validating
+            .step(retire_event_flow::Event::Validated),
+        Some(retire_event_flow::State::Retiring)
+    );
+    assert_eq!(
+        retire_event_flow::State::Validating
+            .step(retire_event_flow::Event::AlreadyRetired),
+        Some(retire_event_flow::State::Retired)
+    );
+    assert_eq!(
+        retire_event_flow::State::Retiring.step(retire_event_flow::Event::Retired),
+        Some(retire_event_flow::State::Retired)
+    );
+    assert_eq!(
+        retire_event_flow::State::Expiring.step(retire_event_flow::Event::Cleaned),
+        Some(retire_event_flow::State::Expired)
+    );
+    assert_eq!(
+        retire_event_flow::State::Sweeping.step(retire_event_flow::Event::Cleaned),
+        Some(retire_event_flow::State::ServiceEnded)
+    );
+    assert_eq!(
+        retire_event_flow::State::Validating
+            .step(retire_event_flow::Event::Start),
+        None
+    );
+    assert_eq!(
+        retire_event_flow::State::Retired.step(retire_event_flow::Event::Start),
         None
     );
 }
@@ -573,7 +652,7 @@ fn retire_expiry_and_process_end_block_signing_and_wipe_key() {
         first.event_public_key().clone(),
     )
     .unwrap();
-    match engine.retire_event_account(&retire_request, 100) {
+    match retire_event(&mut engine, &retire_request, 100) {
         SignerResponseV2::EventAccountRetired(retired) => assert!(retired.retired()),
         other => panic!("unexpected retire response {other:?}"),
     }
@@ -604,7 +683,7 @@ fn retire_expiry_and_process_end_block_signing_and_wipe_key() {
     )
     .unwrap();
     assert_eq!(
-        engine.retire_event_account(&wrong_retire, 160),
+        retire_event(&mut engine, &wrong_retire, 160),
         SignerResponseV2::Error(SignerProtocolError::EventAccountBindingMismatch)
     );
     // Retire after signing is also accepted and still forbids signing.
@@ -627,7 +706,7 @@ fn retire_expiry_and_process_end_block_signing_and_wipe_key() {
     )
     .unwrap();
     assert!(matches!(
-        engine.retire_event_account(&second_retire, 1_200),
+        retire_event(&mut engine, &second_retire, 1_200),
         SignerResponseV2::EventAccountRetired(_)
     ));
     assert_eq!(
@@ -660,7 +739,7 @@ fn retire_expiry_and_process_end_block_signing_and_wipe_key() {
     )
     .unwrap();
     assert_eq!(
-        engine.retire_event_account(&expired_retire, 2_300_100),
+        retire_event(&mut engine, &expired_retire, 2_300_100),
         SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable)
     );
 
@@ -835,4 +914,18 @@ fn signer_runtime_owns_single_event_account_handle_issuer() {
     assert!(engine.contains("pub struct SignEventTask;"));
     assert!(engine.contains("AuthorizeEventUseTask::new().authorize_event_use("));
     assert!(engine.contains("OpenSslSignEventTask::new().sign("));
+    assert!(engine.contains("pub retire_event_flow {"));
+    assert!(engine.contains("pub struct RetireEventTask;"));
+    assert!(engine.contains("RetireEventTask::new().retire("));
+    assert!(!engine.contains("pub fn retire_event_account("));
+    assert!(!engine.contains("fn tick_event_accounts"));
+    assert!(!engine.contains("fn wipe_event_accounts_for_process_end"));
+    assert!(!engine.contains("pub fn sign_event_account("));
+    let server = files
+        .iter()
+        .find(|(name, _)| name == "server.rs")
+        .map(|(_, text)| text)
+        .expect("server source present");
+    assert!(server.contains("RetireEventTask::new().retire("));
+    assert!(!server.contains("engine.retire_event_account("));
 }
