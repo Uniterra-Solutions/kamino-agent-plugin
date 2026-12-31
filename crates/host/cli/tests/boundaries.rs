@@ -1798,6 +1798,8 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(host_bridge.contains("BridgeRecordTask::new("));
+    assert!(host_bridge.contains("legacy_record_cleanup_permission()"));
+    assert!(!host_bridge.contains("persist_legacy_cleanup"));
     assert!(host_bridge.contains("BridgePreviewTask::new("));
     assert!(host_bridge.contains("ClaimStepPreviewTask::new("));
     assert!(host_bridge.contains("RecordStepSignatureTask::new("));

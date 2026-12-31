@@ -10,7 +10,7 @@ use serde_json::Value;
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::shapes::{MintId, RequestId, Revision, Timestamp, WalletAddress};
 use uniclaviger_data::write::SignatureBytes;
-use uniclaviger_store::BridgeRecordTask;
+use uniclaviger_store::{BridgeRecordTask, LegacyCleanupPermission};
 
 fn run_argv(h: &mut BridgeHarness, argv: &[String]) -> (u8, String) {
     let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
@@ -193,7 +193,7 @@ fn real_ready_capture_rebinds_solana_event_template_message_id_and_reports_ready
     assert_eq!(h.signer.stats().sign_calls, 0);
     assert_eq!(h.solana.count_method("sendTransaction"), 0);
     // The rebound canonical message id is persisted for later receive steps.
-    let stored = BridgeRecordTask::new(&h.root.store()).load(&transfer_id, now);
+    let stored = BridgeRecordTask::new(&h.root.store()).load(&transfer_id, now, LegacyCleanupPermission::Permitted);
     let record = match stored {
         uniclaviger_data::contracts::ProcessResult::Completed((_, record)) => record,
         other => panic!("unexpected load result: {other:?}"),

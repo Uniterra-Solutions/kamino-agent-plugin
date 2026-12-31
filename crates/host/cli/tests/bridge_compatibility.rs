@@ -24,7 +24,7 @@ use uniclaviger_data::bridge::{
 };
 use uniclaviger_data::shapes::WalletAddress;
 use uniclaviger_data::write::MessageDigest;
-use uniclaviger_store::{BridgePreviewTask, BridgeRecordTask};
+use uniclaviger_store::{BridgePreviewTask, BridgeRecordTask, LegacyCleanupPermission};
 use uniclaviger_terminal::{
     BridgeExecutionMode, BridgeParseOutcome, PositionParseOutcome, parse_bridge_argv,
     parse_position_argv,
@@ -771,7 +771,7 @@ fn bridge_output_and_persisted_data_never_contain_secrets_and_event_key_is_ephem
     // Record/preview separation: immutable digest previews, record pointer only,
     // no secret or complete signed transaction in preview payload.
     let now = h.clock.now();
-    let record = match BridgeRecordTask::new(&h.root.store()).load(&transfer_id, now) {
+    let record = match BridgeRecordTask::new(&h.root.store()).load(&transfer_id, now, LegacyCleanupPermission::Permitted) {
         uniclaviger_data::contracts::ProcessResult::Completed((_, record)) => record,
         other => panic!("record load failed: {other:?}"),
     };

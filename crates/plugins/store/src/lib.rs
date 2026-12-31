@@ -158,7 +158,7 @@ use setting::{encode_binding_config, read_binding_setting};
 pub mod task;
 
 pub use bridge::{
-    BridgeRecordTask, RecordStepProgressOutcome, RecordStepProgressTask,
+    BridgeRecordTask, LegacyCleanupPermission, RecordStepProgressOutcome, RecordStepProgressTask,
     SupersedeStepPreviewOutcome, SupersedeStepPreviewRefusal, SupersedeStepPreviewTask,
     record_step_progress_flow, supersede_step_preview_flow,
 };

@@ -35,8 +35,10 @@ use crate::bridge_preview::{
 const RECORD_STORE_VERSION: &str = "bridge-transfer-record-store/v1";
 const MAX_RECORD_FILE_BYTES: usize = 1024 * 1024;
 /// Legacy complete-signed-transaction fact keys removed from older records.
-/// They are dropped on load and before any accepted atomic write while all
-/// other facts, fields and the stored revision remain unchanged.
+/// They are dropped in memory on read and before any accepted atomic write; a
+/// read rewrites the sanitized record only with the Host's explicit
+/// `LegacyCleanupPermission::Permitted` inside the same record lock while all
+/// other facts, fields, stored revision and time remain unchanged.
 const LEGACY_SIGNED_TRANSACTION_FACT_KEYS: &[&str] = &["eventFrozenSignedBytes"];
 
 const RECORD_UNAVAILABLE: &str = "bridge transfer record is unavailable";
@@ -66,6 +68,17 @@ struct DecodedBridgeTransferRecord {
     legacy_cleaned: bool,
 }
 
+/// Host-granted permission for a locked durable record read to persist the
+/// best-effort cleanup of a legacy signed-transaction fact. The store never
+/// decides cleanup on its own: `Permitted` allows the existing locked read
+/// critical section to rewrite the sanitized record under the same lock, while
+/// `Denied` leaves the stored bytes untouched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LegacyCleanupPermission {
+    Denied,
+    Permitted,
+}
+
 /// Host-exclusive durable transfer record task: load a record for status or
 /// resume and apply revision-checked create/update CAS with Host time.
 pub struct BridgeRecordTask<'a> {
@@ -80,10 +93,13 @@ impl<'a> BridgeRecordTask<'a> {
     /// Read a durable transfer record by its checked transfer id. Missing,
     /// corrupt, insecure or unknown-version records are reported explicitly;
     /// the task never reconstructs a record from a preview or guesses one.
+    /// `cleanup` is the Host's explicit permission for a same-lock best-effort
+    /// rewrite of a legacy record; the store never decides cleanup alone.
     pub fn load(
         &self,
         transfer_id: &BridgeTransferId,
         now: Timestamp,
+        cleanup: LegacyCleanupPermission,
     ) -> ProcessResult<(Revision, BridgeTransferRecord)> {
         let dir = match existing_namespace(self.store, BRIDGE_TRANSFER_NAMESPACE) {
             Ok(Some(dir)) => dir,
@@ -99,11 +115,12 @@ impl<'a> BridgeRecordTask<'a> {
             Ok(None) => return unavailable(RECORD_UNAVAILABLE),
             Err(fault) => return process_fault(fault),
         };
-        let stored = if decoded.legacy_cleaned {
-            persist_legacy_cleanup(&dir, transfer_id, &decoded)
-        } else {
-            decoded.stored
-        };
+        let stored =
+            if cleanup == LegacyCleanupPermission::Permitted && decoded.legacy_cleaned {
+                persist_legacy_cleanup(&dir, transfer_id, &decoded)
+            } else {
+                decoded.stored
+            };
         if now < stored.record.updated_at() {
             return refused(SafeErrorCode::ContractViolation, RECORD_BACKWARDS);
         }
@@ -114,10 +131,13 @@ impl<'a> BridgeRecordTask<'a> {
     /// source transaction identity (`approve.tx`, `burn.tx` or top-level
     /// `burnTx`). Used by status/resume source-tx lookup so a legacy
     /// burn_unknown record whose top-level `burnTx` is null still resolves.
+    /// `cleanup` is the Host's explicit permission for a same-lock best-effort
+    /// rewrite of the matched legacy record; the store never decides alone.
     pub fn find_by_source_transaction(
         &self,
         transaction: &BridgeTransactionIdentity,
         now: Timestamp,
+        cleanup: LegacyCleanupPermission,
     ) -> ProcessResult<Option<(Revision, BridgeTransferRecord)>> {
         let dir = match existing_namespace(self.store, BRIDGE_TRANSFER_NAMESPACE) {
             Ok(Some(dir)) => dir,
@@ -165,11 +185,12 @@ impl<'a> BridgeRecordTask<'a> {
             if !matches {
                 continue;
             }
-            let stored = if decoded.legacy_cleaned {
-                persist_legacy_cleanup(&dir, &transfer_id, &decoded)
-            } else {
-                decoded.stored
-            };
+            let stored =
+                if cleanup == LegacyCleanupPermission::Permitted && decoded.legacy_cleaned {
+                    persist_legacy_cleanup(&dir, &transfer_id, &decoded)
+                } else {
+                    decoded.stored
+                };
             if now < stored.record.updated_at() {
                 return ProcessResult::Refused(SafeError::new(
                     SafeErrorCode::ContractViolation,
@@ -802,10 +823,12 @@ fn persist_legacy_cleanup(
     let Ok(bytes) = encode_record(&decoded.stored) else {
         return decoded.stored.clone();
     };
-    // The stored revision, update time and every non-legacy field are
-    // unchanged; the rewrite only removes the legacy signed-transaction fact.
-    // Cleanup is best-effort on a read so status/read paths keep working even
-    // when the store is temporarily unwritable; the sanitized record is still
+    // Called only with explicit Host permission inside the record read's
+    // existing lock critical section (never after releasing and reacquiring
+    // the lock). The stored revision, update time and every non-legacy field
+    // are unchanged; the rewrite only removes the legacy signed-transaction
+    // fact. Cleanup is best-effort so status/read paths keep working even when
+    // the store is temporarily unwritable; the sanitized record is still
     // returned and every later accepted write persists the clean form.
     let _ = write_atomic(
         dir,

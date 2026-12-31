@@ -23,7 +23,7 @@ use uniclaviger_data::write::SignatureBytes;
 use uniclaviger_store::{
     BridgePreviewOutcome, BridgePreviewSignatureStage, BridgePreviewTask, BridgeRecordTask,
     ClaimStepPreviewOutcome, ClaimStepPreviewTask, CloseStepPreviewOutcome,
-    CloseStepPreviewTask, LocalStore, RecordStepProgressTask,
+    CloseStepPreviewTask, LegacyCleanupPermission, LocalStore, RecordStepProgressTask,
     RecordStepSignatureOutcome, RecordStepSignatureTask, StoreWriteTask,
     SupersedeStepPreviewOutcome, SupersedeStepPreviewRefusal, SupersedeStepPreviewTask,
     claim_step_preview_flow, record_step_progress_flow,
@@ -623,7 +623,7 @@ fn bridge_namespaces_are_separate_and_existing_binding_is_untouched() {
 
     // Missing record and missing preview report explicit unavailable answers.
     assert!(matches!(
-        record_task.load(&transfer_id(id), now(NOW)),
+        record_task.load(&transfer_id(id), now(NOW), LegacyCleanupPermission::Permitted),
         ProcessResult::Unavailable(_)
     ));
     assert!(matches!(
@@ -756,7 +756,7 @@ fn record_create_cas_reopen_last_known_facts_and_completed_steps() {
     );
     let reopened = LocalStore::new(&temp.path);
     let reopened_task = BridgeRecordTask::new(&reopened);
-    let (revision, loaded) = match reopened_task.load(&id, now(NOW + 100)) {
+    let (revision, loaded) = match reopened_task.load(&id, now(NOW + 100), LegacyCleanupPermission::Permitted) {
         ProcessResult::Completed((revision, record)) => (revision, record),
         other => panic!("record must reload after reopen: {other:?}"),
     };
@@ -767,7 +767,7 @@ fn record_create_cas_reopen_last_known_facts_and_completed_steps() {
 
     // Clock regression on load and backwards update timestamps are refused.
     assert_refused_record_load(
-        reopened_task.load(&id, now(NOW - 1)),
+        reopened_task.load(&id, now(NOW - 1), LegacyCleanupPermission::Permitted),
         SafeErrorCode::ContractViolation,
     );
 
@@ -864,7 +864,7 @@ fn record_create_cas_reopen_last_known_facts_and_completed_steps() {
         reopened_task.run(completed.clone(), Revision(2), now(NOW + 500)),
         ProcessResult::Completed(completed.clone())
     );
-    let (revision, loaded) = match reopened_task.load(&id, now(NOW + 500)) {
+    let (revision, loaded) = match reopened_task.load(&id, now(NOW + 500), LegacyCleanupPermission::Permitted) {
         ProcessResult::Completed(value) => value,
         other => panic!("completed record load failed: {other:?}"),
     };
@@ -933,7 +933,7 @@ fn record_unknown_keeps_lookup_clues_and_never_rewrites_failed_or_completed() {
     // its last-known lookup clues.
     let reopened = LocalStore::new(&temp.path);
     let reopened_task = BridgeRecordTask::new(&reopened);
-    let (revision, loaded) = match reopened_task.load(&id, now(NOW + 50)) {
+    let (revision, loaded) = match reopened_task.load(&id, now(NOW + 50), LegacyCleanupPermission::Permitted) {
         ProcessResult::Completed(value) => value,
         other => panic!("unknown record must reload: {other:?}"),
     };
@@ -1042,7 +1042,7 @@ fn record_unknown_keeps_lookup_clues_and_never_rewrites_failed_or_completed() {
         reopened_task.run(observed.clone(), Revision(1), now(NOW + 200)),
         ProcessResult::Completed(observed.clone())
     );
-    let (revision, loaded) = match reopened_task.load(&id, now(NOW + 300)) {
+    let (revision, loaded) = match reopened_task.load(&id, now(NOW + 300), LegacyCleanupPermission::Permitted) {
         ProcessResult::Completed(value) => value,
         other => panic!("observed unknown must reload: {other:?}"),
     };
@@ -1081,7 +1081,7 @@ fn record_corruption_version_symlink_and_half_write_reject_without_overwrite() {
     let backup = temp.path.join("record-backup.json");
     fs::rename(&file, &backup).unwrap();
     symlink(&backup, &file).unwrap();
-    assert_refused_record_load(task.load(&id, now(NOW)), SafeErrorCode::SettingCorrupt);
+    assert_refused_record_load(task.load(&id, now(NOW), LegacyCleanupPermission::Permitted), SafeErrorCode::SettingCorrupt);
     assert_refused_record(
         task.run(
             initial_record(id.as_str(), NOW + 100),
@@ -1098,7 +1098,7 @@ fn record_corruption_version_symlink_and_half_write_reject_without_overwrite() {
     let dir_backup = temp.path.join("records-backup");
     fs::rename(records_root(&temp.path), &dir_backup).unwrap();
     symlink(&dir_backup, records_root(&temp.path)).unwrap();
-    assert_refused_record_load(task.load(&id, now(NOW)), SafeErrorCode::SettingCorrupt);
+    assert_refused_record_load(task.load(&id, now(NOW), LegacyCleanupPermission::Permitted), SafeErrorCode::SettingCorrupt);
     assert_refused_record(
         task.run(
             initial_record(id.as_str(), NOW + 100),
@@ -1112,19 +1112,19 @@ fn record_corruption_version_symlink_and_half_write_reject_without_overwrite() {
 
     // Wrong file mode and lock symlink are rejected.
     fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
-    assert_refused_record_load(task.load(&id, now(NOW)), SafeErrorCode::SettingCorrupt);
+    assert_refused_record_load(task.load(&id, now(NOW), LegacyCleanupPermission::Permitted), SafeErrorCode::SettingCorrupt);
     fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
     let lock_backup = temp.path.join("record-lock-backup");
     fs::rename(record_lock(&temp.path), &lock_backup).unwrap();
     symlink(&lock_backup, record_lock(&temp.path)).unwrap();
-    assert_refused_record_load(task.load(&id, now(NOW)), SafeErrorCode::SettingCorrupt);
+    assert_refused_record_load(task.load(&id, now(NOW), LegacyCleanupPermission::Permitted), SafeErrorCode::SettingCorrupt);
     fs::remove_file(record_lock(&temp.path)).unwrap();
     fs::rename(&lock_backup, record_lock(&temp.path)).unwrap();
 
     // Corrupt half-write bytes and unknown version are refused explicitly.
     let half = &original[..original.len() / 2];
     fs::write(&file, half).unwrap();
-    assert_refused_record_load(task.load(&id, now(NOW)), SafeErrorCode::SettingCorrupt);
+    assert_refused_record_load(task.load(&id, now(NOW), LegacyCleanupPermission::Permitted), SafeErrorCode::SettingCorrupt);
     let half_before = fs::read(&file).unwrap();
     assert_refused_record(
         task.run(
@@ -1142,7 +1142,7 @@ fn record_corruption_version_symlink_and_half_write_reject_without_overwrite() {
     );
     fs::write(&file, wrong_storage_version.as_bytes()).unwrap();
     assert_refused_record_load(
-        task.load(&id, now(NOW)),
+        task.load(&id, now(NOW), LegacyCleanupPermission::Permitted),
         SafeErrorCode::SettingInvalidVersion,
     );
 
@@ -1151,7 +1151,7 @@ fn record_corruption_version_symlink_and_half_write_reject_without_overwrite() {
         .replace("bridge-transfer/v1", "bridge-transfer/v2");
     fs::write(&file, wrong_schema_version.as_bytes()).unwrap();
     assert_refused_record_load(
-        task.load(&id, now(NOW)),
+        task.load(&id, now(NOW), LegacyCleanupPermission::Permitted),
         SafeErrorCode::SettingInvalidVersion,
     );
 
@@ -1165,7 +1165,7 @@ fn record_corruption_version_symlink_and_half_write_reject_without_overwrite() {
     );
     fs::write(record_path(&temp.path, other_id.as_str()), &original).unwrap();
     assert_refused_record_load(
-        task.load(&other_id, now(NOW)),
+        task.load(&other_id, now(NOW), LegacyCleanupPermission::Permitted),
         SafeErrorCode::SettingCorrupt,
     );
 }
@@ -2012,7 +2012,7 @@ fn bridge_tasks_connect_only_by_checked_transfer_id_and_step_digest() {
     ));
     assert_eq!(fs::read(record_path(&temp.path, id)).unwrap(), record_bytes);
     assert_eq!(
-        record_task.load(&transfer_id(id), now(NOW)),
+        record_task.load(&transfer_id(id), now(NOW), LegacyCleanupPermission::Permitted),
         ProcessResult::Completed((Revision(1), record))
     );
     assert_ne!(
@@ -2034,7 +2034,7 @@ fn bridge_tasks_connect_only_by_checked_transfer_id_and_step_digest() {
     assert_not_completed_preview(preview_task.create(&wrong_transfer, Revision(1), now(NOW + 100)));
     // Missing record for a different id stays unavailable, never guessed.
     assert!(matches!(
-        record_task.load(&transfer_id("transfer-missing"), now(NOW)),
+        record_task.load(&transfer_id("transfer-missing"), now(NOW), LegacyCleanupPermission::Permitted),
         ProcessResult::Unavailable(_)
     ));
 }
@@ -2235,7 +2235,7 @@ fn pointer_replacement_cas_appends_history_and_keeps_old_preview_unchanged() {
             NOW + 10,
         ))
     );
-    let (_, loaded) = match task.load(&id, now(NOW + 10)) {
+    let (_, loaded) = match task.load(&id, now(NOW + 10), LegacyCleanupPermission::Permitted) {
         ProcessResult::Completed(value) => value,
         other => panic!("load failed: {other:?}"),
     };
@@ -2295,7 +2295,7 @@ fn pointer_replacement_cas_appends_history_and_keeps_old_preview_unchanged() {
         ),
         SupersedeStepPreviewOutcome::Superseded(_)
     ));
-    let (_, loaded) = match task.load(&id, now(NOW + 30)) {
+    let (_, loaded) = match task.load(&id, now(NOW + 30), LegacyCleanupPermission::Permitted) {
         ProcessResult::Completed(value) => value,
         other => panic!("load failed: {other:?}"),
     };
@@ -2919,13 +2919,25 @@ fn legacy_record_load_migrates_signed_transaction_fact_and_preserves_revision_an
     assert!(before.contains("eventFrozenSignedBytes"));
     assert!(before.contains(legacy_value));
 
+    // Loading without Host permission returns the sanitized record but never
+    // decides cleanup on its own; the stored bytes stay untouched.
+    let (denied_revision, denied) =
+        match task.load(&id, now(NOW + 5), LegacyCleanupPermission::Denied) {
+            ProcessResult::Completed(value) => value,
+            other => panic!("legacy record denied load failed: {other:?}"),
+        };
+    assert_eq!(denied_revision, Revision(1));
+    assert_eq!(denied, clean);
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+
     // Loading the legacy record returns a sanitized record, preserves the
     // stored revision and all non-legacy fields/facts, and atomically cleans
     // the persisted JSON at the same revision.
-    let (revision, loaded) = match task.load(&id, now(NOW + 10)) {
-        ProcessResult::Completed(value) => value,
-        other => panic!("legacy record load failed: {other:?}"),
-    };
+    let (revision, loaded) =
+        match task.load(&id, now(NOW + 10), LegacyCleanupPermission::Permitted) {
+            ProcessResult::Completed(value) => value,
+            other => panic!("legacy record load failed: {other:?}"),
+        };
     assert_eq!(revision, Revision(1));
     assert_eq!(loaded, clean);
     assert_eq!(loaded.last_known(), clean.last_known());
@@ -2957,7 +2969,7 @@ fn legacy_record_load_migrates_signed_transaction_fact_and_preserves_revision_an
     assert_eq!(mode(&path), 0o600);
 
     // Reload is stable and the preserved revision still drives normal CAS.
-    let (again_revision, again) = match task.load(&id, now(NOW + 20)) {
+    let (again_revision, again) = match task.load(&id, now(NOW + 20), LegacyCleanupPermission::Permitted) {
         ProcessResult::Completed(value) => value,
         other => panic!("migrated record reload failed: {other:?}"),
     };
@@ -2971,7 +2983,7 @@ fn legacy_record_load_migrates_signed_transaction_fact_and_preserves_revision_an
         ProcessResult::Completed(updated.clone())
     );
     assert_eq!(
-        task.load(&id, now(NOW + 100)),
+        task.load(&id, now(NOW + 100), LegacyCleanupPermission::Permitted),
         ProcessResult::Completed((Revision(2), updated.clone()))
     );
     assert_refused_record(
@@ -2982,6 +2994,43 @@ fn legacy_record_load_migrates_signed_transaction_fact_and_preserves_revision_an
         ),
         SafeErrorCode::WriteConflict,
     );
+
+    // Source-transaction lookup honors the same explicit Host permission in
+    // its existing lock critical section: denied leaves bytes untouched and
+    // permitted atomically cleans the matched legacy record.
+    let find_id = transfer_id("transfer-legacy-find");
+    let find_record = burn_unknown_record(find_id.as_str(), NOW);
+    let find_legacy = "bGVnYWN5LWZpbmQtc2VudGluZWw=";
+    seed_legacy_record(&temp, &task, &find_id, &find_record, find_legacy);
+    let find_path = record_path(&temp.path, find_id.as_str());
+    let find_tx = find_record.burn().tx().cloned().unwrap();
+    let find_before = fs::read(&find_path).unwrap();
+    match task.find_by_source_transaction(
+        &find_tx,
+        now(NOW + 10),
+        LegacyCleanupPermission::Denied,
+    ) {
+        ProcessResult::Completed(Some((revision, record))) => {
+            assert_eq!(revision, Revision(1));
+            assert_eq!(record, find_record);
+        }
+        other => panic!("denied source lookup failed: {other:?}"),
+    }
+    assert_eq!(fs::read(&find_path).unwrap(), find_before);
+    match task.find_by_source_transaction(
+        &find_tx,
+        now(NOW + 10),
+        LegacyCleanupPermission::Permitted,
+    ) {
+        ProcessResult::Completed(Some((revision, record))) => {
+            assert_eq!(revision, Revision(1));
+            assert_eq!(record, find_record);
+        }
+        other => panic!("permitted source lookup failed: {other:?}"),
+    }
+    let find_after = fs::read_to_string(&find_path).unwrap();
+    assert!(!find_after.contains("eventFrozenSignedBytes"));
+    assert!(!find_after.contains(find_legacy));
 }
 
 #[test]
@@ -3053,7 +3102,7 @@ fn legacy_record_load_write_path_sanitizes_and_new_record_does_not_rewrite() {
     let new_path = record_path(&temp.path, new_id.as_str());
     let bytes_before = fs::read(&new_path).unwrap();
     assert_eq!(
-        task.load(&new_id, now(NOW + 10)),
+        task.load(&new_id, now(NOW + 10), LegacyCleanupPermission::Permitted),
         ProcessResult::Completed((Revision(1), new_clean))
     );
     assert_eq!(fs::read(&new_path).unwrap(), bytes_before);
@@ -3089,7 +3138,7 @@ fn record_step_progress_is_the_single_typed_store_progress_cas() {
     );
     assert_eq!(recorded.process_result(), ProcessResult::Completed(updated.clone()));
     assert_eq!(
-        record_task.load(&id, now(NOW + 10)),
+        record_task.load(&id, now(NOW + 10), LegacyCleanupPermission::Permitted),
         ProcessResult::Completed((Revision(2), updated.clone()))
     );
     let bytes = fs::read(&file).unwrap();

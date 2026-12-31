@@ -14,7 +14,7 @@ use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::shapes::{RequestId, Revision, Timestamp, WalletAddress};
 use uniclaviger_host::HostRetryPolicy;
 use uniclaviger_host::host::bridge::BridgeRunConfig;
-use uniclaviger_store::{BridgeRecordTask, LocalStore};
+use uniclaviger_store::{BridgeRecordTask, LegacyCleanupPermission, LocalStore};
 
 fn run_argv(h: &mut BridgeHarness, argv: &[String]) -> (u8, String) {
     let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
@@ -808,6 +808,7 @@ fn bridge_source_request_id_round_matches_record_preview_and_frozen_format() {
     let loaded = BridgeRecordTask::new(&h.root.store()).load(
         &BridgeTransferId::parse(&transfer_id).unwrap(),
         Timestamp::from_millis(1_700_000_000_000),
+        LegacyCleanupPermission::Permitted,
     );
     let record = match loaded {
         ProcessResult::Completed((_revision, record)) => record,

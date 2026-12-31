@@ -309,6 +309,7 @@ fn real_readonly_rpc_error_shape_preserves_code_message_and_data_classification(
     let record = match uniclaviger_store::BridgeRecordTask::new(&h.root.store()).load(
         &BridgeTransferId::parse(&transfer_id).unwrap(),
         h.clock.now(),
+        uniclaviger_store::LegacyCleanupPermission::Permitted,
     ) {
         uniclaviger_data::contracts::ProcessResult::Completed((_, record)) => record,
         other => panic!("record load failed: {other:?}"),
