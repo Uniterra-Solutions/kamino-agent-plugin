@@ -67,7 +67,7 @@ struct Deduplicated {
     raw_missing_keys: BTreeSet<PositionKey>,
     by_key: BTreeMap<PositionKey, Vec<Observation>>,
     detected_conflicts: Vec<ConflictingObservation>,
-    obligation_kinds: BTreeMap<ObligationIdentity, EquityKind>,
+    conflicts: Vec<ConflictingObservation>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -283,27 +283,29 @@ impl ReconcileSession {
         let mut detected_conflicts = Vec::new();
         let mut by_key = BTreeMap::new();
 
-        let obligation_kinds = collect_obligation_kinds(
-            attributed
-                .grouped
-                .values()
-                .flat_map(|observations| observations.iter().cloned()),
-        );
-        let issues: Vec<Issue> = attributed
-            .issues
-            .iter()
-            .map(|issue| rekey_issue(issue, &obligation_kinds))
+        let Attributed {
+            issues,
+            grouped: attributed_grouped,
+            raw_missing_keys,
+        } = attributed;
+        let grouped_observations: Vec<Observation> = attributed_grouped
+            .into_values()
+            .flat_map(|observations| observations.into_iter())
             .collect();
+        let normalized = normalize_dataset_keys(
+            &self.dataset.target,
+            grouped_observations,
+            issues,
+            self.dataset.conflicts.clone(),
+        );
+        let issues = normalized.issues;
 
         let mut grouped: BTreeMap<PositionKey, Vec<Observation>> = BTreeMap::new();
-        for (_, observations) in attributed.grouped {
-            for mut observation in observations {
-                observation.key = canonical_key(&observation.key, &obligation_kinds);
-                grouped
-                    .entry(observation.key.clone())
-                    .or_default()
-                    .push(observation);
-            }
+        for observation in normalized.observations {
+            grouped
+                .entry(observation.key.clone())
+                .or_default()
+                .push(observation);
         }
 
         for (key, record_observations) in grouped {
@@ -315,10 +317,10 @@ impl ReconcileSession {
 
         self.deduplicated = Some(Deduplicated {
             issues,
-            raw_missing_keys: attributed.raw_missing_keys,
+            raw_missing_keys,
             by_key,
             detected_conflicts,
-            obligation_kinds,
+            conflicts: normalized.conflicts,
         });
     }
 
@@ -327,19 +329,26 @@ impl ReconcileSession {
             .deduplicated
             .take()
             .expect("deduplicate stage ran before map_fields");
+        let Deduplicated {
+            issues,
+            raw_missing_keys,
+            by_key,
+            detected_conflicts,
+            conflicts: normalized_conflicts,
+        } = deduplicated;
         let catalog = &self.field_catalog;
-        let mut all_issues = deduplicated.issues;
+        let mut all_issues = issues;
         let mut record_of_key: BTreeMap<PositionKey, (PageGroup, Vec<Observation>)> =
             BTreeMap::new();
 
-        for (key, record_observations) in deduplicated.by_key {
+        for (key, record_observations) in by_key {
             // Map every observation field against the page contract.
             for observation in &record_observations {
                 all_issues.extend(validate_observation_against_catalog(observation, catalog));
             }
 
             // Kind/identity gaps that always stay visible.
-            if !deduplicated.raw_missing_keys.contains(&key)
+            if !raw_missing_keys.contains(&key)
                 && (matches!(key.subject, PositionSubject::UnknownProduct(_))
                     || key.kind == EquityKind::Unknown)
             {
@@ -400,16 +409,8 @@ impl ReconcileSession {
 
         // Preserve existing conflicts for this target and merge with detected
         // ones.
-        let target = &self.dataset.target;
-        let mut conflicts: Vec<ConflictingObservation> = self
-            .dataset
-            .conflicts
-            .iter()
-            .filter(|conflict| attributed(&conflict.key, target))
-            .map(|conflict| rekey_conflict(conflict, &deduplicated.obligation_kinds))
-            .map(canonical_conflict)
-            .collect();
-        conflicts.extend(deduplicated.detected_conflicts);
+        let mut conflicts: Vec<ConflictingObservation> = normalized_conflicts;
+        conflicts.extend(detected_conflicts);
         conflicts.sort_by(|a, b| {
             conflict_identity(a)
                 .cmp(&conflict_identity(b))

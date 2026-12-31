@@ -427,10 +427,55 @@ fn attributed_issues(dataset: &Dataset) -> Vec<Issue> {
         .collect()
 }
 
+/// Result of the single private key-normalization operation shared by the
+/// query attribution projection and the full reconciliation pipeline. The
+/// projection-specific attribution/filtering happens before this call; this
+/// operation only normalizes identity/scope keys and rekeys observations,
+/// issues and conflicts through the owner rules.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NormalizedKeys {
+    observations: Vec<Observation>,
+    issues: Vec<Issue>,
+    conflicts: Vec<ConflictingObservation>,
+}
+
+fn normalize_dataset_keys(
+    target: &QueryTarget,
+    observations: Vec<Observation>,
+    issues: Vec<Issue>,
+    conflicts: Vec<ConflictingObservation>,
+) -> NormalizedKeys {
+    let obligation_kinds = collect_obligation_kinds(observations.iter().cloned());
+    let observations = observations
+        .into_iter()
+        .map(|mut observation| {
+            observation.key = canonical_key(&observation.key, &obligation_kinds);
+            observation
+        })
+        .collect();
+    let issues = issues
+        .iter()
+        .map(|issue| rekey_issue(issue, &obligation_kinds))
+        .collect();
+    let conflicts = conflicts
+        .iter()
+        .filter(|conflict| attributed(&conflict.key, target))
+        .map(|conflict| canonical_conflict(rekey_conflict(conflict, &obligation_kinds)))
+        .collect();
+    NormalizedKeys {
+        observations,
+        issues,
+        conflicts,
+    }
+}
+
 /// Attribute one frozen query dataset to its target and resolve same-account
 /// cross-source identity using the single ownership rules of this crate,
 /// preserving the query-specific explicit OwnerMismatch gap projection for
-/// foreign observations and the incoming dataset issue order.
+/// foreign observations and the incoming dataset issue order. Input
+/// observations/conflicts are returned in the original query ordering; the
+/// query-specific ordering is a named projection distinct from the full
+/// reconciliation ordering.
 fn attribute_query_dataset(dataset: &Dataset) -> AttributedDataset {
     let target = &dataset.target;
     let mut candidate_observations = Vec::new();
@@ -459,30 +504,22 @@ fn attribute_query_dataset(dataset: &Dataset) -> AttributedDataset {
             }
         }
     }
-    let obligation_kinds = collect_obligation_kinds(candidate_observations.iter().cloned());
-    let issues: Vec<Issue> = dataset
-        .issues
-        .iter()
-        .map(|issue| rekey_issue(issue, &obligation_kinds))
-        .collect();
-    let observations = candidate_observations
-        .into_iter()
-        .map(|mut observation| {
-            observation.key = canonical_key(&observation.key, &obligation_kinds);
-            observation
-        })
-        .collect();
-    let conflicts = dataset
-        .conflicts
-        .iter()
-        .filter(|conflict| attributed(&conflict.key, target))
-        .map(|conflict| canonical_conflict(rekey_conflict(conflict, &obligation_kinds)))
-        .collect();
+    let normalized = normalize_dataset_keys(
+        target,
+        candidate_observations,
+        dataset.issues.clone(),
+        dataset.conflicts.clone(),
+    );
+    let mut observations = normalized.observations;
+    observations.sort_by_key(query_observation_sort_key);
+    let mut conflicts = normalized.conflicts;
+    conflicts.sort_by_key(query_conflict_sort_key);
+    conflicts.dedup_by(|a, b| query_conflict_sort_key(a) == query_conflict_sort_key(b));
     AttributedDataset {
         target: dataset.target.clone(),
         observations,
         conflicts,
-        issues,
+        issues: normalized.issues,
         foreign_issues,
         sections: dataset.sections.clone(),
         accounts: dataset.accounts.clone(),
@@ -864,6 +901,47 @@ fn is_known_catalog_group(group: &str) -> bool {
             | "WithdrawTicket"
             | "UnknownProduct"
             | "PendingVerification"
+    )
+}
+
+/// Query projection ordering for observations. This named query order is
+/// distinct from the full reconciliation JSON ordering; it preserves the
+/// original report observation ordering.
+fn query_observation_sort_key(
+    observation: &Observation,
+) -> (String, String, String, String, String, i64) {
+    (
+        observation.field.0.clone(),
+        observation
+            .line
+            .as_ref()
+            .map(|line| line.direction.as_str().to_string())
+            .unwrap_or_default(),
+        observation
+            .line
+            .as_ref()
+            .map(|line| line.mint.0.clone())
+            .unwrap_or_default(),
+        observation
+            .line
+            .as_ref()
+            .and_then(|line| line.reserve.as_ref())
+            .map(|reserve| reserve.0.clone())
+            .unwrap_or_default(),
+        observation.source.locator.clone(),
+        observation.observed_at.as_millis(),
+    )
+}
+
+/// Query projection ordering for conflicts, named separately from the full
+/// reconciliation conflict identity ordering.
+fn query_conflict_sort_key(conflict: &ConflictingObservation) -> String {
+    format!(
+        "{:?}|{:?}|{:?}|{:?}",
+        conflict.key,
+        conflict.field,
+        query_observation_sort_key(&conflict.first),
+        query_observation_sort_key(&conflict.second)
     )
 }
 
