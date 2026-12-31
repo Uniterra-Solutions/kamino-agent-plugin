@@ -5,8 +5,9 @@
 //! complete account bytes and unique sorted entry indices. Decoded facts keep
 //! the source feed address, exact integer value and exponent, publication time,
 //! update slot, batch slot B and the strict `SimulationOnly` usage ceiling.
-//! None of these trusted or in-process shapes can be forged through JSON
-//! deserialization.
+//! A decoded answer also carries the in-memory decoder evidence digest binding
+//! the observed feed bytes and decoded facts to one decode round; it is never
+//! serialized and cannot be forged through JSON deserialization.
 //!
 //! ```compile_fail
 //! use uniclaviger_data::oracle::OraclePriceIndex;
@@ -431,6 +432,8 @@ data! {
         batch_slot: Slot,
         facts: Vec<OraclePriceFact>,
         usage: PositionPlanUsage,
+        #[serde(skip)]
+        decoder_evidence: Option<[u8; 32]>,
     }
 }
 
@@ -480,7 +483,23 @@ impl OracleFacts {
             batch_slot,
             facts,
             usage,
+            decoder_evidence: None,
         })
+    }
+
+    /// Bind this decoded answer to the exact checked decode input and facts
+    /// produced by the Scope DecodePrices operation. Only the caller that
+    /// actually observed the feed bytes and decoded the entries can construct
+    /// this in-memory evidence digest; plain `new` facts carry no binding.
+    pub fn with_decoder_evidence(mut self, input: &OracleDecodeInput) -> Self {
+        self.decoder_evidence = Some(decoder_evidence_digest(input, &self));
+        self
+    }
+
+    /// True only when this answer still carries the evidence digest for the
+    /// same network, batch slot, observed feed views/indices and decoded facts.
+    pub fn decoder_evidence_matches(&self, input: &OracleDecodeInput) -> bool {
+        self.decoder_evidence == Some(decoder_evidence_digest(input, self))
     }
 
     pub fn network(&self) -> Network {
@@ -505,6 +524,190 @@ impl<'de> Deserialize<'de> for OracleFacts {
         Err(<D::Error as serde::de::Error>::custom(
             "oracle facts cannot be deserialized as trusted answers",
         ))
+    }
+}
+
+fn push_len_prefixed(hasher: &mut EvidenceHasher, bytes: &[u8]) {
+    hasher.update(&(bytes.len() as u64).to_be_bytes());
+    hasher.update(bytes);
+}
+
+fn push_u64(hasher: &mut EvidenceHasher, value: u64) {
+    hasher.update(&value.to_be_bytes());
+}
+
+fn push_u32(hasher: &mut EvidenceHasher, value: u32) {
+    hasher.update(&value.to_be_bytes());
+}
+
+fn push_u16(hasher: &mut EvidenceHasher, value: u16) {
+    hasher.update(&value.to_be_bytes());
+}
+
+fn usage_tag(usage: PositionPlanUsage) -> u8 {
+    match usage {
+        PositionPlanUsage::SimulationOnly => 0,
+        PositionPlanUsage::ExecuteAllowed => 1,
+    }
+}
+
+/// Digest of one complete Scope decode round: network, batch slot, every
+/// observed feed view (identity, owner, executable flag, complete raw account
+/// bytes and requested indices) and every decoded price fact. It is an
+/// in-memory evidence binding only; no persistence or wire field is added.
+fn decoder_evidence_digest(input: &OracleDecodeInput, facts: &OracleFacts) -> [u8; 32] {
+    let mut hasher = EvidenceHasher::new();
+    hasher.update(b"uniclaviger-scope-decoded-evidence/v1");
+    push_len_prefixed(&mut hasher, input.network().as_str().as_bytes());
+    push_u64(&mut hasher, input.batch_slot().get());
+    push_u32(&mut hasher, input.feeds().len() as u32);
+    for feed in input.feeds() {
+        push_len_prefixed(&mut hasher, feed.expected_address().as_str().as_bytes());
+        push_len_prefixed(&mut hasher, feed.actual_address().as_str().as_bytes());
+        push_len_prefixed(&mut hasher, feed.owner().as_str().as_bytes());
+        hasher.update(&[u8::from(feed.executable())]);
+        push_len_prefixed(&mut hasher, feed.data());
+        push_u32(&mut hasher, feed.indices().len() as u32);
+        for index in feed.indices() {
+            push_u16(&mut hasher, index.get());
+        }
+    }
+    push_u32(&mut hasher, facts.facts().len() as u32);
+    for fact in facts.facts() {
+        push_len_prefixed(&mut hasher, fact.feed().as_str().as_bytes());
+        push_u16(&mut hasher, fact.index().get());
+        push_u64(&mut hasher, fact.value());
+        push_u64(&mut hasher, fact.exponent());
+        push_u64(&mut hasher, fact.last_updated_slot().get());
+        push_u64(&mut hasher, fact.unix_timestamp());
+        push_u64(&mut hasher, fact.batch_slot().get());
+        hasher.update(&[usage_tag(fact.usage())]);
+    }
+    push_len_prefixed(&mut hasher, facts.network().as_str().as_bytes());
+    push_u64(&mut hasher, facts.batch_slot().get());
+    hasher.update(&[usage_tag(facts.usage())]);
+    hasher.finish()
+}
+
+/// Minimal dependency-free SHA-256 used only for the in-memory evidence
+/// binding between the Scope decoder and its consumer.
+struct EvidenceHasher {
+    state: [u32; 8],
+    buffer: [u8; 64],
+    buffered: usize,
+    length: u64,
+}
+
+impl EvidenceHasher {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+
+    fn new() -> Self {
+        Self {
+            state: [
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+                0x5be0cd19,
+            ],
+            buffer: [0u8; 64],
+            buffered: 0,
+            length: 0,
+        }
+    }
+
+    fn update(&mut self, mut data: &[u8]) {
+        self.length = self.length.wrapping_add(data.len() as u64);
+        if self.buffered > 0 {
+            let take = (64 - self.buffered).min(data.len());
+            self.buffer[self.buffered..self.buffered + take].copy_from_slice(&data[..take]);
+            self.buffered += take;
+            data = &data[take..];
+            if self.buffered == 64 {
+                let block = self.buffer;
+                self.compress(&block);
+                self.buffered = 0;
+            }
+        }
+        while data.len() >= 64 {
+            let block: [u8; 64] = data[..64].try_into().expect("full sha256 block");
+            self.compress(&block);
+            data = &data[64..];
+        }
+        if !data.is_empty() {
+            self.buffer[..data.len()].copy_from_slice(data);
+            self.buffered = data.len();
+        }
+    }
+
+    fn compress(&mut self, block: &[u8; 64]) {
+        let mut schedule = [0u32; 64];
+        for (index, word) in schedule.iter_mut().take(16).enumerate() {
+            let base = index * 4;
+            *word = u32::from_be_bytes([
+                block[base],
+                block[base + 1],
+                block[base + 2],
+                block[base + 3],
+            ]);
+        }
+        for index in 16..64 {
+            let s0 = schedule[index - 15].rotate_right(7)
+                ^ schedule[index - 15].rotate_right(18)
+                ^ (schedule[index - 15] >> 3);
+            let s1 = schedule[index - 2].rotate_right(17)
+                ^ schedule[index - 2].rotate_right(19)
+                ^ (schedule[index - 2] >> 10);
+            schedule[index] = schedule[index - 16]
+                .wrapping_add(s0)
+                .wrapping_add(schedule[index - 7])
+                .wrapping_add(s1);
+        }
+        let mut work = self.state;
+        for index in 0..64 {
+            let s1 = work[4].rotate_right(6) ^ work[4].rotate_right(11) ^ work[4].rotate_right(25);
+            let choice = (work[4] & work[5]) ^ (!work[4] & work[6]);
+            let temp1 = work[7]
+                .wrapping_add(s1)
+                .wrapping_add(choice)
+                .wrapping_add(Self::K[index])
+                .wrapping_add(schedule[index]);
+            let s0 = work[0].rotate_right(2) ^ work[0].rotate_right(13) ^ work[0].rotate_right(22);
+            let majority = (work[0] & work[1]) ^ (work[0] & work[2]) ^ (work[1] & work[2]);
+            let temp2 = s0.wrapping_add(majority);
+            work[7] = work[6];
+            work[6] = work[5];
+            work[5] = work[4];
+            work[4] = work[3].wrapping_add(temp1);
+            work[3] = work[2];
+            work[2] = work[1];
+            work[1] = work[0];
+            work[0] = temp1.wrapping_add(temp2);
+        }
+        for (state, value) in self.state.iter_mut().zip(work) {
+            *state = state.wrapping_add(value);
+        }
+    }
+
+    fn finish(mut self) -> [u8; 32] {
+        let bit_length = self.length.wrapping_mul(8);
+        self.update(&[0x80]);
+        let zeros = (56 + 64 - (self.buffered % 64)) % 64;
+        self.update(&vec![0u8; zeros]);
+        self.update(&bit_length.to_be_bytes());
+        let mut out = [0u8; 32];
+        for (chunk, word) in out.chunks_exact_mut(4).zip(self.state) {
+            chunk.copy_from_slice(&word.to_be_bytes());
+        }
+        out
     }
 }
 

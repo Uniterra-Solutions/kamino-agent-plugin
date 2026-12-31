@@ -2034,3 +2034,43 @@ fn t29_recordings_have_no_signer_private_key_credentials_send_or_status() {
         .is_err()
     );
 }
+
+#[test]
+fn production_host_has_no_duplicate_scope_price_layout_decode() {
+    fn collect_sources(dir: &Path, out: &mut Vec<PathBuf>) {
+        let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+            .unwrap_or_else(|error| panic!("read {}: {error}", dir.display()))
+            .map(|entry| entry.expect("dir entry").path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                collect_sources(&path, out);
+            } else if path.extension().and_then(|extension| extension.to_str()) == Some("rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    let source_root = workspace_root().join("crates/host/cli/src");
+    let mut sources = Vec::new();
+    collect_sources(&source_root, &mut sources);
+    assert!(!sources.is_empty(), "host sources must be scanned");
+    for file in sources {
+        let source = fs::read_to_string(&file).expect("read host source");
+        for forbidden in [
+            "SCOPE_PRICES_HEADER_BYTES",
+            "SCOPE_PRICE_ENTRY_BYTES",
+            "SCOPE_PRICES_ACCOUNT_BYTES",
+            "SCOPE_PRICES_DISCRIMINATOR",
+            "SCOPE_ORACLE_OWNER",
+            "verify_fact_against_batch",
+        ] {
+            assert!(
+                !source.contains(forbidden),
+                "{} must not duplicate Scope price layout decoding ({forbidden})",
+                file.display()
+            );
+        }
+    }
+}

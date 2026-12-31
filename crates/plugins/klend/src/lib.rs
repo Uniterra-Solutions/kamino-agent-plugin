@@ -216,7 +216,8 @@ fn map_snapshot_step(step: crate::collateral::snapshot::SnapshotReadStep) -> Rea
 /// bound request and final batch B snapshot, returning either
 /// `PriceDemand::NoExternalDecode` or one complete
 /// `PriceDemand::DecodeScopePrices(OracleDecodeInput)`. All single-segment
-/// spot/TWAP demand and reserve feed roles stay private in this plugin.
+/// spot/TWAP demand and reserve feed roles stay private in this plugin; raw
+/// Scope account layout decoding and decoded-evidence binding stay in Scope.
 pub struct DescribePricesTask;
 
 impl DescribePricesTask {
