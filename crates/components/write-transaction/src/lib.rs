@@ -6,8 +6,10 @@
 //! holds key material. Slots, timers, retries and polling are injected as
 //! discrete events by the Host outside the state tables.
 //!
-//! Only the two task machines, their sessions and declared event/outcome types
-//! are public; digest construction, validation and helpers stay private:
+//! Only the public task machines, their sessions and declared event/outcome
+//! types are exposed; the deleted v1 confirmation task survives only as a
+//! crate-private test-only historical input machine/rule, and digest
+//! construction, validation and helpers stay private:
 //!
 //! ```compile_fail
 //! use uniclaviger_component_write_transaction::digest::compute_confirmation_digest;
@@ -50,8 +52,8 @@
 //! ```
 //!
 //! ```compile_fail
-//! use uniclaviger_component_write_transaction::write_task::ConfirmationTask;
-//! let _ = ConfirmationTask {
+//! use uniclaviger_component_write_transaction::write_task::HistoricalConfirmationInput;
+//! let _ = HistoricalConfirmationInput {
 //!     state: unreachable!(),
 //!     intent: None,
 //!     confirmation_digest: None,
@@ -62,8 +64,10 @@
 
 use uniclaviger_component_task_contract as _;
 
+#[cfg(test)]
 mod digest;
 mod execute;
+#[cfg(test)]
 mod intent;
 mod position_digest;
 mod position_execution;
@@ -90,6 +94,5 @@ pub use position_task::{
     repay_flow, withdraw_collateral_flow,
 };
 pub use write_task::{
-    ConfirmationEvent, ConfirmationTask, ExecutionEvent, ExecutionOutcome, ExecutionTask,
-    write_execution_flow, write_intent_flow,
+    ExecutionEvent, ExecutionOutcome, ExecutionTask, write_execution_flow,
 };

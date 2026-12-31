@@ -163,10 +163,12 @@ uniclaviger_kernel::machine! {
 }
 
 uniclaviger_kernel::machine! {
-    /// Write-preview confirmation input: prompt only on an interactive TTY in
-    /// text mode; otherwise the request needs the two-stage digest. Blank or
-    /// mismatched answers never confirm.
-    pub write_confirmation_input_flow {
+    /// Independent historical write-preview confirmation input machine. This
+    /// is a non-executable transition table only: the disabled v1 TTY
+    /// confirmation task and its prompt/read path were deleted. The table
+    /// keeps the original historical states/events so validation assertions
+    /// remain available without restoring any executable confirmation flow.
+    pub historical_write_confirmation_flow {
         initial: Accepted;
         states { Accepted, Prompting, Reading, Deciding }
         terminal { Confirmed, Declined, RequiresDigest, DigestMismatch, Failed }
@@ -225,31 +227,6 @@ uniclaviger_kernel::machine! {
                 AnsweredMismatch => DigestMismatch,
             }
         }
-    }
-}
-
-/// Answer class of a write-preview confirmation input task.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WriteConfirmationAnswer {
-    Confirmed,
-    Declined,
-    RequiresDigest,
-    DigestMismatch,
-}
-
-/// Terminal outcome of a write-preview confirmation input task.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WriteConfirmationInputOutcome {
-    pub terminal: write_confirmation_input_flow::State,
-    pub result: ProcessResult<WriteConfirmationAnswer>,
-}
-
-impl WriteConfirmationInputOutcome {
-    pub(crate) fn new_write(
-        terminal: write_confirmation_input_flow::State,
-        result: ProcessResult<WriteConfirmationAnswer>,
-    ) -> Self {
-        Self { terminal, result }
     }
 }
 
@@ -359,14 +336,3 @@ pub(crate) fn advance_write(
     })
 }
 
-pub(crate) fn advance_write_confirmation(
-    state: write_confirmation_input_flow::State,
-    event: write_confirmation_input_flow::Event,
-) -> write_confirmation_input_flow::State {
-    state.step(event).unwrap_or_else(|| {
-        panic!(
-            "write_confirmation_input_flow has no cell from {:?} on {:?}",
-            state, event
-        )
-    })
-}

@@ -272,6 +272,39 @@ fn rebind_prompt_shows_verified_addresses_and_answer_never_leaks_or_confirms_imp
     );
 }
 
+#[test]
+fn historical_write_confirmation_answer_requires_exact_full_digest_and_never_echoes() {
+    let digest = "ab".repeat(32);
+    assert_eq!(
+        parse_write_confirmation_answer(&format!("{digest}\n"), &digest),
+        HistoricalWriteConfirmationAnswer::Confirmed
+    );
+    assert_eq!(
+        parse_write_confirmation_answer(&format!("{}\n", digest.to_uppercase()), &digest),
+        HistoricalWriteConfirmationAnswer::Confirmed
+    );
+    for blank in ["", "\n", "  \n"] {
+        assert_eq!(
+            parse_write_confirmation_answer(blank, &digest),
+            HistoricalWriteConfirmationAnswer::RequiresDigest
+        );
+    }
+    assert_eq!(
+        parse_write_confirmation_answer("deadbeef\n", &digest),
+        HistoricalWriteConfirmationAnswer::DigestMismatch
+    );
+    for cancel in ["no\n", "n", "cancel\n"] {
+        assert_eq!(
+            parse_write_confirmation_answer(cancel, &digest),
+            HistoricalWriteConfirmationAnswer::Declined
+        );
+    }
+    assert_eq!(
+        format!("{:?}", HistoricalWriteConfirmationAnswer::Confirmed),
+        "Confirmed"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Tests: pure confirmation judgement
 // ---------------------------------------------------------------------------

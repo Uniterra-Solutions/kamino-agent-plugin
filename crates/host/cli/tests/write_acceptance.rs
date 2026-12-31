@@ -43,7 +43,7 @@ use uniclaviger_portfolio::{
     HttpRequest, HttpResponse, HttpTransport, PortfolioConfig, TransportError,
 };
 use uniclaviger_store::LocalStore;
-use uniclaviger_terminal::{TerminalIo, WriteConfirmationAnswer};
+use uniclaviger_terminal::TerminalIo;
 use uniclaviger_tx_submit::{
     RpcHttpRequest as SolRpcRequest, RpcHttpResponse as SolRpcResponse,
     RpcTransportError as SolTransportError, SolanaRpcTransport,
@@ -799,16 +799,12 @@ impl TerminalIo for TestTerminal {
 
 struct TestIo {
     outputs: Vec<RenderedOutput>,
-    confirm_answer: Option<Result<WriteConfirmationAnswer, SafeError>>,
-    prompts: Vec<(String, OutputMode)>,
 }
 
 impl TestIo {
     fn new() -> Self {
         Self {
             outputs: Vec::new(),
-            confirm_answer: None,
-            prompts: Vec::new(),
         }
     }
 }
@@ -824,20 +820,6 @@ impl HostIo for TestIo {
     fn write_output(&mut self, rendered: &RenderedOutput) -> ProcessResult<()> {
         self.outputs.push(rendered.clone());
         ProcessResult::Completed(())
-    }
-
-    fn confirm_write(
-        &mut self,
-        preview: &Preview,
-        mode: OutputMode,
-    ) -> ProcessResult<WriteConfirmationAnswer> {
-        self.prompts
-            .push((preview.confirmation_digest().to_hex(), mode));
-        match self.confirm_answer.take() {
-            Some(Ok(answer)) => ProcessResult::Completed(answer),
-            Some(Err(error)) => ProcessResult::Failed(error),
-            None => ProcessResult::Completed(WriteConfirmationAnswer::RequiresDigest),
-        }
     }
 }
 

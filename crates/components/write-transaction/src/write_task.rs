@@ -1,261 +1,268 @@
 //! Host-facing write transaction task machines and sessions.
 //!
-//! `ConfirmationTask` owns intent validation, preview digest binding and the
-//! authorization/confirmation flow. `ExecutionTask` owns the compile/simulate/
-//! sign/submit/confirm flow with single-signature and no-re-sign invariants.
-//! Both consume and produce only shared data shapes; no plugin, host, I/O,
-//! clock or key material is named here.
+//! `ExecutionTask` remains the legacy public execution session until its own
+//! slice. The disabled v1 TTY confirmation task was deleted; its independent
+//! historical input machine/rule is crate-private test-only validation code
+//! and is not an executable path. Both consume and produce only shared data
+//! shapes; no plugin, host, I/O, clock or key material is named here.
 
 use uniclaviger_data::shapes::Slot;
 use uniclaviger_data::write::*;
 
-use crate::digest::compute_confirmation_digest;
 use crate::execute::valid_self_transition;
-use crate::intent::{instruction_summary, preview_warnings, validate_intent, validate_quote};
 
 pub use crate::execute::write_execution_flow;
-pub use crate::intent::write_intent_flow;
 
-/// Events accepted by the confirmation session. Payloads carry only safe error
-/// codes or confirmation digests, never raw input.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConfirmationEvent {
-    IntentValid,
-    Rejected(WriteErrorCode),
-    TargetReadFailed(WriteErrorCode),
-    Confirmed(ConfirmationDigest),
-    Declined,
-    Expired,
-    DigestMismatch,
-    TargetMismatch,
-    StateChanged,
-    BoundsExceeded,
-    PlanChangedWithinBounds,
-    PlanChangedOutsideBounds,
-}
+#[cfg(test)]
+pub(crate) mod historical {
+    #![allow(dead_code)]
+    use super::*;
+    use crate::digest::compute_confirmation_digest;
+    use crate::intent::historical_write_intent_flow;
+    use crate::intent::{instruction_summary, preview_warnings, validate_intent, validate_quote};
 
-fn confirmation_terminal(state: write_intent_flow::State) -> bool {
-    matches!(
-        state,
-        write_intent_flow::State::Refused
-            | write_intent_flow::State::Failed
-            | write_intent_flow::State::Cancelled
-            | write_intent_flow::State::NeedsPreview
-    )
-}
-
-/// Authorization/confirmation task session.
-#[derive(Debug, Clone)]
-pub struct ConfirmationTask {
-    state: write_intent_flow::State,
-    intent: Option<WriteIntent>,
-    confirmation_digest: Option<ConfirmationDigest>,
-    contract_errors: Vec<WriteErrorCode>,
-    last_error: Option<WriteErrorCode>,
-}
-
-impl ConfirmationTask {
-    /// Start a fresh confirmation task at `Draft` for one frozen intent.
-    pub fn new(intent: WriteIntent) -> Self {
-        Self {
-            state: write_intent_flow::State::Draft,
-            intent: Some(intent),
-            confirmation_digest: None,
-            contract_errors: Vec::new(),
-            last_error: None,
-        }
+    /// Events accepted by the confirmation session. Payloads carry only safe error
+    /// codes or confirmation digests, never raw input.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(crate) enum HistoricalConfirmationEvent {
+        IntentValid,
+        Rejected(WriteErrorCode),
+        TargetReadFailed(WriteErrorCode),
+        Confirmed(ConfirmationDigest),
+        Declined,
+        Expired,
+        DigestMismatch,
+        TargetMismatch,
+        StateChanged,
+        BoundsExceeded,
+        PlanChangedWithinBounds,
+        PlanChangedOutsideBounds,
     }
 
-    /// Alias for [`ConfirmationTask::new`].
-    pub fn begin(intent: WriteIntent) -> Self {
-        Self::new(intent)
+    fn confirmation_terminal(state: historical_write_intent_flow::State) -> bool {
+        matches!(
+            state,
+            historical_write_intent_flow::State::Refused
+                | historical_write_intent_flow::State::Failed
+                | historical_write_intent_flow::State::Cancelled
+                | historical_write_intent_flow::State::NeedsPreview
+        )
     }
 
-    pub fn state(&self) -> write_intent_flow::State {
-        self.state
+    /// Authorization/confirmation task session.
+    #[derive(Debug, Clone)]
+    pub(crate) struct HistoricalConfirmationInput {
+        state: historical_write_intent_flow::State,
+        intent: Option<WriteIntent>,
+        confirmation_digest: Option<ConfirmationDigest>,
+        contract_errors: Vec<WriteErrorCode>,
+        last_error: Option<WriteErrorCode>,
     }
 
-    pub fn intent(&self) -> Option<&WriteIntent> {
-        self.intent.as_ref()
-    }
-
-    pub fn confirmation_digest(&self) -> Option<ConfirmationDigest> {
-        self.confirmation_digest
-    }
-
-    pub fn contract_errors(&self) -> &[WriteErrorCode] {
-        &self.contract_errors
-    }
-
-    pub fn last_error(&self) -> Option<WriteErrorCode> {
-        self.last_error
-    }
-
-    fn record_contract_error(&mut self) {
-        self.contract_errors.push(WriteErrorCode::ContractViolation);
-        self.last_error = Some(WriteErrorCode::ContractViolation);
-    }
-
-    /// Validate the frozen intent, build the exact preview and bind its
-    /// confirmation digest. Only valid from `Draft`; invalid intents or quotes
-    /// refuse the task without echoing input.
-    pub fn preview(
-        &mut self,
-        quote: CollateralQuote,
-        rent: Vec<RentEstimate>,
-        wallet_sol_balance: Option<u64>,
-        signer_public_key: SignerPublicKey,
-    ) -> Result<Preview, WriteErrorCode> {
-        if self.state != write_intent_flow::State::Draft {
-            self.record_contract_error();
-            return Err(WriteErrorCode::ContractViolation);
-        }
-        let Some(intent) = self.intent.clone() else {
-            self.record_contract_error();
-            return Err(WriteErrorCode::ContractViolation);
-        };
-        if let Err(code) = validate_intent(&intent) {
-            self.advance(ConfirmationEvent::Rejected(code));
-            return Err(code);
-        }
-        if let Err(code) = validate_quote(&intent, &quote) {
-            self.advance(ConfirmationEvent::Rejected(code));
-            return Err(code);
-        }
-        let digest = compute_confirmation_digest(&intent, &quote, &signer_public_key);
-        let warnings = preview_warnings(&intent, &quote);
-        let summary = instruction_summary(&intent);
-        let preview = match Preview::new(
-            intent,
-            quote,
-            rent,
-            wallet_sol_balance,
-            summary,
-            warnings,
-            digest,
-            signer_public_key,
-            None,
-        ) {
-            Ok(preview) => preview,
-            Err(_) => {
-                self.advance(ConfirmationEvent::Rejected(
-                    WriteErrorCode::ContractViolation,
-                ));
-                return Err(WriteErrorCode::ContractViolation);
+    impl HistoricalConfirmationInput {
+        /// Start a fresh confirmation task at `Draft` for one frozen intent.
+        pub fn new(intent: WriteIntent) -> Self {
+            Self {
+                state: historical_write_intent_flow::State::Draft,
+                intent: Some(intent),
+                confirmation_digest: None,
+                contract_errors: Vec::new(),
+                last_error: None,
             }
-        };
-        self.confirmation_digest = Some(digest);
-        self.advance(ConfirmationEvent::IntentValid);
-        Ok(preview)
-    }
-
-    /// Accept an explicit confirmation digest. A mismatch transitions to
-    /// `NeedsPreview` and never reaches `Confirmed`.
-    pub fn confirm(&mut self, digest: &ConfirmationDigest) -> Result<(), WriteErrorCode> {
-        if self.state != write_intent_flow::State::Previewed {
-            self.record_contract_error();
-            return Err(WriteErrorCode::ContractViolation);
         }
-        self.advance(ConfirmationEvent::Confirmed(*digest));
-        if self.state == write_intent_flow::State::Confirmed {
-            Ok(())
-        } else {
-            Err(self
-                .last_error
-                .unwrap_or(WriteErrorCode::ConfirmationDigestMismatch))
+
+        /// Alias for [`HistoricalConfirmationInput::new`].
+        pub fn begin(intent: WriteIntent) -> Self {
+            Self::new(intent)
         }
-    }
 
-    pub fn decline(&mut self) -> write_intent_flow::State {
-        self.advance(ConfirmationEvent::Declined)
-    }
-
-    pub fn expire(&mut self) -> write_intent_flow::State {
-        self.advance(ConfirmationEvent::Expired)
-    }
-
-    pub fn target_mismatch(&mut self) -> write_intent_flow::State {
-        self.advance(ConfirmationEvent::TargetMismatch)
-    }
-
-    pub fn state_changed(&mut self) -> write_intent_flow::State {
-        self.advance(ConfirmationEvent::StateChanged)
-    }
-
-    pub fn bounds_exceeded(&mut self) -> write_intent_flow::State {
-        self.advance(ConfirmationEvent::BoundsExceeded)
-    }
-
-    pub fn plan_changed_within_bounds(&mut self) -> write_intent_flow::State {
-        self.advance(ConfirmationEvent::PlanChangedWithinBounds)
-    }
-
-    pub fn plan_changed_outside_bounds(&mut self) -> write_intent_flow::State {
-        self.advance(ConfirmationEvent::PlanChangedOutsideBounds)
-    }
-
-    /// Advance one declared confirmation event. Non-stage events keep the
-    /// current state and record a contract error.
-    pub fn advance(&mut self, event: ConfirmationEvent) -> write_intent_flow::State {
-        if confirmation_terminal(self.state) {
-            self.record_contract_error();
-            return self.state;
+        pub fn state(&self) -> historical_write_intent_flow::State {
+            self.state
         }
-        let (machine_event, event_error) = match event {
-            ConfirmationEvent::IntentValid => (write_intent_flow::Event::IntentValid, None),
-            ConfirmationEvent::Rejected(code) => (write_intent_flow::Event::Rejected, Some(code)),
-            ConfirmationEvent::TargetReadFailed(code) => {
-                (write_intent_flow::Event::TargetReadFailed, Some(code))
-            }
-            ConfirmationEvent::Confirmed(digest) => {
-                if self.confirmation_digest == Some(digest) {
-                    (write_intent_flow::Event::Confirmed, None)
-                } else {
-                    (
-                        write_intent_flow::Event::DigestMismatch,
-                        Some(WriteErrorCode::ConfirmationDigestMismatch),
-                    )
-                }
-            }
-            ConfirmationEvent::Declined => (write_intent_flow::Event::Declined, None),
-            ConfirmationEvent::Expired => (
-                write_intent_flow::Event::Expired,
-                Some(WriteErrorCode::ConfirmationExpired),
-            ),
-            ConfirmationEvent::DigestMismatch => (
-                write_intent_flow::Event::DigestMismatch,
-                Some(WriteErrorCode::ConfirmationDigestMismatch),
-            ),
-            ConfirmationEvent::TargetMismatch => (write_intent_flow::Event::TargetMismatch, None),
-            ConfirmationEvent::StateChanged => (write_intent_flow::Event::StateChanged, None),
-            ConfirmationEvent::BoundsExceeded => (
-                write_intent_flow::Event::BoundsExceeded,
-                Some(WriteErrorCode::BoundsExceeded),
-            ),
-            ConfirmationEvent::PlanChangedWithinBounds => {
-                (write_intent_flow::Event::PlanChangedWithinBounds, None)
-            }
-            ConfirmationEvent::PlanChangedOutsideBounds => (
-                write_intent_flow::Event::PlanChangedOutsideBounds,
-                Some(WriteErrorCode::BoundsExceeded),
-            ),
-        };
-        let Some(next) = self.state.step(machine_event) else {
-            self.record_contract_error();
-            return self.state;
-        };
-        let valid_self = self.state == write_intent_flow::State::Confirmed
-            && machine_event == write_intent_flow::Event::PlanChangedWithinBounds;
-        if next == self.state && !valid_self {
+
+        pub fn intent(&self) -> Option<&WriteIntent> {
+            self.intent.as_ref()
+        }
+
+        pub fn confirmation_digest(&self) -> Option<ConfirmationDigest> {
+            self.confirmation_digest
+        }
+
+        pub fn contract_errors(&self) -> &[WriteErrorCode] {
+            &self.contract_errors
+        }
+
+        pub fn last_error(&self) -> Option<WriteErrorCode> {
+            self.last_error
+        }
+
+        fn record_contract_error(&mut self) {
             self.contract_errors.push(WriteErrorCode::ContractViolation);
             self.last_error = Some(WriteErrorCode::ContractViolation);
-            self.state = next;
-            return self.state;
         }
-        self.state = next;
-        self.last_error = event_error;
-        self.state
+
+        /// Validate the frozen intent, build the exact preview and bind its
+        /// confirmation digest. Only valid from `Draft`; invalid intents or quotes
+        /// refuse the task without echoing input.
+        pub fn preview(
+            &mut self,
+            quote: CollateralQuote,
+            rent: Vec<RentEstimate>,
+            wallet_sol_balance: Option<u64>,
+            signer_public_key: SignerPublicKey,
+        ) -> Result<Preview, WriteErrorCode> {
+            if self.state != historical_write_intent_flow::State::Draft {
+                self.record_contract_error();
+                return Err(WriteErrorCode::ContractViolation);
+            }
+            let Some(intent) = self.intent.clone() else {
+                self.record_contract_error();
+                return Err(WriteErrorCode::ContractViolation);
+            };
+            if let Err(code) = validate_intent(&intent) {
+                self.advance(HistoricalConfirmationEvent::Rejected(code));
+                return Err(code);
+            }
+            if let Err(code) = validate_quote(&intent, &quote) {
+                self.advance(HistoricalConfirmationEvent::Rejected(code));
+                return Err(code);
+            }
+            let digest = compute_confirmation_digest(&intent, &quote, &signer_public_key);
+            let warnings = preview_warnings(&intent, &quote);
+            let summary = instruction_summary(&intent);
+            let preview = match Preview::new(
+                intent,
+                quote,
+                rent,
+                wallet_sol_balance,
+                summary,
+                warnings,
+                digest,
+                signer_public_key,
+                None,
+            ) {
+                Ok(preview) => preview,
+                Err(_) => {
+                    self.advance(HistoricalConfirmationEvent::Rejected(
+                        WriteErrorCode::ContractViolation,
+                    ));
+                    return Err(WriteErrorCode::ContractViolation);
+                }
+            };
+            self.confirmation_digest = Some(digest);
+            self.advance(HistoricalConfirmationEvent::IntentValid);
+            Ok(preview)
+        }
+
+        /// Accept an explicit confirmation digest. A mismatch transitions to
+        /// `NeedsPreview` and never reaches `Confirmed`.
+        pub fn confirm(&mut self, digest: &ConfirmationDigest) -> Result<(), WriteErrorCode> {
+            if self.state != historical_write_intent_flow::State::Previewed {
+                self.record_contract_error();
+                return Err(WriteErrorCode::ContractViolation);
+            }
+            self.advance(HistoricalConfirmationEvent::Confirmed(*digest));
+            if self.state == historical_write_intent_flow::State::Confirmed {
+                Ok(())
+            } else {
+                Err(self
+                    .last_error
+                    .unwrap_or(WriteErrorCode::ConfirmationDigestMismatch))
+            }
+        }
+
+        pub fn decline(&mut self) -> historical_write_intent_flow::State {
+            self.advance(HistoricalConfirmationEvent::Declined)
+        }
+
+        pub fn expire(&mut self) -> historical_write_intent_flow::State {
+            self.advance(HistoricalConfirmationEvent::Expired)
+        }
+
+        pub fn target_mismatch(&mut self) -> historical_write_intent_flow::State {
+            self.advance(HistoricalConfirmationEvent::TargetMismatch)
+        }
+
+        pub fn state_changed(&mut self) -> historical_write_intent_flow::State {
+            self.advance(HistoricalConfirmationEvent::StateChanged)
+        }
+
+        pub fn bounds_exceeded(&mut self) -> historical_write_intent_flow::State {
+            self.advance(HistoricalConfirmationEvent::BoundsExceeded)
+        }
+
+        pub fn plan_changed_within_bounds(&mut self) -> historical_write_intent_flow::State {
+            self.advance(HistoricalConfirmationEvent::PlanChangedWithinBounds)
+        }
+
+        pub fn plan_changed_outside_bounds(&mut self) -> historical_write_intent_flow::State {
+            self.advance(HistoricalConfirmationEvent::PlanChangedOutsideBounds)
+        }
+
+        /// Advance one declared confirmation event. Non-stage events keep the
+        /// current state and record a contract error.
+        pub fn advance(&mut self, event: HistoricalConfirmationEvent) -> historical_write_intent_flow::State {
+            if confirmation_terminal(self.state) {
+                self.record_contract_error();
+                return self.state;
+            }
+            let (machine_event, event_error) = match event {
+                HistoricalConfirmationEvent::IntentValid => (historical_write_intent_flow::Event::IntentValid, None),
+                HistoricalConfirmationEvent::Rejected(code) => (historical_write_intent_flow::Event::Rejected, Some(code)),
+                HistoricalConfirmationEvent::TargetReadFailed(code) => {
+                    (historical_write_intent_flow::Event::TargetReadFailed, Some(code))
+                }
+                HistoricalConfirmationEvent::Confirmed(digest) => {
+                    if self.confirmation_digest == Some(digest) {
+                        (historical_write_intent_flow::Event::Confirmed, None)
+                    } else {
+                        (
+                            historical_write_intent_flow::Event::DigestMismatch,
+                            Some(WriteErrorCode::ConfirmationDigestMismatch),
+                        )
+                    }
+                }
+                HistoricalConfirmationEvent::Declined => (historical_write_intent_flow::Event::Declined, None),
+                HistoricalConfirmationEvent::Expired => (
+                    historical_write_intent_flow::Event::Expired,
+                    Some(WriteErrorCode::ConfirmationExpired),
+                ),
+                HistoricalConfirmationEvent::DigestMismatch => (
+                    historical_write_intent_flow::Event::DigestMismatch,
+                    Some(WriteErrorCode::ConfirmationDigestMismatch),
+                ),
+                HistoricalConfirmationEvent::TargetMismatch => (historical_write_intent_flow::Event::TargetMismatch, None),
+                HistoricalConfirmationEvent::StateChanged => (historical_write_intent_flow::Event::StateChanged, None),
+                HistoricalConfirmationEvent::BoundsExceeded => (
+                    historical_write_intent_flow::Event::BoundsExceeded,
+                    Some(WriteErrorCode::BoundsExceeded),
+                ),
+                HistoricalConfirmationEvent::PlanChangedWithinBounds => {
+                    (historical_write_intent_flow::Event::PlanChangedWithinBounds, None)
+                }
+                HistoricalConfirmationEvent::PlanChangedOutsideBounds => (
+                    historical_write_intent_flow::Event::PlanChangedOutsideBounds,
+                    Some(WriteErrorCode::BoundsExceeded),
+                ),
+            };
+            let Some(next) = self.state.step(machine_event) else {
+                self.record_contract_error();
+                return self.state;
+            };
+            let valid_self = self.state == historical_write_intent_flow::State::Confirmed
+                && machine_event == historical_write_intent_flow::Event::PlanChangedWithinBounds;
+            if next == self.state && !valid_self {
+                self.contract_errors.push(WriteErrorCode::ContractViolation);
+                self.last_error = Some(WriteErrorCode::ContractViolation);
+                self.state = next;
+                return self.state;
+            }
+            self.state = next;
+            self.last_error = event_error;
+            self.state
+        }
     }
+
 }
 
 /// Events accepted by the execution session.

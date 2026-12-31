@@ -25,7 +25,6 @@ use uniclaviger_host::{
 use uniclaviger_store::{
     CommitBindingOutcome, ReadBindingOutcome, StoreReadOutcome, StoreTaskOutcome,
 };
-use uniclaviger_terminal::WriteConfirmationAnswer;
 use uniclaviger_tx_submit::{SendOutcome, SignatureStatus};
 
 const WALLET: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
@@ -193,17 +192,11 @@ impl HostTasks for ScriptedWriteTasks {
 
 struct ScriptedIo {
     outputs: Vec<RenderedOutput>,
-    confirm_answer: Option<WriteConfirmationAnswer>,
-    confirm_calls: usize,
 }
 
 impl ScriptedIo {
     fn new() -> Self {
-        Self {
-            outputs: Vec::new(),
-            confirm_answer: None,
-            confirm_calls: 0,
-        }
+        Self { outputs: Vec::new() }
     }
 }
 
@@ -215,18 +208,6 @@ impl HostIo for ScriptedIo {
     fn write_output(&mut self, rendered: &RenderedOutput) -> ProcessResult<()> {
         self.outputs.push(rendered.clone());
         ProcessResult::Completed(())
-    }
-
-    fn confirm_write(
-        &mut self,
-        _preview: &Preview,
-        _mode: OutputMode,
-    ) -> ProcessResult<WriteConfirmationAnswer> {
-        self.confirm_calls += 1;
-        ProcessResult::Completed(
-            self.confirm_answer
-                .unwrap_or(WriteConfirmationAnswer::RequiresDigest),
-        )
     }
 }
 

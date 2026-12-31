@@ -8,18 +8,15 @@ use std::fmt;
 use std::io::{self, IsTerminal, Write};
 use std::str::FromStr;
 
-use uniclaviger_data::contracts::OutputMode;
 use uniclaviger_data::contracts::{
     AddressCandidate, ConfirmationOutcome, ProcessResult, RebindConfirmation,
 };
 use uniclaviger_data::shapes::Network;
 use uniclaviger_data::shapes::{SafeError, SafeErrorCode};
-use uniclaviger_data::write::Preview;
 
 use super::task::{
-    AddressInputOutcome, ConfirmRebindOutcome, WriteConfirmationAnswer,
-    WriteConfirmationInputOutcome, address_input_flow, advance_address, advance_confirm_rebind,
-    advance_write_confirmation, confirm_rebind_flow, write_confirmation_input_flow,
+    AddressInputOutcome, ConfirmRebindOutcome, address_input_flow, advance_address,
+    advance_confirm_rebind, confirm_rebind_flow,
 };
 
 const ADDRESS_PROMPT: &str =
@@ -605,108 +602,37 @@ impl<'a> ConfirmRebindTask<'a> {
     }
 }
 
+/// Private historical write-confirmation answer rule. This pure classifier
+/// keeps the historical validation assertions for the deleted v1 TTY
+/// confirmation path; it performs no prompt, read, write or confirmation and
+/// is unreachable from any terminal task or Host runner.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HistoricalWriteConfirmationAnswer {
+    Confirmed,
+    Declined,
+    RequiresDigest,
+    DigestMismatch,
+}
+
 /// Parse a typed write confirmation answer. Only the full confirmation digest
 /// confirms; blank, wrong digest and explicit cancel never confirm.
-fn parse_write_confirmation_answer(raw: &str, digest: &str) -> WriteConfirmationAnswer {
+#[cfg(test)]
+fn parse_write_confirmation_answer(raw: &str, digest: &str) -> HistoricalWriteConfirmationAnswer {
     let answer = strip_line_ending(raw).trim();
     if answer.is_empty() {
-        return WriteConfirmationAnswer::RequiresDigest;
+        return HistoricalWriteConfirmationAnswer::RequiresDigest;
     }
     if answer.eq_ignore_ascii_case("no")
         || answer.eq_ignore_ascii_case("n")
         || answer.eq_ignore_ascii_case("cancel")
     {
-        return WriteConfirmationAnswer::Declined;
+        return HistoricalWriteConfirmationAnswer::Declined;
     }
     if answer.eq_ignore_ascii_case(digest) {
-        WriteConfirmationAnswer::Confirmed
+        HistoricalWriteConfirmationAnswer::Confirmed
     } else {
-        WriteConfirmationAnswer::DigestMismatch
-    }
-}
-
-/// Write-preview confirmation input task. On an interactive TTY in text mode
-/// it prompts for the full confirmation digest; every other mode returns
-/// `RequiresDigest` so the Host uses the explicit two-stage digest flow.
-pub struct WriteConfirmationInputTask<'a> {
-    io: &'a mut dyn TerminalIo,
-}
-
-impl<'a> WriteConfirmationInputTask<'a> {
-    pub fn new(io: &'a mut dyn TerminalIo) -> Self {
-        Self { io }
-    }
-
-    pub fn run(&mut self, preview: &Preview, mode: OutputMode) -> WriteConfirmationInputOutcome {
-        let digest = preview.confirmation_digest().to_hex();
-        let mut flow = advance_write_confirmation(
-            write_confirmation_input_flow::State::Accepted,
-            write_confirmation_input_flow::Event::Begin,
-        );
-        if mode != OutputMode::Text || !self.io.is_interactive() {
-            flow = advance_write_confirmation(
-                flow,
-                write_confirmation_input_flow::Event::NonInteractive,
-            );
-            return WriteConfirmationInputOutcome::new_write(
-                flow,
-                ProcessResult::Completed(WriteConfirmationAnswer::RequiresDigest),
-            );
-        }
-        let prompt = format!(
-            "Confirm this write by typing the full confirmation digest, or type no to cancel.\nConfirmation digest: {digest}\n> "
-        );
-        if let Err(error) = self.io.write_prompt(&prompt) {
-            flow = advance_write_confirmation(
-                flow,
-                write_confirmation_input_flow::Event::PromptFailed,
-            );
-            return WriteConfirmationInputOutcome::new_write(flow, ProcessResult::Failed(error));
-        }
-        flow =
-            advance_write_confirmation(flow, write_confirmation_input_flow::Event::PromptWritten);
-        match self.io.read_line() {
-            Ok(Some(line)) => {
-                flow = advance_write_confirmation(
-                    flow,
-                    write_confirmation_input_flow::Event::LineRead,
-                );
-                let answer = parse_write_confirmation_answer(&line, &digest);
-                let event = match answer {
-                    WriteConfirmationAnswer::Confirmed => {
-                        write_confirmation_input_flow::Event::AnsweredConfirmed
-                    }
-                    WriteConfirmationAnswer::Declined => {
-                        write_confirmation_input_flow::Event::AnsweredDeclined
-                    }
-                    WriteConfirmationAnswer::RequiresDigest => {
-                        write_confirmation_input_flow::Event::EndOfInput
-                    }
-                    WriteConfirmationAnswer::DigestMismatch => {
-                        write_confirmation_input_flow::Event::AnsweredMismatch
-                    }
-                };
-                flow = advance_write_confirmation(flow, event);
-                WriteConfirmationInputOutcome::new_write(flow, ProcessResult::Completed(answer))
-            }
-            Ok(None) => {
-                flow = advance_write_confirmation(
-                    flow,
-                    write_confirmation_input_flow::Event::EndOfInput,
-                );
-                WriteConfirmationInputOutcome::new_write(
-                    flow,
-                    ProcessResult::Completed(WriteConfirmationAnswer::RequiresDigest),
-                )
-            }
-            Err(error) => {
-                flow = advance_write_confirmation(
-                    flow,
-                    write_confirmation_input_flow::Event::ReadFailed,
-                );
-                WriteConfirmationInputOutcome::new_write(flow, ProcessResult::Failed(error))
-            }
-        }
+        HistoricalWriteConfirmationAnswer::DigestMismatch
     }
 }
 

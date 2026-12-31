@@ -8,8 +8,12 @@ use uniclaviger_data::write::*;
 use uniclaviger_kernel::validate_machine;
 
 use crate::execute::write_execution_flow;
-use crate::intent::write_intent_flow;
-use crate::write_task::{ConfirmationEvent, ConfirmationTask, ExecutionEvent, ExecutionTask};
+use crate::intent::historical_write_intent_flow as write_intent_flow;
+use crate::write_task::historical::{
+    HistoricalConfirmationEvent as ConfirmationEvent,
+    HistoricalConfirmationInput as ConfirmationTask,
+};
+use crate::write_task::{ExecutionEvent, ExecutionTask};
 
 const WALLET: &str = "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r";
 const MARKET: &str = "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF";
@@ -689,7 +693,7 @@ fn bounded_sequences(
 
 #[test]
 fn bounded_exhaustive_sequences_keep_declared_states_and_terminal_lock() {
-    use crate::intent::write_intent_flow::{Event, State};
+    use crate::intent::historical_write_intent_flow::{Event, State};
     let sequences = bounded_sequences(State::Draft, Event::ALL, 3, State::Draft);
     assert_eq!(sequences, Event::ALL.len().pow(3));
     for terminal in [

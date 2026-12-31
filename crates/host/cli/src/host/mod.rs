@@ -66,7 +66,7 @@ use uniclaviger_store::{
     PreviewSignatureStage, StoreReadOutcome, StoreTaskOutcome,
 };
 use uniclaviger_terminal as terminal;
-use uniclaviger_terminal::{TerminalIo, WriteConfirmationAnswer, WriteConfirmationInputTask};
+use uniclaviger_terminal::TerminalIo;
 use uniclaviger_tx_submit::{SendOutcome, SignatureStatus};
 
 /// Canonical KLend program id used for direct obligation scans.
@@ -629,16 +629,6 @@ pub trait HostIo {
     fn write_diagnostic(&mut self, _message: &str) -> ProcessResult<()> {
         ProcessResult::Completed(())
     }
-    /// Ask for explicit write confirmation. Defaults to requiring the
-    /// two-stage `--confirm-digest` path; only an interactive terminal adapter
-    /// prompts on the prompt stream.
-    fn confirm_write(
-        &mut self,
-        _preview: &Preview,
-        _mode: OutputMode,
-    ) -> ProcessResult<WriteConfirmationAnswer> {
-        ProcessResult::Completed(WriteConfirmationAnswer::RequiresDigest)
-    }
     /// Cooperative cancellation signal checked between trusted task steps.
     fn cancel_requested(&mut self) -> bool {
         false
@@ -682,15 +672,6 @@ impl<T: TerminalIo> HostIo for TerminalHostIo<T> {
         }
     }
 
-    fn confirm_write(
-        &mut self,
-        preview: &Preview,
-        mode: OutputMode,
-    ) -> ProcessResult<WriteConfirmationAnswer> {
-        WriteConfirmationInputTask::new(&mut self.terminal)
-            .run(preview, mode)
-            .result
-    }
 }
 
 /// Abstract lower-layer task runner injected into the Host. Every method

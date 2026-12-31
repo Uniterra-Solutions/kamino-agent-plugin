@@ -26,10 +26,10 @@ use solana_pubkey::Pubkey;
 use uniclaviger_component_task_contract::contracts::{TaskContract, TaskKind};
 use uniclaviger_data::contracts::*;
 use uniclaviger_data::shapes::*;
-use uniclaviger_data::write::{Preview, WriteErrorCode, WriteStatus};
+use uniclaviger_data::write::{WriteErrorCode, WriteStatus};
 use uniclaviger_host::{HostIo, HostStatus};
 use uniclaviger_klend::ScanPage;
-use uniclaviger_terminal::{TerminalIo, WriteConfirmationAnswer};
+use uniclaviger_terminal::TerminalIo;
 
 pub use clock::{
     FIXED_BLOCK_HEIGHT, FIXED_BLOCKHASH, FIXED_CONFIRMATION_DIGEST_BYTES, FIXED_GENESIS_HASH,
@@ -267,7 +267,6 @@ impl TerminalIo for NullTerminal {
 pub struct ScriptedHostIo {
     pub outputs: Vec<RenderedOutput>,
     pub prompts: Vec<(String, OutputMode)>,
-    confirm_answer: Option<Result<WriteConfirmationAnswer, SafeError>>,
     address: Option<String>,
 }
 
@@ -276,19 +275,8 @@ impl ScriptedHostIo {
         Self {
             outputs: Vec::new(),
             prompts: Vec::new(),
-            confirm_answer: None,
             address: None,
         }
-    }
-
-    pub fn with_confirm_answer(mut self, answer: WriteConfirmationAnswer) -> Self {
-        self.confirm_answer = Some(Ok(answer));
-        self
-    }
-
-    pub fn with_confirm_error(mut self, error: SafeError) -> Self {
-        self.confirm_answer = Some(Err(error));
-        self
     }
 
     pub fn with_address(mut self, address: impl Into<String>) -> Self {
@@ -325,20 +313,6 @@ impl HostIo for ScriptedHostIo {
     fn write_output(&mut self, rendered: &RenderedOutput) -> ProcessResult<()> {
         self.outputs.push(rendered.clone());
         ProcessResult::Completed(())
-    }
-
-    fn confirm_write(
-        &mut self,
-        preview: &Preview,
-        mode: OutputMode,
-    ) -> ProcessResult<WriteConfirmationAnswer> {
-        self.prompts
-            .push((preview.confirmation_digest().to_hex(), mode));
-        match self.confirm_answer.take() {
-            Some(Ok(answer)) => ProcessResult::Completed(answer),
-            Some(Err(error)) => ProcessResult::Failed(error),
-            None => ProcessResult::Completed(WriteConfirmationAnswer::RequiresDigest),
-        }
     }
 }
 
