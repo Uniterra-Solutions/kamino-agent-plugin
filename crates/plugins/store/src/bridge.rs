@@ -1191,6 +1191,25 @@ fn validate_progress(
     Ok(())
 }
 
+/// Single provenance-first-binding rule: recording the first preview pointer on
+/// a terminal or unknown step that had no pointer yet is not pointer
+/// replacement. The same rule is consumed by both pointer-validation branches.
+fn is_provenance_first_binding(
+    current: &BridgeStepRecord,
+    proposed: &BridgeStepRecord,
+) -> bool {
+    current.current_preview_digest().is_none()
+        && proposed.current_preview_digest().is_some()
+        && matches!(
+            proposed.state(),
+            BridgeStepState::Confirmed
+                | BridgeStepState::Skipped
+                | BridgeStepState::SubmitUnknown
+                | BridgeStepState::ManualIntervention
+        )
+        && proposed.preview_history() == current.preview_history()
+}
+
 fn validate_step_pointer(
     record_current: &BridgeTransferRecord,
     record_proposed: &BridgeTransferRecord,
@@ -1208,17 +1227,7 @@ fn validate_step_pointer(
     let proposed_pointer = proposed.current_preview_digest();
     if current_pointer != proposed_pointer {
         if !allow_pointer_change {
-            let provenance_first_binding = current_pointer.is_none()
-                && proposed_pointer.is_some()
-                && matches!(
-                    proposed.state(),
-                    BridgeStepState::Confirmed
-                        | BridgeStepState::Skipped
-                        | BridgeStepState::SubmitUnknown
-                        | BridgeStepState::ManualIntervention
-                )
-                && proposed.preview_history() == current.preview_history();
-            if provenance_first_binding {
+            if is_provenance_first_binding(current, proposed) {
                 return Ok(());
             }
             return Err(invalid());
@@ -1242,18 +1251,8 @@ fn validate_step_pointer(
         }
     }
     match current.state() {
-        BridgeStepState::Confirmed => {
-            if proposed.state() != BridgeStepState::Confirmed
-                || proposed.tx() != current.tx()
-                || proposed.current_preview_digest() != current.current_preview_digest()
-                || proposed.preview_history() != current.preview_history()
-                || proposed.preview_revision() != current.preview_revision()
-            {
-                return Err(invalid());
-            }
-        }
-        BridgeStepState::Skipped => {
-            if proposed.state() != BridgeStepState::Skipped
+        BridgeStepState::Confirmed | BridgeStepState::Skipped => {
+            if proposed.state() != current.state()
                 || proposed.tx() != current.tx()
                 || proposed.current_preview_digest() != current.current_preview_digest()
                 || proposed.preview_history() != current.preview_history()
@@ -1317,19 +1316,7 @@ fn validate_pointer_change(
     let new_pointer = proposed.current_preview_digest();
     // Recording provenance on a terminal/unknown step that had no preview
     // pointer yet is a first binding, not pointer replacement.
-    if old_pointer.is_none()
-        && new_pointer.is_some()
-        && matches!(
-            proposed.state(),
-            BridgeStepState::Confirmed
-                | BridgeStepState::Skipped
-                | BridgeStepState::SubmitUnknown
-                | BridgeStepState::ManualIntervention
-        )
-    {
-        if proposed.preview_history() != current.preview_history() {
-            return Err(invalid());
-        }
+    if is_provenance_first_binding(current, proposed) {
         return Ok(());
     }
     // New re-simulation pointer registration.

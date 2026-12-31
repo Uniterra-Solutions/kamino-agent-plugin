@@ -11,7 +11,7 @@ use uniclaviger_cctp::{
     IrisAttestationResultClass,
 };
 use uniclaviger_component_bridge_transfer::{
-    CheckProtocolAmountInput, CheckProtocolAmountTask, EvidenceExpectation, ListRoutesInput,
+    BridgeResumeAction, CheckProtocolAmountInput, CheckProtocolAmountTask, EvidenceExpectation, ListRoutesInput,
     ListRoutesOutcome, ListRoutesTask, ObservedDestinationEvidence, ObservedMessageEvidence,
     ObservedProofEvidence, ObservedSourceEvidence, PrepareRecipientFact,
     PrepareTransferAllowanceFact, PrepareTransferApproval, PrepareTransferOutcome,
@@ -19,8 +19,8 @@ use uniclaviger_component_bridge_transfer::{
     PrepareTransferTask, ProofEvidenceState, QuoteTransferCosts, QuoteTransferFailure,
     QuoteTransferInput, QuoteTransferStep, QuoteTransferTask, RecordTransition,
     ResolveEvidenceInput, ResolveEvidenceOutcome, ResolveEvidenceTask, ResolvedEvidence,
-    ResolvedRecordEvidence, SelectMessageInput, SelectMessageOutcome, SelectMessageTask,
-    SourceEvidenceState, StatusResolution,
+    ResolvedRecordEvidence, ResumeTransferInput, ResumeTransferTask, SelectMessageInput,
+    SelectMessageOutcome, SelectMessageTask, SourceEvidenceState, StatusResolution,
 };
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::contracts::ProcessResult;
@@ -2028,7 +2028,6 @@ fn read_status_report(
     lookup: &BridgeTransferLookup,
     requested_message_id: Option<MessageId>,
     now: Timestamp,
-    resume: bool,
 ) -> Result<BridgeReport, BridgeError> {
     let (revision, mut record) = resolve_lookup(deps, lookup, requested_message_id, now)?;
     if let Some(selected) = requested_message_id {
@@ -2092,8 +2091,6 @@ fn read_status_report(
     };
     let mut resolution = status_resolution(ResolveEvidenceTask::new().run(
         ResolveEvidenceInput::Status {
-            command,
-            resume,
             record: &record,
             source: observed_source.as_ref(),
             proof: None,
@@ -2107,9 +2104,6 @@ fn read_status_report(
         &mut current_revision,
         std::mem::take(&mut resolution.record_transitions),
     );
-    if let Some(error) = resolution.fatal_error.take() {
-        return Err(error);
-    }
     let mut proof_observation: Option<OwnedProofObservation> = None;
     let mut attestation_diagnostics = None;
     if let Some(request) = resolution.proof_request.clone() {
@@ -2140,8 +2134,6 @@ fn read_status_report(
             observed_at: query.observed_at,
         });
         let outcome = ResolveEvidenceTask::new().run(ResolveEvidenceInput::Status {
-            command,
-            resume,
             record: &record,
             source: observed_source.as_ref(),
             proof: proof_observation
@@ -2158,9 +2150,6 @@ fn read_status_report(
             &mut current_revision,
             std::mem::take(&mut resolution.record_transitions),
         );
-        if let Some(error) = resolution.fatal_error.take() {
-            return Err(error);
-        }
     }
     if let Some(transaction) = resolution.destination_query.clone() {
         let destination_state = observe_destination_tx(
@@ -2169,8 +2158,6 @@ fn read_status_report(
             &transaction,
         );
         let outcome = ResolveEvidenceTask::new().run(ResolveEvidenceInput::Status {
-            command,
-            resume,
             record: &record,
             source: observed_source.as_ref(),
             proof: proof_observation
@@ -2189,8 +2176,26 @@ fn read_status_report(
             &mut current_revision,
             std::mem::take(&mut resolution.record_transitions),
         );
-        if let Some(error) = resolution.fatal_error.take() {
-            return Err(error);
+    }
+
+    if matches!(command, BridgeCommand::Resume | BridgeCommand::Reattest) {
+        let outcome = ResumeTransferTask::new().run(ResumeTransferInput {
+            command,
+            record: &record,
+        });
+        let answer = outcome.answer();
+        if let Some(error) = answer.fatal_error() {
+            return Err(error.clone());
+        }
+        resolution.next_step = answer.next_step();
+        resolution.warnings.extend(answer.warnings().iter().cloned());
+        if resolution.error.is_none() {
+            if answer.action() == BridgeResumeAction::Complete {
+                resolution.step_result = BridgeStepResult::Completed;
+            }
+            if let Some(error) = answer.manual_intervention_error() {
+                resolution.error = Some(error.clone());
+            }
         }
     }
 
@@ -2336,19 +2341,14 @@ pub(crate) fn run_read(
             *fee_bound,
         ),
         BridgeCommandInput::Status { lookup, message_id } => {
-            read_status_report(BridgeCommand::Status, deps, lookup, *message_id, now, false)
+            read_status_report(BridgeCommand::Status, deps, lookup, *message_id, now)
         }
         BridgeCommandInput::Resume { lookup, message_id } => {
-            read_status_report(BridgeCommand::Resume, deps, lookup, *message_id, now, true)
+            read_status_report(BridgeCommand::Resume, deps, lookup, *message_id, now)
         }
-        BridgeCommandInput::Reattest { lookup, message_id } => read_status_report(
-            BridgeCommand::Reattest,
-            deps,
-            lookup,
-            *message_id,
-            now,
-            true,
-        ),
+        BridgeCommandInput::Reattest { lookup, message_id } => {
+            read_status_report(BridgeCommand::Reattest, deps, lookup, *message_id, now)
+        }
         _ => Err(bridge_error(
             BridgeErrorCode::InvalidInput,
             BridgeStage::Resolve,

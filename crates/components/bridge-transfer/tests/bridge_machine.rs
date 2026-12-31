@@ -9,7 +9,7 @@ use std::path::Path;
 use uniclaviger_component_bridge_transfer::task::ClaimStepPreviewAnswer;
 use uniclaviger_component_bridge_transfer::{
     ApproveInput, ApproveOutcome, ApproveTask, BridgeAttestationSession,
-    BridgeExecutionAuthority, BridgeRequestMode, BridgeResumeAction, BridgeResumePlan,
+    BridgeExecutionAuthority, BridgeRequestMode, BridgeResumeAction,
     BridgeStepBinding, BridgeStepPreview, BridgeTaskRequirement, BridgeTaskStep,
     BridgeTransferTask, CheckProtocolAmountInput, CheckProtocolAmountTask, ListRoutesInput,
     ListRoutesOutcome, ListRoutesTask, PrepareRecipientFact, PrepareTransferAllowanceFact,
@@ -18,11 +18,11 @@ use uniclaviger_component_bridge_transfer::{
     PrepareTransferTask, ProofEvidenceState, QuoteTransferCosts, QuoteTransferFailure,
     QuoteTransferInput, QuoteTransferOutcome, QuoteTransferStep, QuoteTransferTask,
     ResolveEvidenceInput, ResolveEvidenceOutcome, ResolveEvidenceTask, ResolvedEvidence,
-    SelectMessageInput, SelectMessageOutcome, SelectMessageTask, StepDigestInput, StepDigestTask,
+    ResumeTransferInput, ResumeTransferTask, SelectMessageInput, SelectMessageOutcome, SelectMessageTask, StepDigestInput, StepDigestTask,
     approve_flow, bridge_attestation_flow, bridge_step_execution_flow,
     bridge_step_simulation_flow, burn_flow, check_protocol_amount_flow, list_routes_flow,
     prepare_transfer_flow, quote_transfer_flow, receive_flow, resolve_evidence_flow,
-    select_message_flow, step_digest_flow,
+    resume_transfer_flow, select_message_flow, step_digest_flow,
 };
 use uniclaviger_component_bridge_transfer::{
     BurnAllowanceDecision, BurnGateTask, BurnInput, BurnTask, ReceiveGateTask, ReceiveInput,
@@ -600,6 +600,7 @@ fn every_machine_has_full_cells_and_bounded_reachable_paths() {
         &quote_transfer_flow::SPEC,
         &prepare_transfer_flow::SPEC,
         &resolve_evidence_flow::SPEC,
+        &resume_transfer_flow::SPEC,
         &select_message_flow::SPEC,
         &step_digest_flow::SPEC,
         &approve_flow::SPEC,
@@ -805,6 +806,36 @@ fn every_machine_has_full_cells_and_bounded_reachable_paths() {
     assert_eq!(
         select_message_flow::State::Selecting.step(select_message_flow::Event::Start),
         None
+    );
+
+    assert_eq!(
+        bounded_walk(
+            resume_transfer_flow::Event::ALL,
+            resume_transfer_flow::State::Inspect,
+            3,
+            &|state, event| state.step(event),
+        ),
+        resume_transfer_flow::Event::ALL.len().pow(3)
+    );
+    for terminal in [
+        resume_transfer_flow::State::Restored,
+        resume_transfer_flow::State::AwaitProof,
+        resume_transfer_flow::State::ReceivePossible,
+        resume_transfer_flow::State::Complete,
+        resume_transfer_flow::State::ManualIntervention,
+    ] {
+        for event in resume_transfer_flow::Event::ALL {
+            assert_eq!(terminal.step(*event), None);
+        }
+    }
+    assert_eq!(
+        reachable_count(
+            resume_transfer_flow::State::Inspect,
+            resume_transfer_flow::State::ALL,
+            resume_transfer_flow::Event::ALL,
+            |state, event| state.step(event),
+        ),
+        resume_transfer_flow::State::ALL.len()
     );
 
     assert_eq!(
@@ -3025,7 +3056,14 @@ fn attestation_status_reattest_candidate_selection_and_resume_restore() {
 
     let route = eth_to_sol();
     let ready_record = burn_confirmed_record(route);
-    let plan = BridgeResumePlan::from_record(&ready_record).unwrap();
+    let plan = ResumeTransferTask::new().run(ResumeTransferInput {
+        command: BridgeCommand::Resume,
+        record: &ready_record,
+    });
+    assert_eq!(
+        plan.terminal_state(),
+        resume_transfer_flow::State::ReceivePossible
+    );
     assert_eq!(plan.action(), BridgeResumeAction::SimulateReceive);
     assert_eq!(plan.next_step(), BridgeNextStep::Receive);
     assert!(plan.restores(BridgeWriteStep::Approve));
@@ -3056,7 +3094,11 @@ fn attestation_status_reattest_candidate_selection_and_resume_restore() {
         ),
         not_started(BridgeWriteStep::Receive),
     );
-    let plan = BridgeResumePlan::from_record(&expired_record).unwrap();
+    let plan = ResumeTransferTask::new().run(ResumeTransferInput {
+        command: BridgeCommand::Resume,
+        record: &expired_record,
+    });
+    assert_eq!(plan.terminal_state(), resume_transfer_flow::State::AwaitProof);
     assert_eq!(plan.action(), BridgeResumeAction::RequestReattestationOnly);
     assert_eq!(plan.next_step(), BridgeNextStep::RequestReattestation);
     assert!(plan.restores(BridgeWriteStep::Burn));
@@ -3085,7 +3127,11 @@ fn attestation_status_reattest_candidate_selection_and_resume_restore() {
         ),
         not_started(BridgeWriteStep::Receive),
     );
-    let plan = BridgeResumePlan::from_record(&unknown_record).unwrap();
+    let plan = ResumeTransferTask::new().run(ResumeTransferInput {
+        command: BridgeCommand::Resume,
+        record: &unknown_record,
+    });
+    assert_eq!(plan.terminal_state(), resume_transfer_flow::State::Restored);
     assert_eq!(plan.action(), BridgeResumeAction::CheckStatus);
     assert_eq!(plan.next_step(), BridgeNextStep::CheckStatus);
     assert!(!plan.restores(BridgeWriteStep::Burn));
@@ -3120,7 +3166,11 @@ fn attestation_status_reattest_candidate_selection_and_resume_restore() {
             Some(BridgeDigest::from_bytes([6; 32])),
         ),
     );
-    let plan = BridgeResumePlan::from_record(&completed_record).unwrap();
+    let plan = ResumeTransferTask::new().run(ResumeTransferInput {
+        command: BridgeCommand::Resume,
+        record: &completed_record,
+    });
+    assert_eq!(plan.terminal_state(), resume_transfer_flow::State::Complete);
     assert_eq!(plan.action(), BridgeResumeAction::Complete);
     assert_eq!(plan.next_step(), BridgeNextStep::Complete);
     assert!(plan.restores(BridgeWriteStep::Approve));
@@ -4557,8 +4607,6 @@ fn resolve_evidence_owns_record_observation_status_and_proof_answers() {
 
     let now = Timestamp::from_millis(TIME);
     let pending = task.run(ResolveEvidenceInput::Status {
-        command: BridgeCommand::Status,
-        resume: false,
         record: &record,
         source: None,
         proof: None,
@@ -4579,8 +4627,6 @@ fn resolve_evidence_owns_record_observation_status_and_proof_answers() {
         observed_at: now,
     };
     let matched_status = task.run(ResolveEvidenceInput::Status {
-        command: BridgeCommand::Status,
-        resume: false,
         record: &record,
         source: None,
         proof: Some(&ready),
@@ -4602,8 +4648,6 @@ fn resolve_evidence_owns_record_observation_status_and_proof_answers() {
         observed_at: now,
     };
     let conflicting = task.run(ResolveEvidenceInput::Status {
-        command: BridgeCommand::Status,
-        resume: false,
         record: &record,
         source: None,
         proof: Some(&refused),
@@ -4672,8 +4716,6 @@ fn resolve_evidence_owns_credit_evidence_and_consumed_without_credit_stays_pendi
         ],
     );
     let credited_outcome = task.run(ResolveEvidenceInput::Status {
-        command: BridgeCommand::Status,
-        resume: false,
         record: &credited,
         source: None,
         proof: None,
@@ -4720,8 +4762,6 @@ fn resolve_evidence_owns_credit_evidence_and_consumed_without_credit_stays_pendi
         vec![LastKnownFact::new("destinationConsumed", "true", now).unwrap()],
     );
     let missing_outcome = task.run(ResolveEvidenceInput::Status {
-        command: BridgeCommand::Status,
-        resume: false,
         record: &consumed_missing_credit,
         source: None,
         proof: None,
@@ -4767,8 +4807,6 @@ fn resolve_evidence_owns_credit_evidence_and_consumed_without_credit_stays_pendi
         ],
     );
     let no_tx_outcome = task.run(ResolveEvidenceInput::Status {
-        command: BridgeCommand::Status,
-        resume: false,
         record: &credit_without_tx,
         source: None,
         proof: None,
@@ -4834,8 +4872,6 @@ fn resolve_evidence_owns_credit_evidence_and_consumed_without_credit_stays_pendi
         ),
     );
     let own_outcome = task.run(ResolveEvidenceInput::Status {
-        command: BridgeCommand::Status,
-        resume: false,
         record: &completed_own,
         source: None,
         proof: None,

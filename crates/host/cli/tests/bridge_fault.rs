@@ -1560,3 +1560,90 @@ fn credit_evidence_judgement_is_owned_once_by_resolve_evidence_and_removes_dupli
         }
     }
 }
+
+#[test]
+fn resume_transfer_operation_owns_restored_steps_and_next_step_and_removes_duplicate_paths() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let status = std::fs::read_to_string(
+        manifest_dir.join("../../components/bridge-transfer/src/status.rs"),
+    )
+    .unwrap();
+    for required in [
+        "pub resume_transfer_flow {",
+        "terminal { Restored, AwaitProof, ReceivePossible, Complete, ManualIntervention }",
+        "pub struct ResumeTransferTask",
+        "pub struct ResumeTransferInput<'a>",
+        "pub enum ResumeTransferOutcome {",
+        "Restored(ResumeTransferAnswer)",
+        "AwaitProof(ResumeTransferAnswer)",
+        "ReceivePossible(ResumeTransferAnswer)",
+        "Complete(ResumeTransferAnswer)",
+        "ManualIntervention(ResumeTransferAnswer)",
+        "fn judge_resume_transfer(",
+        "fn resume_terminal(",
+        "restored completed steps: {}",
+        "reattest only requests a fresh Iris attestation; it never authorizes a chain operation",
+    ] {
+        assert!(
+            status.contains(required),
+            "bridge-transfer ResumeTransfer operation must own restored steps and next step: {required:?}"
+        );
+    }
+    for forbidden in [
+        "BridgeResumePlan",
+        "fn from_record(",
+        "resume: bool",
+        "fatal_error: Some(resume_error)",
+    ] {
+        assert!(
+            !status.contains(forbidden),
+            "bridge-transfer must withdraw the old from_record state re-derivation: {forbidden:?}"
+        );
+    }
+    let read = std::fs::read_to_string(manifest_dir.join("src/host/bridge_read.rs")).unwrap();
+    for required in [
+        "ResumeTransferTask::new(",
+        "ResumeTransferInput {",
+        "answer.next_step()",
+        "answer.warnings()",
+        "answer.action() == BridgeResumeAction::Complete",
+        "answer.manual_intervention_error()",
+    ] {
+        assert!(
+            read.contains(required),
+            "Host bridge_read must consume ResumeTransfer answers: {required:?}"
+        );
+    }
+    for forbidden in [
+        "BridgeResumePlan",
+        "BridgeResumePlan::from_record",
+        "restored completed steps:",
+        "reattest only requests a fresh Iris attestation",
+        "fatal_error.take()",
+    ] {
+        assert!(
+            !read.contains(forbidden),
+            "Host bridge_read must not keep duplicate resume judgement: {forbidden:?}"
+        );
+    }
+    let store =
+        std::fs::read_to_string(manifest_dir.join("../../plugins/store/src/bridge.rs")).unwrap();
+    for required in [
+        "fn is_provenance_first_binding(",
+        "BridgeStepState::Confirmed | BridgeStepState::Skipped => {",
+    ] {
+        assert!(
+            store.contains(required),
+            "store bridge.rs must keep the single provenance/immutable-step rule: {required:?}"
+        );
+    }
+    for forbidden in [
+        "\n        BridgeStepState::Skipped => {",
+        "let provenance_first_binding = current_pointer.is_none()",
+    ] {
+        assert!(
+            !store.contains(forbidden),
+            "store bridge.rs must not keep duplicate status/state branches: {forbidden:?}"
+        );
+    }
+}
