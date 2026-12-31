@@ -99,8 +99,7 @@ fn fees() -> SolanaFeeQuote {
 
 fn burn_request() -> BurnPlanRequest {
     BurnPlanRequest {
-        route: BridgeRoute::new(BridgeChain::SolanaMainnetBeta, BridgeChain::EthereumMainnet)
-            .expect("route"),
+        route: BridgeRoute::new(BridgeChain::SolanaMainnetBeta, BridgeChain::EthereumMainnet),
         owner: wallet(OWNER),
         burn_token_account: valid_ata_account(),
         usdc_mint_account: valid_mint_account(),

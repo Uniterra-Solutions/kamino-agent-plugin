@@ -81,8 +81,7 @@ fn burn_request(
     usdc_mint_account: ObservedSolanaAccount,
 ) -> BurnPlanRequest {
     BurnPlanRequest {
-        route: BridgeRoute::new(BridgeChain::SolanaMainnetBeta, BridgeChain::EthereumMainnet)
-            .expect("approved route"),
+        route: BridgeRoute::new(BridgeChain::SolanaMainnetBeta, BridgeChain::EthereumMainnet),
         owner,
         burn_token_account,
         usdc_mint_account,

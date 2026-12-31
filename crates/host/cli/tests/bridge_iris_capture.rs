@@ -59,7 +59,7 @@ fn insert_solana_burn_record(
     event_account: &WalletAddress,
     now: Timestamp,
 ) -> BridgeTransferId {
-    let route = BridgeRoute::new(BridgeChain::SolanaMainnetBeta, BridgeChain::ArbitrumOne).unwrap();
+    let route = BridgeRoute::new(BridgeChain::SolanaMainnetBeta, BridgeChain::ArbitrumOne);
     let transfer_id = BridgeTransferId::parse(transfer_id).unwrap();
     let payer_account = ChainAccountAddress::solana(payer.clone());
     let recipient = BridgeRecipient::evm(

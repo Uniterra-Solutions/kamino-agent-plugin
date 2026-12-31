@@ -334,6 +334,11 @@ fn parse_chain(
     }
 }
 
+fn valid_route_syntax(source: BridgeChain, destination: BridgeChain) -> bool {
+    source != destination
+        && source.evm_chain_id().is_some() != destination.evm_chain_id().is_some()
+}
+
 fn parse_route(
     source: Option<&str>,
     destination: Option<&str>,
@@ -342,7 +347,10 @@ fn parse_route(
 ) -> Result<BridgeRoute, &'static str> {
     let source = parse_chain(source, missing_source, "unsupported bridge chain")?;
     let destination = parse_chain(destination, missing_destination, "unsupported bridge chain")?;
-    BridgeRoute::new(source, destination).map_err(|_| "unsupported bridge route")
+    if !valid_route_syntax(source, destination) {
+        return Err("unsupported bridge route");
+    }
+    Ok(BridgeRoute::new(source, destination))
 }
 
 fn parse_mode(text: Option<&str>) -> Result<BridgeMode, &'static str> {
@@ -424,7 +432,9 @@ fn parse_lookup(
     let destination = match destination {
         Some(value) => {
             let destination = parse_chain(Some(value), "", "unsupported bridge chain")?;
-            BridgeRoute::new(source, destination).map_err(|_| "unsupported bridge route")?;
+            if !valid_route_syntax(source, destination) {
+                return Err("unsupported bridge route");
+            }
             Some(destination)
         }
         None => None,

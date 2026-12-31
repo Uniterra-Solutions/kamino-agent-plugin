@@ -1,9 +1,8 @@
 //! CCTP V2 protocol plugin.
 //!
-//! Owns CCTP V2 protocol constants, the approved route/domain/native-USDC
-//! allowlist, burn amount/fee checks, burn-message decode and binding, proof
-//! binding, public Iris fee/allowance/attestation queries over an injected HTTP
-//! transport, and Standard/Fast quote plus post-submit mode reporting. It never
+//! Owns CCTP V2 protocol constants, burn amount/fee checks, burn-message
+//! decode and binding, proof binding, public Iris fee/allowance/attestation
+//! queries over an injected HTTP transport, and Standard/Fast quote plus post-submit mode reporting. It never
 //! builds or signs transactions, never broadcasts, never reads keys and never
 //! depends on another plugin.
 //!
@@ -43,7 +42,7 @@ pub use task::{
     BurnMessageExpectation, BurnMessageOutcome, CctpAmountOutcome, CctpErrorCode, CctpFeeBps,
     CctpMessageResultClass, CctpMessageTask, CctpModeInput, CctpModeOutcome, CctpModeResult,
     CctpProtocolTask, CctpQuoteInput, CctpQuoteOutcome, CctpQuoteResultClass, CctpQuoteTask,
-    CctpRouteOutcome, CctpUsdcAllowance, DecodedBurnMessage, IRIS_ACCEPT_HEADER, IRIS_USER_AGENT,
+    CctpUsdcAllowance, DecodedBurnMessage, IRIS_ACCEPT_HEADER, IRIS_USER_AGENT,
     IrisAllowanceOutcome, IrisAttestationOutcome, IrisAttestationRequest,
     IrisAttestationResultClass, IrisAttestationTask, IrisConfig, IrisDiagnostic,
     IrisFailureCategory, IrisFeeOutcome, IrisFeeSchedule, IrisHttpRequest, IrisHttpResponse,

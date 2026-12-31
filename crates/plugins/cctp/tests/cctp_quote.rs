@@ -42,7 +42,7 @@ fn route_from_id(id: &str) -> BridgeRoute {
     let mut parts = id.split("->");
     let source = chain_from_id(parts.next().expect("source chain"));
     let destination = chain_from_id(parts.next().expect("destination chain"));
-    BridgeRoute::new(source, destination).expect("approved route")
+    BridgeRoute::new(source, destination)
 }
 
 fn mode_from_str(text: &str) -> BridgeMode {

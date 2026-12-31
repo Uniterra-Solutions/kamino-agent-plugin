@@ -5,7 +5,8 @@ mod bridge_cli;
 
 use bridge_support::*;
 use serde_json::Value;
-use uniclaviger_data::bridge::{BridgeChain, BridgeMode, BridgeRoute};
+use uniclaviger_component_bridge_transfer::{ListRoutesInput, ListRoutesOutcome, ListRoutesTask};
+use uniclaviger_data::bridge::{BridgeChain, BridgeMode};
 
 fn seed_solana_accounts(h: &BridgeHarness, wallet: &uniclaviger_data::shapes::WalletAddress) {
     let mint = uniclaviger_data::shapes::WalletAddress::parse(USDC_MINT).unwrap();
@@ -33,7 +34,10 @@ fn run_argv(h: &mut BridgeHarness, argv: &[String]) -> (u8, String) {
 #[test]
 #[allow(clippy::too_many_lines)]
 fn four_routes_standard_and_fast_flow_through_quote_prepare_and_burn_simulation() {
-    let routes = BridgeRoute::ALL;
+    let routes = match ListRoutesTask::new().list_routes(ListRoutesInput::All) {
+        ListRoutesOutcome::Routes(routes) => routes,
+        ListRoutesOutcome::UnsupportedRoute => panic!("approved routes must be listed"),
+    };
     for route in routes {
         for mode in [BridgeMode::Standard, BridgeMode::Fast] {
             let mut h = BridgeHarness::new("flow");

@@ -12,7 +12,9 @@ use uniclaviger_cctp::{
     CctpUsdcAllowance, IrisAttestationRequest, IrisAttestationResultClass, IrisAttestationTask,
 };
 use uniclaviger_component_bridge_transfer::{
-    BridgePrecheckRequest, BridgeResumeAction, BridgeResumePlan, BridgeTransferTask,
+    BridgeApprovalDecision, BridgeExecutionAuthority, BridgePolicySession, BridgePrecheckRequest,
+    BridgeRequestMode, BridgeResumeAction, BridgeResumePlan, BridgeTransferTask, ListRoutesInput,
+    ListRoutesOutcome, ListRoutesTask,
 };
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::contracts::ProcessResult;
@@ -578,9 +580,11 @@ pub(crate) fn quote_for_request(
     fee_cap: Option<UsdcFee>,
     now: Timestamp,
 ) -> Result<BridgeQuote, BridgeError> {
-    let protocol = CctpProtocolTask::new();
-    let route_outcome = protocol.route(route.source(), route.destination());
-    if !route_outcome.accepted {
+    let route_outcome = ListRoutesTask::new().list_routes(ListRoutesInput::Route {
+        source: route.source(),
+        destination: route.destination(),
+    });
+    if route_outcome == ListRoutesOutcome::UnsupportedRoute {
         return Err(bridge_error(
             BridgeErrorCode::UnsupportedRoute,
             BridgeStage::Precheck,
@@ -695,6 +699,40 @@ fn route_command_report(
     mode: Option<BridgeMode>,
     now: Timestamp,
 ) -> Result<BridgeReport, BridgeError> {
+    let list_task = ListRoutesTask::new();
+    let routes = match route {
+        Some(selected) => match list_task.list_routes(ListRoutesInput::Route {
+            source: selected.source(),
+            destination: selected.destination(),
+        }) {
+            ListRoutesOutcome::Routes(routes) => routes,
+            ListRoutesOutcome::UnsupportedRoute => {
+                return Err(bridge_error(
+                    BridgeErrorCode::UnsupportedRoute,
+                    BridgeStage::Precheck,
+                    false,
+                    "use one of the four approved bidirectional native USDC routes",
+                ));
+            }
+        },
+        None => match list_task.list_routes(ListRoutesInput::All) {
+            ListRoutesOutcome::Routes(routes) => routes,
+            ListRoutesOutcome::UnsupportedRoute => {
+                return Err(bridge_error(
+                    BridgeErrorCode::UnsupportedRoute,
+                    BridgeStage::Precheck,
+                    false,
+                    "use one of the four approved bidirectional native USDC routes",
+                ));
+            }
+        },
+    };
+    let supported_routes = routes
+        .iter()
+        .filter(|route| route.source().evm_chain_id().is_some())
+        .map(|route| format!("{}<->{}", route.source(), route.destination()))
+        .collect::<Vec<_>>()
+        .join(" and ");
     let mut parts = ReportParts::new(
         BridgeCommand::Routes,
         BridgeStepResult::Completed,
@@ -706,7 +744,7 @@ fn route_command_report(
     parts.mode = Some(mode.unwrap_or(BridgeMode::Standard));
     parts.next_step = Some(BridgeNextStep::Quote);
     parts.warnings = vec![
-        "supported routes: ethereum-mainnet<->solana-mainnet-beta and arbitrum-one<->solana-mainnet-beta; modes: standard (default), fast".to_string(),
+        format!("supported routes: {supported_routes}; modes: standard (default), fast"),
         "public RPC can see address and transaction intent before simulation".to_string(),
     ];
     if route.is_none() {
@@ -781,14 +819,22 @@ fn prepare_command_report(
         })
     })?;
     let quote = quote_for_request(deps, route, amount, mode, Some(fee_bound), now)?;
-    uniclaviger_component_bridge_transfer::validate_quote(&precheck, &quote).map_err(|_| {
-        bridge_error(
-            BridgeErrorCode::FeeExceeded,
-            BridgeStage::Quote,
-            false,
-            "provide a fee bound at or above the quoted protocol fee",
+    BridgePolicySession::new()
+        .decide(
+            &precheck,
+            &quote,
+            BridgeRequestMode::Simulate,
+            BridgeExecutionAuthority::Disabled,
+            BridgeApprovalDecision::Skipped,
         )
-    })?;
+        .map_err(|_| {
+            bridge_error(
+                BridgeErrorCode::FeeExceeded,
+                BridgeStage::Quote,
+                false,
+                "provide a fee bound at or above the quoted protocol fee",
+            )
+        })?;
     let mut warnings =
         vec!["public RPC can see address and transaction intent before simulation".to_string()];
     let next_step = match route.source() {
@@ -1088,9 +1134,7 @@ fn evm_approve_transfer_id(
         let Ok(payer) = ChainAccountAddress::evm(profile.chain(), owner) else {
             continue;
         };
-        let Ok(route) = BridgeRoute::new(profile.chain(), BridgeChain::SolanaMainnetBeta) else {
-            continue;
-        };
+        let route = BridgeRoute::new(profile.chain(), BridgeChain::SolanaMainnetBeta);
         return Some(RuntimeNow::approve_transfer_id(
             route, &payer, &native, &spender, amount,
         ));
@@ -1707,14 +1751,19 @@ fn resolve_lookup(
                     ));
                 }
             }
-            let route = BridgeRoute::new(*source, inferred_destination).map_err(|_| {
-                bridge_error(
+            let route = BridgeRoute::new(*source, inferred_destination);
+            if ListRoutesTask::new().list_routes(ListRoutesInput::Route {
+                source: route.source(),
+                destination: route.destination(),
+            }) == ListRoutesOutcome::UnsupportedRoute
+            {
+                return Err(bridge_error(
                     BridgeErrorCode::UnsupportedRoute,
                     BridgeStage::Status,
                     false,
                     "use one of the four approved bidirectional routes",
-                )
-            })?;
+                ));
+            }
             if let Some(record) = source_facts_from_raw(deps, route, &raw, transaction) {
                 if let Ok((revision, persisted)) =
                     load_record_by_id(deps, record.transfer_id(), now)

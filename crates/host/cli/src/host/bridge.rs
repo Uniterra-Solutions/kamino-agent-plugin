@@ -914,7 +914,6 @@ pub(crate) fn cctp_error(
 ) -> BridgeError {
     use uniclaviger_cctp::CctpErrorCode as C;
     let code = match error {
-        C::UnsupportedRoute => BridgeErrorCode::UnsupportedRoute,
         C::UnsupportedNetwork => BridgeErrorCode::UnsupportedNetwork,
         C::WrongDomain => BridgeErrorCode::WrongChain,
         C::WrongAsset => BridgeErrorCode::WrongMint,

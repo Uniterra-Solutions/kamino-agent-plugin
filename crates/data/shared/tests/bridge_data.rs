@@ -2,8 +2,6 @@
 //! illegal domains, constructor-backed deserialization, unknown reasons,
 //! transfer records, previews, sealed reports and boundary checks.
 
-use std::collections::BTreeSet;
-
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::shapes::{
     FormatVersion, MintId, RequestId, Revision, SafeErrorCode, Slot, Timestamp, WalletAddress,
@@ -28,11 +26,20 @@ fn mint() -> MintId {
 }
 
 fn eth_to_sol() -> BridgeRoute {
-    BridgeRoute::new(BridgeChain::EthereumMainnet, BridgeChain::SolanaMainnetBeta).unwrap()
+    BridgeRoute::new(BridgeChain::EthereumMainnet, BridgeChain::SolanaMainnetBeta)
 }
 
 fn sol_to_arb() -> BridgeRoute {
-    BridgeRoute::new(BridgeChain::SolanaMainnetBeta, BridgeChain::ArbitrumOne).unwrap()
+    BridgeRoute::new(BridgeChain::SolanaMainnetBeta, BridgeChain::ArbitrumOne)
+}
+
+fn approved_routes() -> [BridgeRoute; 4] {
+    [
+        BridgeRoute::new(BridgeChain::EthereumMainnet, BridgeChain::SolanaMainnetBeta),
+        BridgeRoute::new(BridgeChain::SolanaMainnetBeta, BridgeChain::EthereumMainnet),
+        BridgeRoute::new(BridgeChain::ArbitrumOne, BridgeChain::SolanaMainnetBeta),
+        BridgeRoute::new(BridgeChain::SolanaMainnetBeta, BridgeChain::ArbitrumOne),
+    ]
 }
 
 fn solana_recipient(owner: u8, ata: u8) -> BridgeRecipient {
@@ -518,40 +525,14 @@ fn chains_domains_and_routes_only_allow_four_bidirectional_usdc_routes() {
     assert_eq!(BridgeChain::ArbitrumOne.evm_chain_id(), Some(42_161));
     assert_eq!(BridgeChain::SolanaMainnetBeta.evm_chain_id(), None);
 
-    assert_eq!(BridgeRoute::ALL.len(), 4);
-    let pairs: BTreeSet<(BridgeChain, BridgeChain)> = BridgeRoute::ALL
-        .iter()
-        .map(|route| (route.source(), route.destination()))
-        .collect();
-    assert_eq!(pairs.len(), 4);
-    assert!(pairs.contains(&(BridgeChain::EthereumMainnet, BridgeChain::SolanaMainnetBeta)));
-    assert!(pairs.contains(&(BridgeChain::SolanaMainnetBeta, BridgeChain::EthereumMainnet)));
-    assert!(pairs.contains(&(BridgeChain::ArbitrumOne, BridgeChain::SolanaMainnetBeta)));
-    assert!(pairs.contains(&(BridgeChain::SolanaMainnetBeta, BridgeChain::ArbitrumOne)));
-    for route in BridgeRoute::ALL {
+    let routes = approved_routes();
+    assert_eq!(routes.len(), 4);
+    for route in routes {
         let json = serde_json::to_string(&route).unwrap();
         assert_eq!(serde_json::from_str::<BridgeRoute>(&json).unwrap(), route);
         assert_eq!(route.source_domain().chain(), route.source());
         assert_eq!(route.destination_domain().chain(), route.destination());
     }
-
-    for (source, destination) in [
-        (BridgeChain::EthereumMainnet, BridgeChain::EthereumMainnet),
-        (
-            BridgeChain::SolanaMainnetBeta,
-            BridgeChain::SolanaMainnetBeta,
-        ),
-        (BridgeChain::EthereumMainnet, BridgeChain::ArbitrumOne),
-        (BridgeChain::ArbitrumOne, BridgeChain::EthereumMainnet),
-    ] {
-        assert!(BridgeRoute::new(source, destination).is_err());
-    }
-    assert!(
-        serde_json::from_str::<BridgeRoute>(
-            r#"{"source":"ethereum-mainnet","destination":"arbitrum-one"}"#
-        )
-        .is_err()
-    );
     assert!(
         serde_json::from_str::<BridgeRoute>(
             r#"{"source":"ethereum-mainnet","destination":"solana-mainnet-beta","extra":1}"#
@@ -1349,7 +1330,7 @@ fn simulation_receipts_bind_step_digest_message_slot_result_and_diffs() {
 
 #[test]
 fn transfer_record_checked_construction_serde_and_consistency() {
-    for route in BridgeRoute::ALL {
+    for route in approved_routes() {
         let record = completed_record(route);
         let json = serde_json::to_string(&record).unwrap();
         assert_eq!(

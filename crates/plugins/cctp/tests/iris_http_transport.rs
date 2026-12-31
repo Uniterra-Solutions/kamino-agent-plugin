@@ -105,7 +105,7 @@ fn every_iris_query_request_carries_explicit_user_agent_and_accept_headers() {
         "https://iris-api.circle.com"
     );
     let config = IrisConfig::new("https://iris-api.circle.com").unwrap();
-    let route = BridgeRoute::new(BridgeChain::SolanaMainnetBeta, BridgeChain::ArbitrumOne).unwrap();
+    let route = BridgeRoute::new(BridgeChain::SolanaMainnetBeta, BridgeChain::ArbitrumOne);
     let transport = RecordingTransport::new(Ok(IrisHttpResponse::new(404, "{}")));
     let task = IrisAttestationTask::new(&transport, config.clone());
     let _ = task.query_fees(route);
@@ -314,7 +314,7 @@ fn iris_timeout_rate_limit_and_server_error_keep_fixed_decision_paths() {
 #[test]
 fn iris_fee_and_allowance_share_the_same_http_and_response_classification() {
     let config = IrisConfig::new("https://iris-api.circle.com").unwrap();
-    let route = BridgeRoute::new(BridgeChain::SolanaMainnetBeta, BridgeChain::ArbitrumOne).unwrap();
+    let route = BridgeRoute::new(BridgeChain::SolanaMainnetBeta, BridgeChain::ArbitrumOne);
     let forbidden = RecordingTransport::new(Ok(IrisHttpResponse::new(403, "error code: 1010\n")
         .with_content_type("text/plain; charset=UTF-8")));
     let task = IrisAttestationTask::new(&forbidden, config.clone());

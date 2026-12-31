@@ -152,11 +152,11 @@ fn parse_owned(argv: &[String]) -> BridgeParseOutcome {
 }
 
 fn eth_to_sol() -> BridgeRoute {
-    BridgeRoute::new(BridgeChain::EthereumMainnet, BridgeChain::SolanaMainnetBeta).unwrap()
+    BridgeRoute::new(BridgeChain::EthereumMainnet, BridgeChain::SolanaMainnetBeta)
 }
 
 fn sol_to_arb() -> BridgeRoute {
-    BridgeRoute::new(BridgeChain::SolanaMainnetBeta, BridgeChain::ArbitrumOne).unwrap()
+    BridgeRoute::new(BridgeChain::SolanaMainnetBeta, BridgeChain::ArbitrumOne)
 }
 
 fn unknown_reason() -> UnknownReason {
@@ -536,7 +536,7 @@ fn all_nine_commands_parse_and_default_to_simulate() {
         routes_filtered.input(),
         &BridgeCommandInput::Routes {
             route: Some(
-                BridgeRoute::new(BridgeChain::ArbitrumOne, BridgeChain::SolanaMainnetBeta).unwrap()
+                BridgeRoute::new(BridgeChain::ArbitrumOne, BridgeChain::SolanaMainnetBeta)
             ),
             mode: Some(BridgeMode::Fast),
         }

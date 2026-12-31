@@ -10,9 +10,9 @@ use uniclaviger_component_bridge_transfer::{
     BridgeApprovalDecision, BridgeAttestationSession, BridgeCandidateSelection,
     BridgeExecutionAuthority, BridgePolicyEvent, BridgePolicySession, BridgePrecheckRequest,
     BridgeRequestMode, BridgeResumeAction, BridgeResumePlan, BridgeStepBinding, BridgeStepPreview,
-    BridgeTaskRequirement, BridgeTaskStep, BridgeTransferTask, bridge_attestation_flow,
-    bridge_policy_flow, bridge_step_execution_flow, bridge_step_simulation_flow,
-    check_measured_fee, validate_fee_bound, validate_preview_time, validate_quote,
+    BridgeTaskRequirement, BridgeTaskStep, BridgeTransferTask, ListRoutesInput,
+    ListRoutesOutcome, ListRoutesTask, bridge_attestation_flow, bridge_policy_flow,
+    bridge_step_execution_flow, bridge_step_simulation_flow, list_routes_flow,
 };
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::shapes::{MintId, RequestId, Revision, Slot, Timestamp, WalletAddress};
@@ -35,11 +35,11 @@ fn evm(byte: u8) -> EvmAddress {
 }
 
 fn eth_to_sol() -> BridgeRoute {
-    BridgeRoute::new(BridgeChain::EthereumMainnet, BridgeChain::SolanaMainnetBeta).unwrap()
+    BridgeRoute::new(BridgeChain::EthereumMainnet, BridgeChain::SolanaMainnetBeta)
 }
 
 fn sol_to_eth() -> BridgeRoute {
-    BridgeRoute::new(BridgeChain::SolanaMainnetBeta, BridgeChain::EthereumMainnet).unwrap()
+    BridgeRoute::new(BridgeChain::SolanaMainnetBeta, BridgeChain::EthereumMainnet)
 }
 
 fn payer(route: BridgeRoute) -> ChainAccountAddress {
@@ -492,6 +492,7 @@ where
 #[test]
 fn every_machine_has_full_cells_and_bounded_reachable_paths() {
     for spec in [
+        &list_routes_flow::SPEC,
         &bridge_policy_flow::SPEC,
         &bridge_step_simulation_flow::SPEC,
         &bridge_step_execution_flow::SPEC,
@@ -499,6 +500,43 @@ fn every_machine_has_full_cells_and_bounded_reachable_paths() {
     ] {
         assert_machine_shape(spec);
     }
+
+    assert_eq!(
+        bounded_walk(
+            list_routes_flow::Event::ALL,
+            list_routes_flow::State::Requested,
+            3,
+            &|state, event| state.step(event),
+        ),
+        list_routes_flow::Event::ALL.len().pow(3)
+    );
+    for terminal in [
+        list_routes_flow::State::Routes,
+        list_routes_flow::State::UnsupportedRoute,
+    ] {
+        for event in list_routes_flow::Event::ALL {
+            assert_eq!(terminal.step(*event), None);
+        }
+    }
+    assert_eq!(
+        reachable_count(
+            list_routes_flow::State::Requested,
+            list_routes_flow::State::ALL,
+            list_routes_flow::Event::ALL,
+            |state, event| state.step(event),
+        ),
+        list_routes_flow::State::ALL.len()
+    );
+    assert_eq!(
+        list_routes_flow::State::Requested
+            .step(list_routes_flow::Event::Routes),
+        None
+    );
+    assert_eq!(
+        list_routes_flow::State::Classifying
+            .step(list_routes_flow::Event::Start),
+        None
+    );
 
     assert_eq!(
         bounded_walk(
@@ -694,6 +732,65 @@ fn machines_declare_no_sign_send_or_post_sign_return_edge() {
 }
 
 #[test]
+fn list_routes_allows_exactly_four_bidirectional_native_usdc_routes() {
+    let task = ListRoutesTask::new();
+    let expected = [
+        (BridgeChain::EthereumMainnet, BridgeChain::SolanaMainnetBeta),
+        (BridgeChain::SolanaMainnetBeta, BridgeChain::EthereumMainnet),
+        (BridgeChain::ArbitrumOne, BridgeChain::SolanaMainnetBeta),
+        (BridgeChain::SolanaMainnetBeta, BridgeChain::ArbitrumOne),
+    ];
+    match task.list_routes(ListRoutesInput::All) {
+        ListRoutesOutcome::Routes(routes) => {
+            assert_eq!(routes.len(), 4);
+            for ((source, destination), route) in expected.iter().zip(routes.iter()) {
+                assert_eq!(route.source(), *source);
+                assert_eq!(route.destination(), *destination);
+            }
+        }
+        ListRoutesOutcome::UnsupportedRoute => panic!("approved routes must be listed"),
+    }
+    for (source, destination) in expected {
+        assert_eq!(
+            task.list_routes(ListRoutesInput::Route {
+                source,
+                destination,
+            }),
+            ListRoutesOutcome::Routes(approved_for_test()),
+            "{source:?}->{destination:?}"
+        );
+    }
+    for (source, destination) in [
+        (BridgeChain::EthereumMainnet, BridgeChain::EthereumMainnet),
+        (
+            BridgeChain::SolanaMainnetBeta,
+            BridgeChain::SolanaMainnetBeta,
+        ),
+        (BridgeChain::ArbitrumOne, BridgeChain::ArbitrumOne),
+        (BridgeChain::EthereumMainnet, BridgeChain::ArbitrumOne),
+        (BridgeChain::ArbitrumOne, BridgeChain::EthereumMainnet),
+    ] {
+        assert_eq!(
+            task.list_routes(ListRoutesInput::Route {
+                source,
+                destination,
+            }),
+            ListRoutesOutcome::UnsupportedRoute,
+            "{source:?}->{destination:?}"
+        );
+    }
+}
+
+fn approved_for_test() -> [BridgeRoute; 4] {
+    [
+        BridgeRoute::new(BridgeChain::EthereumMainnet, BridgeChain::SolanaMainnetBeta),
+        BridgeRoute::new(BridgeChain::SolanaMainnetBeta, BridgeChain::EthereumMainnet),
+        BridgeRoute::new(BridgeChain::ArbitrumOne, BridgeChain::SolanaMainnetBeta),
+        BridgeRoute::new(BridgeChain::SolanaMainnetBeta, BridgeChain::ArbitrumOne),
+    ]
+}
+
+#[test]
 fn policy_precheck_quote_fee_bound_and_mode_gates() {
     let route = eth_to_sol();
     let request = BridgePrecheckRequest::new(
@@ -718,15 +815,19 @@ fn policy_precheck_quote_fee_bound_and_mode_gates() {
         Timestamp::from_millis(TIME),
     )
     .unwrap();
-    assert!(validate_quote(&request, &quote).is_ok());
+    assert!(
+        BridgePolicySession::new()
+            .decide(
+                &request,
+                &quote,
+                BridgeRequestMode::Simulate,
+                BridgeExecutionAuthority::Disabled,
+                BridgeApprovalDecision::Skipped,
+            )
+            .is_ok()
+    );
 
     // Fee bound equality is accepted; one base unit over is refused.
-    assert!(check_measured_fee(fee_bound(), fee_bound()).is_ok());
-    let over = UsdcFee::new(fee_bound().base_units() + 1).unwrap();
-    assert_eq!(
-        check_measured_fee(fee_bound(), over).unwrap_err().code(),
-        BridgeErrorCode::FeeExceeded
-    );
     let tighter = BridgeQuote::new(
         route,
         amount(),
@@ -740,7 +841,17 @@ fn policy_precheck_quote_fee_bound_and_mode_gates() {
         Timestamp::from_millis(TIME),
     )
     .unwrap();
-    assert!(validate_quote(&request, &tighter).is_ok());
+    assert!(
+        BridgePolicySession::new()
+            .decide(
+                &request,
+                &tighter,
+                BridgeRequestMode::Simulate,
+                BridgeExecutionAuthority::Disabled,
+                BridgeApprovalDecision::Skipped,
+            )
+            .is_ok()
+    );
     let too_high_request = BridgePrecheckRequest::new(
         route,
         amount(),
@@ -751,15 +862,29 @@ fn policy_precheck_quote_fee_bound_and_mode_gates() {
     )
     .unwrap();
     assert_eq!(
-        validate_quote(&too_high_request, &quote)
+        BridgePolicySession::new()
+            .decide(
+                &too_high_request,
+                &quote,
+                BridgeRequestMode::Simulate,
+                BridgeExecutionAuthority::Disabled,
+                BridgeApprovalDecision::Skipped,
+            )
             .unwrap_err()
             .code(),
         BridgeErrorCode::FeeExceeded
     );
     assert_eq!(
-        validate_fee_bound(amount(), UsdcFee::new(amount().base_units()).unwrap())
-            .unwrap_err()
-            .code(),
+        BridgePrecheckRequest::new(
+            route,
+            amount(),
+            BridgeMode::Standard,
+            payer(route),
+            recipient(route),
+            UsdcFee::new(amount().base_units()).unwrap(),
+        )
+        .unwrap_err()
+        .code(),
         BridgeErrorCode::InvalidFeeBound
     );
     let wrong_payer = BridgePrecheckRequest::new(
@@ -865,48 +990,38 @@ fn preview_ttl_boundaries_clock_regression_and_clock_window() {
     )
     .unwrap();
 
-    assert!(
-        validate_preview_time(
-            preview.issued_at(),
-            preview.expires_at(),
-            Timestamp::from_millis(TIME + 299_999),
-            None,
+    let verify_window = |now: i64, earlier_clock: i64| -> BridgeTaskStep {
+        let mut task = BridgeTransferTask::new(
+            burn_ready_record(route),
+            BridgeWriteStep::Burn,
+            step_account(route, BridgeWriteStep::Burn),
+            BridgeRequestMode::Simulate,
+            BridgeExecutionAuthority::Disabled,
         )
-        .is_ok()
-    );
-    assert_eq!(
-        validate_preview_time(
-            preview.issued_at(),
-            preview.expires_at(),
-            Timestamp::from_millis(TIME + 300_000),
-            None,
-        )
-        .unwrap_err()
-        .code(),
-        BridgeErrorCode::ConfirmationExpired
-    );
-    assert_eq!(
-        validate_preview_time(
-            preview.issued_at(),
-            preview.expires_at(),
-            Timestamp::from_millis(TIME + 10),
-            Some(Timestamp::from_millis(TIME + 20)),
-        )
-        .unwrap_err()
-        .code(),
-        BridgeErrorCode::ConfirmationExpired
-    );
-    assert_eq!(
-        validate_preview_time(
-            preview.issued_at(),
-            preview.expires_at(),
-            Timestamp::from_millis(TIME - 1),
-            None,
-        )
-        .unwrap_err()
-        .code(),
-        BridgeErrorCode::ConfirmationExpired
-    );
+        .unwrap();
+        task.start_simulation(Timestamp::from_millis(earlier_clock))
+            .unwrap();
+        let receipt = receipt_for(&preview, Some(message_id(3)), 42);
+        task.simulation_ready(preview.clone(), receipt, Timestamp::from_millis(now))
+            .unwrap()
+    };
+
+    assert!(matches!(
+        verify_window(TIME + 299_999, TIME + 1),
+        BridgeTaskStep::NextTask(BridgeTaskRequirement::StorePreview { .. })
+    ));
+    for (now, earlier_clock) in [(TIME + 300_000, TIME + 1), (TIME + 10, TIME + 20), (TIME - 1, TIME - 5)] {
+        match verify_window(now, earlier_clock) {
+            BridgeTaskStep::Terminal(report) => {
+                assert_eq!(report.step_result(), BridgeStepResult::NeedsPreview);
+                assert_eq!(
+                    report.error().unwrap().code(),
+                    BridgeErrorCode::ConfirmationExpired
+                );
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
 }
 
 #[test]
@@ -963,7 +1078,7 @@ fn digest_binds_every_field_and_any_change_invalidates_confirmation() {
         .unwrap(),
     );
     let arb_route =
-        BridgeRoute::new(BridgeChain::ArbitrumOne, BridgeChain::SolanaMainnetBeta).unwrap();
+        BridgeRoute::new(BridgeChain::ArbitrumOne, BridgeChain::SolanaMainnetBeta);
     variants.push(
         BridgeStepBinding::new(
             base_binding.transfer_id().clone(),

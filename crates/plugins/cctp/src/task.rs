@@ -1,8 +1,8 @@
 //! CCTP V2 plugin task machines and declared public input/answer types.
 //!
-//! The plugin exposes four small task handles: protocol/route precheck, quote
-//! computation, burn-message binding/proof checks and Iris attestation queries
-//! over an injected HTTP transport. It never builds or signs transactions,
+//! The plugin exposes four small task handles: protocol constants/amount
+//! precheck, quote computation, burn-message binding/proof checks and Iris
+//! attestation queries over an injected HTTP transport. It never builds or signs transactions,
 //! never broadcasts, never reads a clock directly and never depends on another
 //! plugin.
 
@@ -22,29 +22,27 @@ use crate::message;
 use crate::quote;
 
 machine! {
-    /// Standard/Fast quote state machine: route check, fee resolution,
-    /// allowance gate, bound computation and terminal quote class.
+    /// Standard/Fast quote state machine: fee resolution, allowance gate,
+    /// bound computation and terminal quote class. Route permission is answered
+    /// only by the bridge-transfer ListRoutes operation.
     pub cctp_quote_flow {
         initial: Accepted;
-        states { Accepted, CheckingRoute, ResolvingFee, ComputingBounds, CheckingAllowance, Finalizing }
+        states { Accepted, ResolvingFee, ComputingBounds, CheckingAllowance, Finalizing }
         terminal {
             Quoted, Refused, FeeUnknown, FastAllowanceInsufficient, ReQuoteRequired
         }
         events {
-            Begin, RouteAllowed,
+            Begin,
             StandardFee, FastFeeKnown, FastFeeUnknown,
             StandardBoundsValid, BoundsValid, BoundsInvalid, FeeBoundInvalid,
             NetNotPositive, AllowanceSufficient, AllowanceInsufficient,
             AllowanceUnknown, Finalize, ReachQuoted, ReachRefused,
             ReachFeeUnknown, ReachFastAllowanceInsufficient, ReachReQuoteRequired
         }
-        open { Accepted, CheckingRoute, ResolvingFee, ComputingBounds, CheckingAllowance, Finalizing }
+        open { Accepted, ResolvingFee, ComputingBounds, CheckingAllowance, Finalizing }
         transitions {
             Accepted {
-                Begin => CheckingRoute,
-            }
-            CheckingRoute {
-                RouteAllowed => ResolvingFee,
+                Begin => ResolvingFee,
             }
             ResolvingFee {
                 StandardFee => ComputingBounds,
@@ -165,7 +163,6 @@ machine! {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CctpErrorCode {
     InvalidInput,
-    UnsupportedRoute,
     UnsupportedNetwork,
     WrongDomain,
     WrongAsset,
@@ -206,7 +203,6 @@ impl CctpErrorCode {
     pub const fn as_str(self) -> &'static str {
         match self {
             CctpErrorCode::InvalidInput => "InvalidInput",
-            CctpErrorCode::UnsupportedRoute => "UnsupportedRoute",
             CctpErrorCode::UnsupportedNetwork => "UnsupportedNetwork",
             CctpErrorCode::WrongDomain => "WrongDomain",
             CctpErrorCode::WrongAsset => "WrongAsset",
@@ -252,16 +248,6 @@ impl fmt::Display for CctpErrorCode {
 }
 
 impl std::error::Error for CctpErrorCode {}
-
-/// Route/domain allowlist answer.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CctpRouteOutcome {
-    pub accepted: bool,
-    pub route: Option<BridgeRoute>,
-    pub source_domain: Option<CctpDomain>,
-    pub destination_domain: Option<CctpDomain>,
-    pub error_code: Option<CctpErrorCode>,
-}
 
 /// Checked textual USDC amount answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -884,32 +870,14 @@ pub struct IrisAttestationOutcome {
     pub diagnostic: Option<IrisDiagnostic>,
 }
 
-/// Protocol constants, route/domain allowlist and burn-amount precheck task.
+/// Protocol constants and burn-amount precheck task. Product route permission
+/// lives only in the bridge-transfer ListRoutes operation.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CctpProtocolTask;
 
 impl CctpProtocolTask {
     pub fn new() -> Self {
         Self
-    }
-
-    pub fn route(&self, source: BridgeChain, destination: BridgeChain) -> CctpRouteOutcome {
-        match constants::route_result(source, destination) {
-            Some(route) => CctpRouteOutcome {
-                accepted: true,
-                route: Some(route),
-                source_domain: Some(route.source_domain()),
-                destination_domain: Some(route.destination_domain()),
-                error_code: None,
-            },
-            None => CctpRouteOutcome {
-                accepted: false,
-                route: None,
-                source_domain: None,
-                destination_domain: None,
-                error_code: Some(CctpErrorCode::UnsupportedRoute),
-            },
-        }
     }
 
     pub fn native_usdc(&self, chain: BridgeChain) -> NativeUsdcAsset {
@@ -1114,7 +1082,6 @@ fn drive_quote_flow(
 ) -> cctp_quote_flow::State {
     let mut state = cctp_quote_flow::State::Accepted;
     state = advance_quote(state, cctp_quote_flow::Event::Begin);
-    state = advance_quote(state, cctp_quote_flow::Event::RouteAllowed);
     if mode == BridgeMode::Standard {
         state = advance_quote(state, cctp_quote_flow::Event::StandardFee);
         if result_class == CctpQuoteResultClass::Quoted {
