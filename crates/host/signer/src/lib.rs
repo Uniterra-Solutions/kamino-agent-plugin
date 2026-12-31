@@ -28,7 +28,7 @@ pub use engine::{
 pub use server::{
     CONTROL_FRAME_VERSION, CONTROL_FRAME_VERSION_V2, CONTROL_MAX_FRAME_BYTES, SIGN_FRAME_VERSION,
     SIGN_FRAME_VERSION_V2, SlotControlError, SlotControlResponse, lock_command, lock_slot_command,
-    serve, status_command, status_slot_command, unlock_command, unlock_slot_command,
+    serve, serve_flow, status_command, status_slot_command, unlock_command, unlock_slot_command,
 };
 
 /// Binary name of the independent Signer Host executable.

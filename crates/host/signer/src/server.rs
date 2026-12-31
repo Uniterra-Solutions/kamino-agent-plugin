@@ -10,17 +10,17 @@
 //! the control socket.
 
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use uniclaviger_data::signer::{
-    SignerKeySlot, SignerProtocolError, SignerProvider, SignerRequestV2, SignerResponse,
+    SignerKeySlot, SignerProtocolError, SignerRequestV2, SignerResponse,
     SignerResponseV2, SignerSlotIdentity, SignerState,
 };
 use uniclaviger_data::write::{SignerSocketPath, WriteErrorCode};
-use uniclaviger_openssl_signer::{ControlResponse, PassphraseBytes, harden_process};
+use uniclaviger_openssl_signer::{ControlResponse, HardenTask, PassphraseBytes};
 use uniclaviger_signer_client::{
     DecodeRequestOutcome, DecodeRequestTask, DecodeRequestV2Outcome, DecodeRequestV2Task,
     EncodeReplyOutcome, EncodeReplyTask, EncodeReplyV2Outcome, EncodeReplyV2Task, Frame, SignReply,
@@ -625,15 +625,318 @@ impl RuntimeNow {
     }
 }
 
-struct SocketCleanup {
-    sign: String,
-    control: String,
+uniclaviger_kernel::machine! {
+    /// Serve startup and shutdown operation machine: Requested ->
+    /// Validating -> Hardening -> PreparingDirectories -> Probing ->
+    /// BindingSignSocket -> BindingControlSocket -> Serving, with
+    /// ReleasingFailed/ReleasingStopped releasing registered resources in
+    /// reverse order before the terminal answer. Every non-terminal cell is
+    /// declared or explicitly rejected; there are no open states.
+    pub serve_flow {
+        initial: Requested;
+        states {
+            Requested, Validating, Hardening, PreparingDirectories, Probing,
+            BindingSignSocket, BindingControlSocket, Serving,
+            ReleasingFailed, ReleasingStopped
+        }
+        terminal { Rejected, Failed, Stopped }
+        events {
+            Start, ConfigValidated, ConfigRejected, Hardened, HardenFailed,
+            DirsPrepared, DirsFailed, Probed, ProbeFailed, SignBound,
+            SignFailed, ControlBound, ControlFailed, Shutdown,
+            ResourceReleased, ReleasedAll
+        }
+        open {}
+        transitions {
+            Requested {
+                Start => Validating,
+            }
+            Validating {
+                ConfigValidated => Hardening,
+                ConfigRejected => Rejected,
+            }
+            Hardening {
+                Hardened => PreparingDirectories,
+                HardenFailed => ReleasingFailed,
+            }
+            PreparingDirectories {
+                DirsPrepared => Probing,
+                DirsFailed => ReleasingFailed,
+            }
+            Probing {
+                Probed => BindingSignSocket,
+                ProbeFailed => ReleasingFailed,
+            }
+            BindingSignSocket {
+                SignBound => BindingControlSocket,
+                SignFailed => ReleasingFailed,
+            }
+            BindingControlSocket {
+                ControlBound => Serving,
+                ControlFailed => ReleasingFailed,
+            }
+            Serving {
+                Shutdown => ReleasingStopped,
+            }
+            ReleasingFailed {
+                ResourceReleased => ReleasingFailed,
+                ReleasedAll => Failed,
+            }
+            ReleasingStopped {
+                ResourceReleased => ReleasingStopped,
+                ReleasedAll => Stopped,
+            }
+        }
+        reject {
+            Requested {
+                ConfigValidated, ConfigRejected, Hardened, HardenFailed,
+                DirsPrepared, DirsFailed, Probed, ProbeFailed, SignBound,
+                SignFailed, ControlBound, ControlFailed, Shutdown,
+                ResourceReleased, ReleasedAll,
+            }
+            Validating {
+                Start, Hardened, HardenFailed, DirsPrepared, DirsFailed,
+                Probed, ProbeFailed, SignBound, SignFailed, ControlBound,
+                ControlFailed, Shutdown, ResourceReleased, ReleasedAll,
+            }
+            Hardening {
+                Start, ConfigValidated, ConfigRejected, DirsPrepared,
+                DirsFailed, Probed, ProbeFailed, SignBound, SignFailed,
+                ControlBound, ControlFailed, Shutdown, ResourceReleased,
+                ReleasedAll,
+            }
+            PreparingDirectories {
+                Start, ConfigValidated, ConfigRejected, Hardened,
+                HardenFailed, Probed, ProbeFailed, SignBound, SignFailed,
+                ControlBound, ControlFailed, Shutdown, ResourceReleased,
+                ReleasedAll,
+            }
+            Probing {
+                Start, ConfigValidated, ConfigRejected, Hardened,
+                HardenFailed, DirsPrepared, DirsFailed, SignBound, SignFailed,
+                ControlBound, ControlFailed, Shutdown, ResourceReleased,
+                ReleasedAll,
+            }
+            BindingSignSocket {
+                Start, ConfigValidated, ConfigRejected, Hardened,
+                HardenFailed, DirsPrepared, DirsFailed, Probed, ProbeFailed,
+                ControlBound, ControlFailed, Shutdown, ResourceReleased,
+                ReleasedAll,
+            }
+            BindingControlSocket {
+                Start, ConfigValidated, ConfigRejected, Hardened,
+                HardenFailed, DirsPrepared, DirsFailed, Probed, ProbeFailed,
+                SignBound, SignFailed, Shutdown, ResourceReleased,
+                ReleasedAll,
+            }
+            Serving {
+                Start, ConfigValidated, ConfigRejected, Hardened,
+                HardenFailed, DirsPrepared, DirsFailed, Probed, ProbeFailed,
+                SignBound, SignFailed, ControlBound, ControlFailed,
+                ResourceReleased, ReleasedAll,
+            }
+            ReleasingFailed {
+                Start, ConfigValidated, ConfigRejected, Hardened,
+                HardenFailed, DirsPrepared, DirsFailed, Probed, ProbeFailed,
+                SignBound, SignFailed, ControlBound, ControlFailed, Shutdown,
+            }
+            ReleasingStopped {
+                Start, ConfigValidated, ConfigRejected, Hardened,
+                HardenFailed, DirsPrepared, DirsFailed, Probed, ProbeFailed,
+                SignBound, SignFailed, ControlBound, ControlFailed, Shutdown,
+            }
+        }
+    }
 }
 
-impl Drop for SocketCleanup {
+enum ServiceResource {
+    SignSocket { path: String },
+    ControlSocket { path: String },
+}
+
+#[derive(Default)]
+struct ServiceResourceStack {
+    resources: Vec<ServiceResource>,
+}
+
+impl ServiceResourceStack {
+    fn push(&mut self, resource: ServiceResource) {
+        self.resources.push(resource);
+    }
+
+    fn pop(&mut self) -> Option<ServiceResource> {
+        self.resources.pop()
+    }
+}
+
+/// Single Signer Host startup and resource-stack runtime. The machine owns
+/// the initialization order; each resource is registered in that order and
+/// released in reverse order on any failure or shutdown.
+struct SignerServeSession {
+    state: serve_flow::State,
+    config: Option<SignerHostConfig>,
+    engine: Option<SignerEngine>,
+    runtime: Option<RuntimeNow>,
+    sign_listener: Option<UnixListener>,
+    control_listener: Option<UnixListener>,
+    resources: ServiceResourceStack,
+}
+
+impl SignerServeSession {
+    fn new() -> Self {
+        Self {
+            state: serve_flow::State::Requested,
+            config: None,
+            engine: None,
+            runtime: None,
+            sign_listener: None,
+            control_listener: None,
+            resources: ServiceResourceStack::default(),
+        }
+    }
+
+    fn step(&mut self, event: serve_flow::Event) {
+        self.state = self
+            .state
+            .step(event)
+            .unwrap_or_else(|| panic!("serve_flow has no cell from {:?} on {event:?}", self.state));
+    }
+
+    fn release_next(&mut self) -> bool {
+        let Some(resource) = self.resources.pop() else {
+            return false;
+        };
+        match resource {
+            ServiceResource::SignSocket { path } => {
+                let listener = self.sign_listener.take();
+                remove_socket(Path::new(&path));
+                drop(listener);
+            }
+            ServiceResource::ControlSocket { path } => {
+                let listener = self.control_listener.take();
+                remove_socket(Path::new(&path));
+                drop(listener);
+            }
+        }
+        true
+    }
+
+    fn release_failed(&mut self, code: WriteErrorCode) -> WriteErrorCode {
+        while self.release_next() {
+            self.step(serve_flow::Event::ResourceReleased);
+        }
+        self.step(serve_flow::Event::ReleasedAll);
+        self.engine = None;
+        self.runtime = None;
+        code
+    }
+
+    fn start(&mut self, config: SignerHostConfig) -> Result<(), WriteErrorCode> {
+        self.step(serve_flow::Event::Start);
+        if let Err(code) = config.validate() {
+            self.step(serve_flow::Event::ConfigRejected);
+            return Err(code);
+        }
+        self.step(serve_flow::Event::ConfigValidated);
+        if let Err(code) = HardenTask::new().harden().into_result() {
+            self.step(serve_flow::Event::HardenFailed);
+            return Err(self.release_failed(code));
+        }
+        self.step(serve_flow::Event::Hardened);
+        install_signal_handlers();
+        let sign_socket = config.sign_socket().as_str().to_string();
+        let control_socket = config.control_socket().as_str().to_string();
+        if let Err(code) = ensure_private_dir(Path::new(&sign_socket)) {
+            self.step(serve_flow::Event::DirsFailed);
+            return Err(self.release_failed(code));
+        }
+        if let Err(code) = ensure_private_dir(Path::new(&control_socket)) {
+            self.step(serve_flow::Event::DirsFailed);
+            return Err(self.release_failed(code));
+        }
+        self.step(serve_flow::Event::DirsPrepared);
+        let runtime = RuntimeNow::start();
+        let engine = match SignerEngine::new_validated(config.clone(), 0) {
+            Ok(engine) => engine,
+            Err(code) => {
+                self.step(serve_flow::Event::ProbeFailed);
+                return Err(self.release_failed(code));
+            }
+        };
+        self.runtime = Some(runtime);
+        self.engine = Some(engine);
+        self.step(serve_flow::Event::Probed);
+        let sign_listener = match bind_private_socket(Path::new(&sign_socket)) {
+            Ok(listener) => listener,
+            Err(code) => {
+                self.step(serve_flow::Event::SignFailed);
+                return Err(self.release_failed(code));
+            }
+        };
+        self.sign_listener = Some(sign_listener);
+        self.resources.push(ServiceResource::SignSocket {
+            path: sign_socket,
+        });
+        self.step(serve_flow::Event::SignBound);
+        let control_listener = match bind_private_socket(Path::new(&control_socket)) {
+            Ok(listener) => listener,
+            Err(code) => {
+                self.step(serve_flow::Event::ControlFailed);
+                return Err(self.release_failed(code));
+            }
+        };
+        self.control_listener = Some(control_listener);
+        self.resources.push(ServiceResource::ControlSocket {
+            path: control_socket,
+        });
+        self.step(serve_flow::Event::ControlBound);
+        self.config = Some(config);
+        Ok(())
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.runtime
+            .as_ref()
+            .expect("serve runtime exists after startup")
+            .now_ms()
+    }
+
+    fn engine(&self) -> &SignerEngine {
+        self.engine
+            .as_ref()
+            .expect("signer engine exists after startup")
+    }
+
+    fn engine_mut(&mut self) -> &mut SignerEngine {
+        self.engine
+            .as_mut()
+            .expect("signer engine exists after startup")
+    }
+
+    fn lock_all(&mut self, now_ms: u64) {
+        if let Some(engine) = self.engine.as_mut() {
+            engine.lock_all(now_ms, LockReason::ProcessEnd);
+        }
+    }
+
+    fn release_running(&mut self) {
+        if self.state == serve_flow::State::Serving {
+            self.step(serve_flow::Event::Shutdown);
+            while self.release_next() {
+                self.step(serve_flow::Event::ResourceReleased);
+            }
+            self.step(serve_flow::Event::ReleasedAll);
+        }
+        self.engine = None;
+        self.runtime = None;
+    }
+}
+
+impl Drop for SignerServeSession {
     fn drop(&mut self) {
-        remove_socket(Path::new(&self.sign));
-        remove_socket(Path::new(&self.control));
+        while self.release_next() {}
+        self.engine = None;
+        self.runtime = None;
     }
 }
 
@@ -664,51 +967,43 @@ fn flush_audit(engine: &SignerEngine, printed: &mut usize) {
 /// Run the independent Signer Host `serve` loop. Returns after a SIGTERM or
 /// SIGINT has locked every configured slot and removed both sockets.
 pub fn serve(config: SignerHostConfig) -> Result<(), WriteErrorCode> {
-    config.validate()?;
-    if config.provider() != SignerProvider::OpenSsl {
-        return Err(WriteErrorCode::HardwareSignerUnavailable);
-    }
-    harden_process()?;
-    install_signal_handlers();
-    let sign_socket = config.sign_socket().as_str().to_string();
-    let control_socket = config.control_socket().as_str().to_string();
-    // Validate directory privacy and key file metadata before binding.
-    ensure_private_dir(Path::new(&sign_socket))?;
-    ensure_private_dir(Path::new(&control_socket))?;
-    let runtime = RuntimeNow::start();
-    let mut engine = SignerEngine::new(config.clone(), 0)?;
-    let sign_listener = bind_private_socket(Path::new(&sign_socket))?;
-    let control_listener = match bind_private_socket(Path::new(&control_socket)) {
-        Ok(listener) => listener,
-        Err(error) => {
-            remove_socket(Path::new(&sign_socket));
-            return Err(error);
-        }
-    };
-    let _cleanup = SocketCleanup {
-        sign: sign_socket,
-        control: control_socket,
-    };
+    let mut session = SignerServeSession::new();
+    session.start(config)?;
     use std::os::fd::AsRawFd;
-    let sign_fd = sign_listener.as_raw_fd();
-    let control_fd = control_listener.as_raw_fd();
-    let socket_timeout = Duration::from_secs(config.socket_timeout_secs());
+    let socket_timeout = Duration::from_secs(
+        session
+            .config
+            .as_ref()
+            .expect("serve config exists after startup")
+            .socket_timeout_secs(),
+    );
     let mut printed_audit = 0usize;
 
     println!("uniclaviger-signer ready");
     let _ = std::io::stdout().flush();
 
     loop {
-        let now_ms = runtime.now_ms();
-        engine.tick(now_ms);
-        flush_audit(&engine, &mut printed_audit);
+        let now_ms = session.now_ms();
+        session.engine_mut().tick(now_ms);
+        flush_audit(session.engine(), &mut printed_audit);
         if signal_received() {
-            engine.lock_all(now_ms, LockReason::ProcessEnd);
-            flush_audit(&engine, &mut printed_audit);
+            session.lock_all(now_ms);
+            flush_audit(session.engine(), &mut printed_audit);
+            session.release_running();
             break;
         }
-        let timeout_ms = match engine.earliest_idle_deadline_ms() {
-            Some(deadline) if engine.any_unlocked() => {
+        let sign_fd = session
+            .sign_listener
+            .as_ref()
+            .expect("sign listener exists after startup")
+            .as_raw_fd();
+        let control_fd = session
+            .control_listener
+            .as_ref()
+            .expect("control listener exists after startup")
+            .as_raw_fd();
+        let timeout_ms = match session.engine().earliest_idle_deadline_ms() {
+            Some(deadline) if session.engine().any_unlocked() => {
                 let remaining = deadline.saturating_sub(now_ms);
                 remaining.min(100) as i32
             }
@@ -718,10 +1013,15 @@ pub fn serve(config: SignerHostConfig) -> Result<(), WriteErrorCode> {
         if !sign_ready && !control_ready {
             continue;
         }
-        let now_ms = runtime.now_ms();
+        let now_ms = session.now_ms();
         if sign_ready {
             loop {
-                match sign_listener.accept() {
+                let accepted = session
+                    .sign_listener
+                    .as_ref()
+                    .expect("sign listener exists after startup")
+                    .accept();
+                match accepted {
                     Ok((stream, _)) => {
                         if peer_uid(&stream) != Some(effective_uid()) {
                             eprintln!("audit event=peer_rejected");
@@ -732,8 +1032,8 @@ pub fn serve(config: SignerHostConfig) -> Result<(), WriteErrorCode> {
                         if stream.set_nonblocking(false).is_err() {
                             continue;
                         }
-                        handle_sign_connection(stream, &mut engine, now_ms, socket_timeout);
-                        flush_audit(&engine, &mut printed_audit);
+                        handle_sign_connection(stream, session.engine_mut(), now_ms, socket_timeout);
+                        flush_audit(session.engine(), &mut printed_audit);
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -743,7 +1043,12 @@ pub fn serve(config: SignerHostConfig) -> Result<(), WriteErrorCode> {
         }
         if control_ready {
             loop {
-                match control_listener.accept() {
+                let accepted = session
+                    .control_listener
+                    .as_ref()
+                    .expect("control listener exists after startup")
+                    .accept();
+                match accepted {
                     Ok((stream, _)) => {
                         if peer_uid(&stream) != Some(effective_uid()) {
                             eprintln!("audit event=peer_rejected");
@@ -752,8 +1057,13 @@ pub fn serve(config: SignerHostConfig) -> Result<(), WriteErrorCode> {
                         if stream.set_nonblocking(false).is_err() {
                             continue;
                         }
-                        handle_control_connection(stream, &mut engine, now_ms, socket_timeout);
-                        flush_audit(&engine, &mut printed_audit);
+                        handle_control_connection(
+                            stream,
+                            session.engine_mut(),
+                            now_ms,
+                            socket_timeout,
+                        );
+                        flush_audit(session.engine(), &mut printed_audit);
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,

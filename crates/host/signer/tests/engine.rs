@@ -13,7 +13,9 @@ use uniclaviger_data::signer::{
     SignerResponse, SignerResponseV2, SignerSignature, SignerSlotPublicIdentity, SignerState,
 };
 use uniclaviger_data::write::{MessageDigest, WriteErrorCode};
-use uniclaviger_host_signer::{LockReason, SignerEngine, SignerHostConfig, signer_unlock_flow};
+use uniclaviger_host_signer::{
+    LockReason, SignerEngine, SignerHostConfig, serve_flow, signer_unlock_flow,
+};
 use uniclaviger_kernel::validate_machine;
 use uniclaviger_openssl_signer::{PassphraseBytes, verify_evm_digest, verify_message};
 
@@ -69,6 +71,28 @@ fn unlock_machine_declares_every_cell() {
             Some(signer_unlock_flow::State::Locked)
         );
     }
+    assert_eq!(validate_machine(&serve_flow::SPEC), Ok(()));
+    assert!(serve_flow::SPEC.open.is_empty());
+    assert_eq!(
+        serve_flow::State::Serving.step(serve_flow::Event::Shutdown),
+        Some(serve_flow::State::ReleasingStopped)
+    );
+    assert_eq!(
+        serve_flow::State::ReleasingStopped.step(serve_flow::Event::ResourceReleased),
+        Some(serve_flow::State::ReleasingStopped)
+    );
+    assert_eq!(
+        serve_flow::State::ReleasingStopped.step(serve_flow::Event::ReleasedAll),
+        Some(serve_flow::State::Stopped)
+    );
+    assert_eq!(
+        serve_flow::State::BindingControlSocket.step(serve_flow::Event::ControlFailed),
+        Some(serve_flow::State::ReleasingFailed)
+    );
+    assert_eq!(
+        serve_flow::State::ReleasingFailed.step(serve_flow::Event::ReleasedAll),
+        Some(serve_flow::State::Failed)
+    );
 }
 
 #[test]
@@ -922,6 +946,10 @@ fn signer_runtime_now_has_a_single_monotonic_entry() {
         .expect("server source present");
     assert!(server.contains("struct RuntimeNow {"));
     assert!(server.contains("fn now_ms(&self) -> u64 {"));
+    assert!(server.contains("pub serve_flow {"));
+    assert!(server.contains("struct SignerServeSession {"));
+    assert!(server.contains("struct ServiceResourceStack {"));
+    assert!(!server.contains("struct SocketCleanup"));
     let engine = files
         .iter()
         .find(|(name, _)| name == "engine.rs")

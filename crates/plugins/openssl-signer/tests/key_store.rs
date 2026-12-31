@@ -12,10 +12,20 @@ use openssl::sign::Verifier;
 use openssl::symm::Cipher;
 use uniclaviger_data::signer::SignerProvider;
 use uniclaviger_data::write::{SignatureBytes, SignerPublicKey, WriteErrorCode};
+use uniclaviger_kernel::validate_machine;
 use uniclaviger_openssl_signer::{
-    MIN_OPENSSL_NUMBER, PassphraseBytes, harden_process, key_file_snapshot, probe_openssl,
-    probe_openssl_with, sign_message, unlock_key, verify_message,
+    HardenTask, InspectKeyTask, KeyFileSnapshot, MIN_OPENSSL_NUMBER, PassphraseBytes, ProbeInput,
+    ProbeTask, harden_flow, inspect_key_flow, probe_flow, sign_message, unlock_key,
+    verify_message,
 };
+
+fn inspect_snapshot(path: &Path) -> Result<KeyFileSnapshot, WriteErrorCode> {
+    InspectKeyTask::new().inspect(path).into_result()
+}
+
+fn probe(input: ProbeInput) -> Result<uniclaviger_openssl_signer::OpenSslCapabilities, WriteErrorCode> {
+    ProbeTask::new().probe(input).into_result()
+}
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -92,7 +102,7 @@ fn correct_passphrase_unlocks_signs_and_zeroizes_passphrase() {
     assert!(pass.is_empty());
     assert_eq!(pass.len(), 0);
     assert_eq!(unlocked.public_key(), &key.public_key);
-    assert_eq!(unlocked.snapshot(), &key_file_snapshot(&path).unwrap());
+    assert_eq!(unlocked.snapshot(), &inspect_snapshot(&path).unwrap());
 
     let message = b"unsigned solana message bytes";
     let signature = sign_message(&unlocked, message).unwrap();
@@ -232,7 +242,7 @@ fn file_permissions_symlink_and_missing_files_are_rejected() {
         Some(WriteErrorCode::KeyPermissionRejected)
     );
     assert_eq!(
-        key_file_snapshot(&path).err(),
+        inspect_snapshot(&path).err(),
         Some(WriteErrorCode::KeyPermissionRejected)
     );
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
@@ -280,18 +290,18 @@ fn key_file_snapshot_changes_when_file_is_replaced_or_modified() {
     let dir = TempDir::new();
     let key = generate_key(b"old passphrase");
     let path = write_file(dir.path(), "key.pem", &key.pem, 0o600);
-    let before = key_file_snapshot(&path).unwrap();
+    let before = inspect_snapshot(&path).unwrap();
 
     let replacement = generate_key(b"new passphrase longer");
     fs::write(&path, &replacement.pem).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-    let after = key_file_snapshot(&path).unwrap();
+    let after = inspect_snapshot(&path).unwrap();
     assert_ne!(before, after);
 
     // Permission changes are also visible as an inspection failure.
     fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
     assert_eq!(
-        key_file_snapshot(&path).err(),
+        inspect_snapshot(&path).err(),
         Some(WriteErrorCode::KeyPermissionRejected)
     );
 }
@@ -315,21 +325,27 @@ fn passphrase_buffer_redacts_and_zeroizes() {
 
 #[test]
 fn openssl_probe_and_provider_pre_reserve_fail_closed() {
-    let capabilities = probe_openssl().unwrap();
+    let capabilities = probe(ProbeInput::Actual).unwrap();
     assert_eq!(capabilities.provider(), SignerProvider::OpenSsl);
     assert!(capabilities.version_number() >= MIN_OPENSSL_NUMBER);
 
     assert_eq!(
-        probe_openssl_with(MIN_OPENSSL_NUMBER - 1, true).err(),
+        probe(ProbeInput::with_ed25519(MIN_OPENSSL_NUMBER - 1, true)).err(),
         Some(WriteErrorCode::OpenSslUnsupported)
     );
     assert_eq!(
-        probe_openssl_with(MIN_OPENSSL_NUMBER, false).err(),
+        probe(ProbeInput::with_ed25519(MIN_OPENSSL_NUMBER, false)).err(),
         Some(WriteErrorCode::OpenSslUnsupported)
     );
-    assert!(probe_openssl_with(MIN_OPENSSL_NUMBER, true).is_ok());
+    assert!(probe(ProbeInput::with_ed25519(MIN_OPENSSL_NUMBER, true)).is_ok());
+    assert_eq!(validate_machine(&probe_flow::SPEC), Ok(()));
+    assert!(probe_flow::SPEC.open.is_empty());
+    assert_eq!(validate_machine(&harden_flow::SPEC), Ok(()));
+    assert!(harden_flow::SPEC.open.is_empty());
+    assert_eq!(validate_machine(&inspect_key_flow::SPEC), Ok(()));
+    assert!(inspect_key_flow::SPEC.open.is_empty());
 
-    harden_process().unwrap();
+    HardenTask::new().harden().into_result().unwrap();
 
     // Reserved hardware provider round-trip remains representable in data.
     assert_eq!(SignerProvider::Hardware.as_str(), "hardware");

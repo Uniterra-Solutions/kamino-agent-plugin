@@ -534,6 +534,29 @@ fn serve_fails_closed_for_bad_key_permissions_and_reserved_provider() {
         .unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("HardwareSignerUnavailable"));
+
+    // A control-socket bind failure releases the already-bound sign socket in
+    // reverse registration order and never starts serving.
+    let sign_socket = dir.path().join("s.sock");
+    let control_socket = dir.path().join("c.sock");
+    fs::write(&control_socket, b"occupied").unwrap();
+    let output = Command::new(BIN)
+        .arg("serve")
+        .arg("--socket")
+        .arg(&sign_socket)
+        .arg("--control-socket")
+        .arg(&control_socket)
+        .arg("--key")
+        .arg(&key_path)
+        .arg("--public-key")
+        .arg(key.public_key.as_str())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("SignerUnavailable"));
+    assert!(!sign_socket.exists());
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("ready"));
 }
 
 #[test]

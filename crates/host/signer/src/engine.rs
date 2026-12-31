@@ -32,10 +32,10 @@ use uniclaviger_data::write::{
     MAX_TRANSACTION_BYTES, MessageDigest, SignerPublicKey, SignerSocketPath, WriteErrorCode,
 };
 use uniclaviger_openssl_signer::{
-    ControlResponse, EphemeralEventKey, KeyFileSnapshot, OpenSslCapabilities, PassphraseBytes,
-    UnlockedEvmKey, UnlockedKey, generate_event_account_key, key_file_snapshot, probe_openssl,
-    sign_event_account_message, sign_evm_digest, sign_message, unlock_evm_key, unlock_key,
-    verify_message,
+    ControlResponse, EphemeralEventKey, InspectKeyTask, KeyFileSnapshot, OpenSslCapabilities,
+    PassphraseBytes, ProbeInput, ProbeTask, UnlockedEvmKey, UnlockedKey,
+    generate_event_account_key, sign_event_account_message, sign_evm_digest, sign_message,
+    unlock_evm_key, unlock_key, verify_message,
 };
 
 use crate::host_internal::RuntimeHandles;
@@ -441,7 +441,7 @@ fn tick_runtime<K>(
     if runtime.state != signer_unlock_flow::State::Unlocked {
         return false;
     }
-    match key_file_snapshot(key_path) {
+    match InspectKeyTask::new().inspect(key_path).into_result() {
         Ok(current) if current == runtime.key_snapshot => {}
         _ => {
             lock_runtime(runtime, now_ms, LockReason::KeyFileChanged, slot, audit);
@@ -566,11 +566,21 @@ pub struct SignerEngine {
 }
 
 impl SignerEngine {
-    /// Create a locked engine after probing OpenSSL and validating key file
-    /// permissions (the key file contents are not read or decrypted).
+    /// Create a locked engine after probing OpenSSL and inspecting key file
+    /// metadata (the key file contents are not read or decrypted).
     pub fn new(config: SignerHostConfig, now_ms: u64) -> Result<Self, WriteErrorCode> {
         config.validate()?;
-        let capabilities = probe_openssl()?;
+        Self::new_validated(config, now_ms)
+    }
+
+    /// Create a locked engine from an already validated configuration. The
+    /// startup operation machine owns config validation before this entry;
+    /// Probe and InspectKey still run through their single operation handles.
+    pub(crate) fn new_validated(
+        config: SignerHostConfig,
+        now_ms: u64,
+    ) -> Result<Self, WriteErrorCode> {
+        let capabilities = ProbeTask::new().probe(ProbeInput::Actual).into_result()?;
         Self::new_with_capabilities(config, now_ms, capabilities)
     }
 
@@ -579,22 +589,23 @@ impl SignerEngine {
         _now_ms: u64,
         capabilities: OpenSslCapabilities,
     ) -> Result<Self, WriteErrorCode> {
-        config.validate()?;
         if capabilities.provider() != SignerProvider::OpenSsl {
             return Err(WriteErrorCode::SignerProviderUnsupported);
         }
         if config.evm_key_path().is_some() && !capabilities.secp256k1_supported() {
             return Err(WriteErrorCode::OpenSslUnsupported);
         }
-        let key_snapshot = key_file_snapshot(config.key_path())?;
+        let key_snapshot = InspectKeyTask::new()
+            .inspect(config.key_path())
+            .into_result()?;
         let evm = match (
             config.evm_key_path(),
             config.evm_public_key(),
             config.evm_address(),
         ) {
-            (Some(key_path), Some(_), Some(_)) => {
-                Some(SlotRuntime::new(key_file_snapshot(key_path)?))
-            }
+            (Some(key_path), Some(_), Some(_)) => Some(SlotRuntime::new(
+                InspectKeyTask::new().inspect(key_path).into_result()?,
+            )),
             _ => None,
         };
         Ok(Self {
