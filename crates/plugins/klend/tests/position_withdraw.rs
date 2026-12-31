@@ -10,6 +10,8 @@ mod position_support;
 
 pub(crate) use position_support::{collateral, fixed, layout};
 
+#[path = "../../../components/write-transaction/src/position_policy.rs"]
+mod position_policy;
 #[path = "../src/position_withdraw.rs"]
 mod position_withdraw;
 
@@ -28,12 +30,13 @@ use position_support::{
     fixture_accounts_by_role, scope_observations, source_from_roles, write_u64,
 };
 use position_withdraw::{
-    WithdrawPlanRequest, WithdrawRentContext, plan_withdraw, plan_withdraw_with_refresh,
+    WithdrawPlan, WithdrawPlanRequest, WithdrawRentContext, plan_withdraw,
+    plan_withdraw_with_refresh,
 };
 use solana_pubkey::Pubkey;
 use uniclaviger_data::position::{
-    CollateralN, PositionAction, PositionPolicy, PositionQuote, PositionRiskValues,
-    PositionTargetView, RiskRatioReason, WithdrawAmount,
+    CollateralN, PositionAction, PositionMode, PositionPolicy, PositionQuote, PositionRequest,
+    PositionRiskValues, PositionTargetView, RiskRatioReason, WithdrawAmount,
 };
 use uniclaviger_data::shapes::{AccountId, ChainAccount, Network, Scope, Slot, WalletAddress};
 use uniclaviger_data::write::{
@@ -533,6 +536,51 @@ fn rent_of(fixture: &Json, vector: &Json) -> WithdrawRentContext {
     WithdrawRentContext {
         ata_rent,
         wallet_sol_balance: Some(wallet_sol_balance),
+    }
+}
+
+fn admit_plan(
+    withdraw: WithdrawPlan,
+    common: &Json,
+    fixture: &Json,
+    vector: &Json,
+    target_role: &str,
+) -> Result<WithdrawPlan, WriteErrorCode> {
+    let roles = common.get("roles");
+    let wallet_text = match vector.opt("request_wallet") {
+        Some(_) => fixture.get("other_wallet").as_str(),
+        None => roles.get("wallet").as_str(),
+    };
+    let market_text = match vector.opt("request_market") {
+        Some(_) => fixture.get("other_market").as_str(),
+        None => roles.get("market").as_str(),
+    };
+    let reserve_address = match vector.opt("request_reserve_role") {
+        Some(role) => address_by_role(common, role.as_str()),
+        None => address_by_role(common, target_role),
+    };
+    let action = action_of(vector);
+    let request = PositionRequest::new(
+        Scope::new(fixture.get("plan_id").as_str(), Network::MainnetBeta),
+        Some(WalletAddress::parse(wallet_text).unwrap()),
+        AccountId::new(market_text),
+        Some(AccountId::new(roles.get("obligation").as_str())),
+        AccountId::new(reserve_address),
+        PositionAction::Withdraw(action),
+        PositionMode::Simulate,
+    )
+    .map_err(|_| WriteErrorCode::ContractViolation)?;
+    let mut session = position_policy::WithdrawCollateralSession::new();
+    let outcome = session.advance(position_policy::WithdrawCollateralInput::Start(
+        position_policy::WithdrawCollateralStart {
+            request,
+            facts: withdraw.admission,
+        },
+    ));
+    match outcome.error() {
+        None => Ok(withdraw),
+        Some(uniclaviger_data::position::PositionError::Write { code }) => Err(code),
+        Some(_) => Err(WriteErrorCode::ContractViolation),
     }
 }
 
@@ -1085,7 +1133,10 @@ fn t14_withdraw_rejects_then_accepts() {
     for vector in fixture.get("reject").as_arr() {
         let (verified, _roles, clock) = verify_for_vector(&common, &fixture, vector);
         let request = request_for(&common, &fixture, vector, clock, target_role);
-        let result = plan_withdraw(&verified, &request);
+        let result = plan_withdraw(&verified, &request).and_then(|withdraw| {
+            admit_plan(withdraw, &common, &fixture, vector, target_role)
+                .map(|withdraw| withdraw.plan)
+        });
         match result {
             Ok(plan) => panic!(
                 "{}: expected rejection {:?} but planned {} instructions",
@@ -1113,9 +1164,10 @@ fn t14_withdraw_rejects_then_accepts() {
     for vector in fixture.get("accept").as_arr() {
         let (verified, roles, clock) = verify_for_vector(&common, &fixture, vector);
         let request = request_for(&common, &fixture, vector, clock, target_role);
-        let plan = plan_withdraw(&verified, &request)
+        let withdraw = plan_withdraw(&verified, &request)
+            .and_then(|withdraw| admit_plan(withdraw, &common, &fixture, vector, target_role))
             .unwrap_or_else(|code| panic!("{}: unexpected {code:?}", vector.get("id").as_str()));
-        assert_accept(&common, &fixture, vector, &plan, &roles);
+        assert_accept(&common, &fixture, vector, &withdraw.plan, &roles);
     }
     assert!(!fixture.get("accept").as_arr().is_empty());
 
@@ -1123,13 +1175,8 @@ fn t14_withdraw_rejects_then_accepts() {
     // (The fixture vector above exercises it end-to-end through plan_withdraw.)
     let scale = 1u128 << 60;
     assert!(
-        position_support::collateral::position_risk::check_post_withdraw_invariants(
-            scale,
-            scale - 1,
-            scale - 1,
-            scale
-        )
-        .is_err()
+        position_policy::check_post_withdraw_invariants(scale, scale - 1, scale - 1, scale)
+            .is_err()
     );
 }
 
@@ -1195,7 +1242,9 @@ fn t36_scope_withdraw_uses_refreshed_round_and_sixth_feed_meta() {
     let refresh = refresh_position(&verified, &observations).unwrap();
     let mut request = request_for(&common, &fixture, vector, clock, target_role);
     request.observations = observations;
-    let plan = plan_withdraw_with_refresh(&verified, &refresh, &request).unwrap();
+    let plan = plan_withdraw_with_refresh(&verified, &refresh, &request)
+        .unwrap()
+        .plan;
     let kinds: Vec<InstructionKind> = plan
         .instructions()
         .iter()
@@ -1244,7 +1293,7 @@ fn t36_scope_withdraw_uses_refreshed_round_and_sixth_feed_meta() {
     );
     // The legacy wrapper refreshes the same observation round once and matches
     // the refreshed production plan.
-    let legacy = plan_withdraw(&verified, &request).unwrap();
+    let legacy = plan_withdraw(&verified, &request).unwrap().plan;
     assert_eq!(legacy.instructions(), plan.instructions());
 }
 
@@ -1333,7 +1382,9 @@ fn t44_withdraw_v2_farm_meta_configured_placeholder_and_aliases() {
         WriteErrorCode::UnsupportedOperation
     );
 
-    let plan = plan_withdraw_with_refresh(&verified, &refresh, &request).unwrap();
+    let plan = plan_withdraw_with_refresh(&verified, &refresh, &request)
+        .unwrap()
+        .plan;
     let instructions = plan.instructions();
     let kinds: Vec<InstructionKind> = instructions.iter().map(|i| i.kind()).collect();
     assert_eq!(kinds[0], InstructionKind::ComputeBudget);
@@ -1386,8 +1437,9 @@ fn t44_withdraw_v2_farm_meta_configured_placeholder_and_aliases() {
     let mut placeholder = verified.clone();
     placeholder.reserves[target_index].reserve.farm_collateral = None;
     let placeholder_refresh = refresh_position(&placeholder, &observations).unwrap();
-    let placeholder_plan =
-        plan_withdraw_with_refresh(&placeholder, &placeholder_refresh, &request).unwrap();
+    let placeholder_plan = plan_withdraw_with_refresh(&placeholder, &placeholder_refresh, &request)
+        .unwrap()
+        .plan;
     let placeholder_metas = placeholder_plan.instructions().last().unwrap().accounts();
     assert_eq!(placeholder_metas.len(), 17);
     assert_eq!(

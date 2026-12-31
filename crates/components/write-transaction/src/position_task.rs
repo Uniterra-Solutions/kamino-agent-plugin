@@ -27,8 +27,9 @@ pub use crate::position_execution::position_execution_flow;
 pub use crate::position_policy::{
     DepositCollateralInput, DepositCollateralOutcome, DepositCollateralSession,
     DepositCollateralStart, DepositIntent, PositionExecutionAuthority, PositionPolicyDecision,
-    PositionPolicyEvent, PositionPolicyOutcome, PositionPolicySession, deposit_collateral_flow,
-    position_policy_flow,
+    PositionPolicyEvent, PositionPolicyOutcome, PositionPolicySession, WithdrawCollateralInput,
+    WithdrawCollateralOutcome, WithdrawCollateralSession, WithdrawCollateralStart, WithdrawIntent,
+    deposit_collateral_flow, position_policy_flow, withdraw_collateral_flow,
 };
 
 /// Maximum number of pre-signature rebuilds allowed after a blockhash/height
@@ -747,7 +748,7 @@ impl PositionTask {
     /// removes the formal Host bare-plan call path. New callers must use
     /// [`PositionTask::plan_planned`] with the checked usage ceiling.
     pub fn plan_ready(&mut self, plan: PositionPlan) -> Result<PositionTaskStep, PositionError> {
-        self.accept_plan(plan, PositionPlanUsage::ExecuteAllowed, None)
+        self.accept_plan(plan, PositionPlanUsage::ExecuteAllowed, None, None)
     }
 
     /// Single checked plan entry: accept the frozen plan together with its
@@ -762,6 +763,7 @@ impl PositionTask {
             planned.plan().clone(),
             planned.usage(),
             planned.deposit_facts(),
+            planned.withdraw_facts(),
         )
     }
 
@@ -777,33 +779,53 @@ impl PositionTask {
         }
     }
 
-    fn deposit_plan_admission(
+    fn plan_action_admission(
         &self,
-        facts: Option<&uniclaviger_data::position::DepositCollateralFacts>,
+        deposit_facts: Option<&uniclaviger_data::position::DepositCollateralFacts>,
+        withdraw_facts: Option<&uniclaviger_data::position::WithdrawCollateralFacts>,
     ) -> Result<(), PositionError> {
-        if !matches!(self.request.action(), PositionAction::Deposit(_)) {
-            return Ok(());
-        }
-        let Some(facts) = facts else {
-            return Err(contract_violation());
-        };
-        let mut session = DepositCollateralSession::new();
-        let outcome = session.advance(DepositCollateralInput::Start(DepositCollateralStart {
-            request: self.request.clone(),
-            facts: *facts,
-        }));
-        match outcome {
-            DepositCollateralOutcome::DepositIntent(_) => Ok(()),
-            other => Err(other.error().unwrap_or_else(contract_violation)),
+        match self.request.action() {
+            PositionAction::Deposit(_) => {
+                let Some(facts) = deposit_facts else {
+                    return Err(contract_violation());
+                };
+                let mut session = DepositCollateralSession::new();
+                let outcome =
+                    session.advance(DepositCollateralInput::Start(DepositCollateralStart {
+                        request: self.request.clone(),
+                        facts: *facts,
+                    }));
+                match outcome {
+                    DepositCollateralOutcome::DepositIntent(_) => Ok(()),
+                    other => Err(other.error().unwrap_or_else(contract_violation)),
+                }
+            }
+            PositionAction::Withdraw(_) => {
+                let Some(facts) = withdraw_facts else {
+                    return Err(contract_violation());
+                };
+                let mut session = WithdrawCollateralSession::new();
+                let outcome =
+                    session.advance(WithdrawCollateralInput::Start(WithdrawCollateralStart {
+                        request: self.request.clone(),
+                        facts: *facts,
+                    }));
+                match outcome {
+                    WithdrawCollateralOutcome::WithdrawalIntent(_) => Ok(()),
+                    other => Err(other.error().unwrap_or_else(contract_violation)),
+                }
+            }
+            PositionAction::Repay(_) | PositionAction::Borrow(_) => Ok(()),
         }
     }
 
-    fn validate_plan_with_deposit_admission(
+    fn validate_plan_with_admission(
         &self,
         plan: &PositionPlan,
-        facts: Option<&uniclaviger_data::position::DepositCollateralFacts>,
+        deposit_facts: Option<&uniclaviger_data::position::DepositCollateralFacts>,
+        withdraw_facts: Option<&uniclaviger_data::position::WithdrawCollateralFacts>,
     ) -> Result<(), PositionError> {
-        self.deposit_plan_admission(facts)?;
+        self.plan_action_admission(deposit_facts, withdraw_facts)?;
         validate_plan(&self.request, plan)
     }
 
@@ -812,6 +834,7 @@ impl PositionTask {
         plan: PositionPlan,
         usage: PositionPlanUsage,
         deposit_facts: Option<&uniclaviger_data::position::DepositCollateralFacts>,
+        withdraw_facts: Option<&uniclaviger_data::position::WithdrawCollateralFacts>,
     ) -> Result<PositionTaskStep, PositionError> {
         self.ensure_active()?;
         if !self.started || self.plan_accepted || self.plan.is_some() {
@@ -822,7 +845,8 @@ impl PositionTask {
                 if self.confirmation != position_confirmation_flow::State::Permitted {
                     return Err(self.record_contract_error());
                 }
-                if let Err(error) = self.validate_plan_with_deposit_admission(&plan, deposit_facts)
+                if let Err(error) =
+                    self.validate_plan_with_admission(&plan, deposit_facts, withdraw_facts)
                 {
                     self.plan = Some(plan);
                     self.plan_usage = Some(usage);
@@ -845,7 +869,8 @@ impl PositionTask {
                 {
                     return Err(self.record_contract_error());
                 }
-                if let Err(error) = self.validate_plan_with_deposit_admission(&plan, deposit_facts)
+                if let Err(error) =
+                    self.validate_plan_with_admission(&plan, deposit_facts, withdraw_facts)
                 {
                     self.plan = Some(plan);
                     self.plan_usage = Some(usage);

@@ -1706,12 +1706,22 @@ fn run_check(base: &Json, vector: &Json) -> Result<(), RiskError> {
             vector.get("new_liquidity_asset_mv_sf").as_u128(),
             vector.get("min_net_value_sf").as_u128(),
         ),
-        "post_withdraw" => check_post_withdraw_invariants(
+        "post_withdraw" => position_policy::check_post_withdraw_invariants(
             vector.get("new_total_deposited_sf").as_u128(),
             vector.get("new_unhealthy_borrow_value_sf").as_u128(),
             vector.get("new_total_no_bf_debt_sf").as_u128(),
             vector.get("new_total_bf_debt_sf").as_u128(),
-        ),
+        )
+        .map_err(|error| match error {
+            position_policy::WithdrawRiskRejection::LiabilitiesBiggerThanAssets => {
+                RiskError::LiabilitiesBiggerThanAssets
+            }
+            position_policy::WithdrawRiskRejection::WorseLtvThanUnhealthyLtv => {
+                RiskError::WorseLtvThanUnhealthyLtv
+            }
+            position_policy::WithdrawRiskRejection::DivisionByZero => RiskError::DivisionByZero,
+            position_policy::WithdrawRiskRejection::Overflow => RiskError::Overflow,
+        }),
         "post_repay" => check_post_repay_invariants(
             vector.get("previous_total_bf_debt_sf").as_u128(),
             vector.get("new_total_bf_debt_sf").as_u128(),

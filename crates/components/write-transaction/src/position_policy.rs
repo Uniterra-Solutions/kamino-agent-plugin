@@ -725,8 +725,20 @@ pub(crate) fn check_post_deposit_invariants(
         return Err(DepositRiskRejection::NetValueRemainingTooSmall);
     }
     if old_deposited_value_sf != 0 {
-        let new_ltv_bits = fixed_ratio_bits(old_total_bf_debt_sf, new_total_deposited_sf)?;
-        let old_ltv_bits = fixed_ratio_bits(old_total_bf_debt_sf, old_deposited_value_sf)?;
+        let new_ltv_bits =
+            fixed_ratio_bits(old_total_bf_debt_sf, new_total_deposited_sf).map_err(|error| {
+                match error {
+                    RatioError::DivisionByZero => DepositRiskRejection::DivisionByZero,
+                    RatioError::Overflow => DepositRiskRejection::Overflow,
+                }
+            })?;
+        let old_ltv_bits =
+            fixed_ratio_bits(old_total_bf_debt_sf, old_deposited_value_sf).map_err(|error| {
+                match error {
+                    RatioError::DivisionByZero => DepositRiskRejection::DivisionByZero,
+                    RatioError::Overflow => DepositRiskRejection::Overflow,
+                }
+            })?;
         if new_ltv_bits > old_ltv_bits {
             return Err(DepositRiskRejection::WorseLtvBlocked);
         }
@@ -734,15 +746,17 @@ pub(crate) fn check_post_deposit_invariants(
     Ok(())
 }
 
+enum RatioError {
+    DivisionByZero,
+    Overflow,
+}
+
 /// Vendor U68F60 ratio bits: `floor(numerator * 2^60 / denominator)` with a
 /// full 256-bit intermediate so overflow semantics match the KLend fixed
 /// arithmetic.
-fn fixed_ratio_bits(
-    numerator_sf: u128,
-    denominator_sf: u128,
-) -> Result<u128, DepositRiskRejection> {
+fn fixed_ratio_bits(numerator_sf: u128, denominator_sf: u128) -> Result<u128, RatioError> {
     if denominator_sf == 0 {
-        return Err(DepositRiskRejection::DivisionByZero);
+        return Err(RatioError::DivisionByZero);
     }
     let low = numerator_sf << 60;
     let high = numerator_sf >> 68;
@@ -762,10 +776,406 @@ fn fixed_ratio_bits(
         }
         if take {
             if position >= 128 {
-                return Err(DepositRiskRejection::Overflow);
+                return Err(RatioError::Overflow);
             }
             quotient |= 1u128 << position;
         }
     }
     Ok(quotient)
+}
+
+uniclaviger_kernel::machine! {
+    /// WithdrawCollateral operation: validate the typed withdrawal intent
+    /// (explicit collateral or --all), the withdrawal liquidity floor, the
+    /// max-LTV withdrawal limit and the post-withdraw risk admission from
+    /// protocol facts supplied by KLend PlanWithdrawal. Every other cell is an
+    /// explicit reject returning `None`.
+    pub withdraw_collateral_flow {
+        initial: Requested;
+        states { Requested, Judging }
+        terminal {
+            WithdrawalIntent, InsufficientCollateral, LimitExceeded,
+            InvalidIntent, InvalidTarget, RiskRejected
+        }
+        events {
+            Start, IntentAccepted, IntentRejected, TargetRejected, Insufficient,
+            LimitExceeded, RiskRejected
+        }
+        open {}
+        transitions {
+            Requested {
+                Start => Judging,
+            }
+            Judging {
+                IntentAccepted => WithdrawalIntent,
+                IntentRejected => InvalidIntent,
+                TargetRejected => InvalidTarget,
+                Insufficient => InsufficientCollateral,
+                LimitExceeded => LimitExceeded,
+                RiskRejected => RiskRejected,
+            }
+        }
+        reject {
+            Requested {
+                IntentAccepted, IntentRejected, TargetRejected, Insufficient,
+                LimitExceeded, RiskRejected
+            }
+            Judging { Start }
+        }
+    }
+}
+
+/// Values injected when starting one WithdrawCollateral operation: the frozen
+/// typed withdrawal request plus protocol facts computed by KLend
+/// PlanWithdrawal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WithdrawCollateralStart {
+    pub request: PositionRequest,
+    pub facts: WithdrawCollateralFacts,
+}
+
+/// One declared input event handed to the WithdrawCollateral task machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WithdrawCollateralInput {
+    Start(WithdrawCollateralStart),
+}
+
+/// Typed intent answered by the WithdrawCollateral operation: the explicit
+/// collateral or `--all` request, the resolved actual collateral and the
+/// floor-converted withdrawal liquidity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WithdrawIntent {
+    requested: WithdrawAmount,
+    actual_collateral: u64,
+    expected_liquidity: u64,
+}
+
+impl WithdrawIntent {
+    pub fn requested(&self) -> WithdrawAmount {
+        self.requested
+    }
+
+    pub fn actual_collateral(&self) -> u64 {
+        self.actual_collateral
+    }
+
+    pub fn expected_liquidity(&self) -> u64 {
+        self.expected_liquidity
+    }
+}
+
+/// Declared terminal answer of the WithdrawCollateral operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WithdrawCollateralOutcome {
+    WithdrawalIntent(WithdrawIntent),
+    InsufficientCollateral,
+    LimitExceeded,
+    InvalidIntent(PositionError),
+    InvalidTarget(PositionError),
+    RiskRejected(PositionError),
+    Failed(PositionError),
+}
+
+impl WithdrawCollateralOutcome {
+    /// Typed failure attached to a non-admitted terminal answer.
+    pub fn error(self) -> Option<PositionError> {
+        match self {
+            WithdrawCollateralOutcome::WithdrawalIntent(_) => None,
+            WithdrawCollateralOutcome::InsufficientCollateral => Some(PositionError::from_write(
+                WriteErrorCode::InsufficientAmount,
+            )),
+            WithdrawCollateralOutcome::LimitExceeded => Some(PositionError::from_write(
+                WriteErrorCode::WithdrawWouldViolateHealth,
+            )),
+            WithdrawCollateralOutcome::InvalidIntent(error)
+            | WithdrawCollateralOutcome::InvalidTarget(error)
+            | WithdrawCollateralOutcome::RiskRejected(error)
+            | WithdrawCollateralOutcome::Failed(error) => Some(error),
+        }
+    }
+}
+
+/// One post-withdraw risk admission rejection. Codes match the existing
+/// vendor risk-error lower_snake_case vocabulary so fixture vectors stay
+/// comparable without depending on the KLend plugin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WithdrawRiskRejection {
+    LiabilitiesBiggerThanAssets,
+    WorseLtvThanUnhealthyLtv,
+    DivisionByZero,
+    Overflow,
+}
+
+/// Stateful WithdrawCollateral task machine. It owns only the typed withdrawal
+/// intent, explicit-or-all resolution, liquidity floor, max-LTV limit and
+/// post-withdraw risk admission; protocol rounding, limits, quote and
+/// instruction construction stay in KLend PlanWithdrawal.
+#[derive(Debug, Clone)]
+pub struct WithdrawCollateralSession {
+    state: withdraw_collateral_flow::State,
+}
+
+impl WithdrawCollateralSession {
+    pub fn new() -> Self {
+        Self {
+            state: withdraw_collateral_flow::State::Requested,
+        }
+    }
+
+    pub fn state(&self) -> withdraw_collateral_flow::State {
+        self.state
+    }
+
+    /// Advance the WithdrawCollateral operation with one declared input and
+    /// return its typed terminal answer.
+    pub fn advance(&mut self, input: WithdrawCollateralInput) -> WithdrawCollateralOutcome {
+        let WithdrawCollateralInput::Start(start) = input;
+        let Some(judging) = self.state.step(withdraw_collateral_flow::Event::Start) else {
+            return WithdrawCollateralOutcome::Failed(contract_violation());
+        };
+        self.state = judging;
+        match judge_withdraw_collateral(&start) {
+            WithdrawJudgement::WithdrawalIntent(intent) => {
+                self.state = self
+                    .state
+                    .step(withdraw_collateral_flow::Event::IntentAccepted)
+                    .expect("withdraw_collateral_flow declares intent acceptance");
+                WithdrawCollateralOutcome::WithdrawalIntent(intent)
+            }
+            WithdrawJudgement::InvalidIntent(error) => {
+                self.state = self
+                    .state
+                    .step(withdraw_collateral_flow::Event::IntentRejected)
+                    .expect("withdraw_collateral_flow declares intent rejection");
+                WithdrawCollateralOutcome::InvalidIntent(error)
+            }
+            WithdrawJudgement::InvalidTarget(error) => {
+                self.state = self
+                    .state
+                    .step(withdraw_collateral_flow::Event::TargetRejected)
+                    .expect("withdraw_collateral_flow declares target rejection");
+                WithdrawCollateralOutcome::InvalidTarget(error)
+            }
+            WithdrawJudgement::Insufficient => {
+                self.state = self
+                    .state
+                    .step(withdraw_collateral_flow::Event::Insufficient)
+                    .expect("withdraw_collateral_flow declares insufficient collateral");
+                WithdrawCollateralOutcome::InsufficientCollateral
+            }
+            WithdrawJudgement::LimitExceeded => {
+                self.state = self
+                    .state
+                    .step(withdraw_collateral_flow::Event::LimitExceeded)
+                    .expect("withdraw_collateral_flow declares limit exceeded");
+                WithdrawCollateralOutcome::LimitExceeded
+            }
+            WithdrawJudgement::RiskRejected(error) => {
+                self.state = self
+                    .state
+                    .step(withdraw_collateral_flow::Event::RiskRejected)
+                    .expect("withdraw_collateral_flow declares risk rejection");
+                WithdrawCollateralOutcome::RiskRejected(error)
+            }
+        }
+    }
+}
+
+impl Default for WithdrawCollateralSession {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+enum WithdrawJudgement {
+    WithdrawalIntent(WithdrawIntent),
+    Insufficient,
+    LimitExceeded,
+    InvalidIntent(PositionError),
+    InvalidTarget(PositionError),
+    RiskRejected(PositionError),
+}
+
+const SCALE_SF: u128 = 1u128 << 60;
+
+fn write_error_code(code: WriteErrorCode) -> PositionError {
+    PositionError::from_write(code)
+}
+
+fn judge_withdraw_collateral(start: &WithdrawCollateralStart) -> WithdrawJudgement {
+    let PositionAction::Withdraw(requested) = start.request.action() else {
+        return WithdrawJudgement::InvalidTarget(write_error_code(
+            WriteErrorCode::ContractViolation,
+        ));
+    };
+    let facts = &start.facts;
+    let deposited = facts.deposited_collateral();
+    let actual = facts.actual_collateral();
+    match requested {
+        WithdrawAmount::Collateral(amount) => {
+            let value = amount.get();
+            if value > deposited {
+                return WithdrawJudgement::Insufficient;
+            }
+            if actual != value {
+                return WithdrawJudgement::InvalidTarget(write_error_code(
+                    WriteErrorCode::ContractViolation,
+                ));
+            }
+        }
+        WithdrawAmount::All => {
+            if deposited == 0 {
+                return WithdrawJudgement::Insufficient;
+            }
+            if actual != deposited {
+                return WithdrawJudgement::InvalidTarget(write_error_code(
+                    WriteErrorCode::ContractViolation,
+                ));
+            }
+        }
+    }
+    if actual == 0 || facts.expected_liquidity() == 0 {
+        return WithdrawJudgement::Insufficient;
+    }
+    if facts.has_borrows() {
+        if facts.deposited_value_sf() == 0 {
+            return WithdrawJudgement::RiskRejected(write_error_code(
+                WriteErrorCode::SimulationFailed,
+            ));
+        }
+        let allowed = facts.allowed_borrow_value_sf();
+        let debt = facts.borrow_factor_adjusted_debt_value_sf();
+        let max_withdraw_value = if allowed <= debt {
+            0
+        } else if facts.max_ltv_pct() == 0 {
+            facts.deposit_market_value_sf()
+        } else {
+            let Some(value) =
+                mul_div_floor_checked(allowed - debt, 100, u128::from(facts.max_ltv_pct()))
+            else {
+                return WithdrawJudgement::RiskRejected(write_error_code(
+                    WriteErrorCode::AmountOutOfBounds,
+                ));
+            };
+            value
+        };
+        if max_withdraw_value == 0 {
+            return WithdrawJudgement::LimitExceeded;
+        }
+        let withdraw_ratio_sf = if actual == deposited {
+            SCALE_SF
+        } else {
+            let Some(numerator) = u128::from(actual)
+                .checked_mul(SCALE_SF)
+                .and_then(|value| value.checked_add(u128::from(deposited) - 1))
+            else {
+                return WithdrawJudgement::RiskRejected(write_error_code(
+                    WriteErrorCode::AmountOutOfBounds,
+                ));
+            };
+            numerator / u128::from(deposited)
+        };
+        let Some(withdraw_value_sf) =
+            sf_mul_floor_checked(facts.deposit_market_value_sf(), withdraw_ratio_sf)
+        else {
+            return WithdrawJudgement::RiskRejected(write_error_code(
+                WriteErrorCode::AmountOutOfBounds,
+            ));
+        };
+        // MaxLtv branch: strict greater-than; equality passes.
+        if withdraw_value_sf > max_withdraw_value {
+            return WithdrawJudgement::LimitExceeded;
+        }
+    }
+    if facts.deposit_market_value_sf() != 0
+        && facts.new_collateral_market_value_sf() > 0
+        && facts.new_collateral_market_value_sf() < facts.min_net_value_sf()
+    {
+        return WithdrawJudgement::RiskRejected(write_error_code(
+            WriteErrorCode::NetValueRemainingTooSmall,
+        ));
+    }
+    if let Err(error) = check_post_withdraw_invariants(
+        facts.new_total_deposited_sf(),
+        facts.new_unhealthy_borrow_value_sf(),
+        facts.borrowed_assets_market_value_sf(),
+        facts.borrow_factor_adjusted_debt_value_sf(),
+    ) {
+        let code = match error {
+            WithdrawRiskRejection::LiabilitiesBiggerThanAssets => {
+                WriteErrorCode::LiabilitiesBiggerThanAssets
+            }
+            WithdrawRiskRejection::WorseLtvThanUnhealthyLtv => {
+                WriteErrorCode::WorseLtvThanUnhealthyLtv
+            }
+            WithdrawRiskRejection::DivisionByZero | WithdrawRiskRejection::Overflow => {
+                WriteErrorCode::SimulationFailed
+            }
+        };
+        return WithdrawJudgement::RiskRejected(write_error_code(code));
+    }
+    WithdrawJudgement::WithdrawalIntent(WithdrawIntent {
+        requested,
+        actual_collateral: actual,
+        expected_liquidity: facts.expected_liquidity(),
+    })
+}
+
+/// `floor(a * b / c)` without overflowing the intermediate for the bounded
+/// withdrawal-ratio product.
+fn mul_div_floor_checked(a: u128, b: u128, c: u128) -> Option<u128> {
+    if c == 0 {
+        return None;
+    }
+    let whole = (a / c).checked_mul(b)?;
+    let remainder = ((a % c).checked_mul(b)?) / c;
+    whole.checked_add(remainder)
+}
+
+/// U68F60 multiply-floor: `floor(a_sf * b_sf / 2^60)` for `b_sf <= 2^60`.
+fn sf_mul_floor_checked(a_sf: u128, b_sf: u128) -> Option<u128> {
+    if b_sf > SCALE_SF {
+        return None;
+    }
+    let whole = (a_sf >> 60).checked_mul(b_sf)?;
+    let fractional = (a_sf & (SCALE_SF - 1)).checked_mul(b_sf)? >> 60;
+    whole.checked_add(fractional)
+}
+
+/// Vendor `post_withdraw_obligation_invariants`: `new_ltv >= unhealthy`
+/// rejects when new LTV is nonzero, and liabilities `>=` assets rejects. The
+/// admission moves here from the KLend plugin; protocol facts are supplied by
+/// PlanWithdrawal.
+pub(crate) fn check_post_withdraw_invariants(
+    new_total_deposited_sf: u128,
+    new_unhealthy_borrow_value_sf: u128,
+    new_total_no_bf_debt_sf: u128,
+    new_total_bf_debt_sf: u128,
+) -> Result<(), WithdrawRiskRejection> {
+    if new_total_deposited_sf == 0 && new_total_bf_debt_sf > 0 {
+        return Err(WithdrawRiskRejection::LiabilitiesBiggerThanAssets);
+    }
+    if new_total_deposited_sf != 0 {
+        if new_total_no_bf_debt_sf >= new_total_deposited_sf {
+            return Err(WithdrawRiskRejection::LiabilitiesBiggerThanAssets);
+        }
+        let new_ltv =
+            fixed_ratio_bits(new_total_bf_debt_sf, new_total_deposited_sf).map_err(|error| {
+                match error {
+                    RatioError::DivisionByZero => WithdrawRiskRejection::DivisionByZero,
+                    RatioError::Overflow => WithdrawRiskRejection::Overflow,
+                }
+            })?;
+        let new_unhealthy_ltv =
+            fixed_ratio_bits(new_unhealthy_borrow_value_sf, new_total_deposited_sf).map_err(
+                |error| match error {
+                    RatioError::DivisionByZero => WithdrawRiskRejection::DivisionByZero,
+                    RatioError::Overflow => WithdrawRiskRejection::Overflow,
+                },
+            )?;
+        if new_ltv >= new_unhealthy_ltv && new_ltv != 0 {
+            return Err(WithdrawRiskRejection::WorseLtvThanUnhealthyLtv);
+        }
+    }
+    Ok(())
 }

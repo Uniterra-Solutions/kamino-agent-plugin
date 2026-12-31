@@ -2429,30 +2429,6 @@ pub(crate) fn check_post_borrow_invariants(
     Ok(())
 }
 
-/// Vendor `post_withdraw_obligation_invariants`: `new_ltv >= unhealthy`
-/// rejects when new LTV is nonzero, and liabilities `>=` assets rejects.
-pub(crate) fn check_post_withdraw_invariants(
-    new_total_deposited_sf: u128,
-    new_unhealthy_borrow_value_sf: u128,
-    new_total_no_bf_debt_sf: u128,
-    new_total_bf_debt_sf: u128,
-) -> Result<(), RiskError> {
-    if new_total_deposited_sf == 0 && new_total_bf_debt_sf > 0 {
-        return Err(RiskError::LiabilitiesBiggerThanAssets);
-    }
-    if new_total_deposited_sf != 0 {
-        if new_total_no_bf_debt_sf >= new_total_deposited_sf {
-            return Err(RiskError::LiabilitiesBiggerThanAssets);
-        }
-        let new_ltv = fixed_ratio(new_total_bf_debt_sf, new_total_deposited_sf)?;
-        let new_unhealthy_ltv = fixed_ratio(new_unhealthy_borrow_value_sf, new_total_deposited_sf)?;
-        if new_ltv.bits >= new_unhealthy_ltv.bits && new_ltv.bits != 0 {
-            return Err(RiskError::WorseLtvThanUnhealthyLtv);
-        }
-    }
-    Ok(())
-}
-
 /// Vendor `post_repay_obligation_invariants`: `new_ltv > previous_ltv`
 /// rejects (equality passes).
 pub(crate) fn check_post_repay_invariants(

@@ -3318,6 +3318,143 @@ impl DepositCollateralFacts {
 }
 
 data! {
+    /// Protocol-computed withdrawal quantities passed from KLend PlanWithdrawal
+    /// to the write-transaction WithdrawCollateral admission. In-memory only;
+    /// the value carries no judgement and is not persisted by `PlannedPosition`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct WithdrawCollateralFacts {
+        deposited_collateral: u64,
+        actual_collateral: u64,
+        expected_liquidity: u64,
+        has_borrows: bool,
+        deposited_value_sf: u128,
+        deposit_market_value_sf: u128,
+        allowed_borrow_value_sf: u128,
+        borrow_factor_adjusted_debt_value_sf: u128,
+        max_ltv_pct: u8,
+        asset_market_value_sf: u128,
+        new_collateral_market_value_sf: u128,
+        new_total_deposited_sf: u128,
+        new_unhealthy_borrow_value_sf: u128,
+        borrowed_assets_market_value_sf: u128,
+        min_net_value_sf: u128,
+    }
+}
+
+impl WithdrawCollateralFacts {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        deposited_collateral: u64,
+        actual_collateral: u64,
+        expected_liquidity: u64,
+        has_borrows: bool,
+        deposited_value_sf: u128,
+        deposit_market_value_sf: u128,
+        allowed_borrow_value_sf: u128,
+        borrow_factor_adjusted_debt_value_sf: u128,
+        max_ltv_pct: u8,
+        asset_market_value_sf: u128,
+        new_collateral_market_value_sf: u128,
+        new_total_deposited_sf: u128,
+        new_unhealthy_borrow_value_sf: u128,
+        borrowed_assets_market_value_sf: u128,
+        min_net_value_sf: u128,
+    ) -> Result<Self, SafeError> {
+        if actual_collateral > deposited_collateral {
+            return Err(invalid("actual withdrawal exceeds deposited collateral"));
+        }
+        if new_collateral_market_value_sf > deposit_market_value_sf {
+            return Err(invalid(
+                "remaining collateral market value exceeds target deposit value",
+            ));
+        }
+        if new_total_deposited_sf > deposited_value_sf {
+            return Err(invalid(
+                "remaining deposited value exceeds obligation deposited value",
+            ));
+        }
+        Ok(Self {
+            deposited_collateral,
+            actual_collateral,
+            expected_liquidity,
+            has_borrows,
+            deposited_value_sf,
+            deposit_market_value_sf,
+            allowed_borrow_value_sf,
+            borrow_factor_adjusted_debt_value_sf,
+            max_ltv_pct,
+            asset_market_value_sf,
+            new_collateral_market_value_sf,
+            new_total_deposited_sf,
+            new_unhealthy_borrow_value_sf,
+            borrowed_assets_market_value_sf,
+            min_net_value_sf,
+        })
+    }
+
+    pub fn deposited_collateral(&self) -> u64 {
+        self.deposited_collateral
+    }
+
+    pub fn actual_collateral(&self) -> u64 {
+        self.actual_collateral
+    }
+
+    pub fn expected_liquidity(&self) -> u64 {
+        self.expected_liquidity
+    }
+
+    pub fn has_borrows(&self) -> bool {
+        self.has_borrows
+    }
+
+    pub fn deposited_value_sf(&self) -> u128 {
+        self.deposited_value_sf
+    }
+
+    pub fn deposit_market_value_sf(&self) -> u128 {
+        self.deposit_market_value_sf
+    }
+
+    pub fn allowed_borrow_value_sf(&self) -> u128 {
+        self.allowed_borrow_value_sf
+    }
+
+    pub fn borrow_factor_adjusted_debt_value_sf(&self) -> u128 {
+        self.borrow_factor_adjusted_debt_value_sf
+    }
+
+    pub fn max_ltv_pct(&self) -> u8 {
+        self.max_ltv_pct
+    }
+
+    pub fn asset_market_value_sf(&self) -> u128 {
+        self.asset_market_value_sf
+    }
+
+    pub fn new_collateral_market_value_sf(&self) -> u128 {
+        self.new_collateral_market_value_sf
+    }
+
+    pub fn new_total_deposited_sf(&self) -> u128 {
+        self.new_total_deposited_sf
+    }
+
+    pub fn new_unhealthy_borrow_value_sf(&self) -> u128 {
+        self.new_unhealthy_borrow_value_sf
+    }
+
+    pub fn borrowed_assets_market_value_sf(&self) -> u128 {
+        self.borrowed_assets_market_value_sf
+    }
+
+    pub fn min_net_value_sf(&self) -> u128 {
+        self.min_net_value_sf
+    }
+}
+
+data! {
     /// Checked planning answer: the existing position plan plus the explicit
     /// per-round usage ceiling. A bare `PositionPlan` never upgrades itself to
     /// an authorized plan; the ceiling must be supplied and cannot be
@@ -3329,6 +3466,8 @@ data! {
         usage: PositionPlanUsage,
         #[serde(skip)]
         deposit_facts: Option<DepositCollateralFacts>,
+        #[serde(skip)]
+        withdraw_facts: Option<WithdrawCollateralFacts>,
     }
 }
 
@@ -3338,6 +3477,7 @@ impl PlannedPosition {
             plan,
             usage,
             deposit_facts: None,
+            withdraw_facts: None,
         }
     }
 
@@ -3350,6 +3490,20 @@ impl PlannedPosition {
             plan,
             usage,
             deposit_facts: Some(deposit_facts),
+            withdraw_facts: None,
+        }
+    }
+
+    pub fn with_withdraw_facts(
+        plan: PositionPlan,
+        usage: PositionPlanUsage,
+        withdraw_facts: WithdrawCollateralFacts,
+    ) -> Self {
+        Self {
+            plan,
+            usage,
+            deposit_facts: None,
+            withdraw_facts: Some(withdraw_facts),
         }
     }
 
@@ -3363,6 +3517,10 @@ impl PlannedPosition {
 
     pub fn deposit_facts(&self) -> Option<&DepositCollateralFacts> {
         self.deposit_facts.as_ref()
+    }
+
+    pub fn withdraw_facts(&self) -> Option<&WithdrawCollateralFacts> {
+        self.withdraw_facts.as_ref()
     }
 }
 

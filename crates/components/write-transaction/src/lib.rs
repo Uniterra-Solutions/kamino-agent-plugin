@@ -83,8 +83,10 @@ pub use position_task::{
     DepositCollateralStart, DepositIntent, MAX_PRE_SIGN_REBUILDS, MAX_SAME_BYTES_RESENDS,
     PositionExecutionAuthority, PositionPolicyDecision, PositionPolicyEvent, PositionPolicyOutcome,
     PositionPolicySession, PositionPreview, PositionTask, PositionTaskRequirement,
-    PositionTaskStep, deposit_collateral_flow, position_confirmation_flow, position_execution_flow,
-    position_policy_flow,
+    PositionTaskStep, WithdrawCollateralInput, WithdrawCollateralOutcome,
+    WithdrawCollateralSession, WithdrawCollateralStart, WithdrawIntent, deposit_collateral_flow,
+    position_confirmation_flow, position_execution_flow, position_policy_flow,
+    withdraw_collateral_flow,
 };
 pub use write_task::{
     ConfirmationEvent, ConfirmationTask, ExecutionEvent, ExecutionOutcome, ExecutionTask,
