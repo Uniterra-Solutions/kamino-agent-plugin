@@ -92,7 +92,7 @@
 //! ```
 //!
 //! ```compile_fail
-//! use uniclaviger_store::PreviewStoreTask::apply_proposed;
+//! use uniclaviger_store::preview::apply_proposed_result;
 //! ```
 //!
 //! Durable bridge transfer records and one-step bridge previews live in two
@@ -160,12 +160,12 @@ pub mod task;
 pub use bridge::BridgeRecordTask;
 pub use bridge_preview::{BridgePreviewOutcome, BridgePreviewSignatureStage, BridgePreviewTask};
 pub use preview::{
-    ClaimPositionPreviewOutcome, ClaimPositionPreviewTask, CreatePositionPreviewOutcome,
-    CreatePositionPreviewTask, LoadPositionPreviewOutcome, LoadPositionPreviewReason,
-    LoadPositionPreviewTask, PreviewOutcome, PreviewSignatureStage, PreviewStoreTask,
-    RecordPositionSignatureOutcome, RecordPositionSignatureTask,
-    claim_position_preview_flow, create_position_preview_flow, load_position_preview_flow,
-    record_position_signature_flow,
+    ClaimPositionPreviewOutcome, ClaimPositionPreviewTask, ClosePositionPreviewOutcome,
+    ClosePositionPreviewTask, CreatePositionPreviewOutcome, CreatePositionPreviewTask,
+    LoadPositionPreviewOutcome, LoadPositionPreviewReason, LoadPositionPreviewTask,
+    PreviewOutcome, PreviewSignatureStage, RecordPositionSignatureOutcome,
+    RecordPositionSignatureTask, claim_position_preview_flow, close_position_preview_flow,
+    create_position_preview_flow, load_position_preview_flow, record_position_signature_flow,
 };
 pub use task::{
     CommitBindingOutcome, ReadBindingOutcome, StoreReadOutcome, StoreResultClass, StoreTaskOutcome,
