@@ -12,9 +12,10 @@
 
 use sha3::{Digest, Keccak256};
 use uniclaviger_data::bridge::{BridgeChain, EvmAddress, EvmTransactionHash};
+use uniclaviger_kernel::machine;
 
 use crate::calldata::{EvmCall, validate_call_parts};
-use crate::nonce_gas::EvmFeeBound;
+use crate::nonce_gas::{EvmFeeBound, EvmFeeQuote};
 use crate::{EvmError, EvmProfile};
 
 const TRANSACTION_TYPE_EIP1559: u8 = 0x02;
@@ -82,12 +83,13 @@ fn chain_for_id(chain_id: u64) -> Result<BridgeChain, EvmError> {
 
 impl EvmTransaction {
     /// Build a transaction for one fixed bridge call.
-    pub fn new(
+    fn from_quote(
         chain: BridgeChain,
         nonce: u64,
-        fee: &crate::EvmFeeQuote,
+        fee: &EvmFeeQuote,
         gas_limit: u64,
         call: &EvmCall,
+        access_list: Vec<AccessListEntry>,
     ) -> Result<Self, EvmError> {
         chain_id_for(chain)?;
         Self::build(
@@ -99,16 +101,17 @@ impl EvmTransaction {
             call.to().clone(),
             call.value(),
             call.data().to_vec(),
-            Vec::new(),
+            access_list,
         )
     }
 
     /// Build a transaction from a checked fee bound.
-    pub fn from_fee_bound(
+    fn from_fee_bound(
         chain: BridgeChain,
         nonce: u64,
         bound: &EvmFeeBound,
         call: &EvmCall,
+        access_list: Vec<AccessListEntry>,
     ) -> Result<Self, EvmError> {
         chain_id_for(chain)?;
         Self::build(
@@ -120,7 +123,7 @@ impl EvmTransaction {
             call.to().clone(),
             call.value(),
             call.data().to_vec(),
-            Vec::new(),
+            access_list,
         )
     }
 
@@ -156,14 +159,6 @@ impl EvmTransaction {
             data,
             access_list,
         })
-    }
-
-    pub fn with_access_list(mut self, access_list: Vec<AccessListEntry>) -> Result<Self, EvmError> {
-        if access_list.len() > MAX_ACCESS_LIST_ENTRIES {
-            return Err(EvmError::InvalidRequest);
-        }
-        self.access_list = access_list;
-        Ok(self)
     }
 
     pub fn chain(&self) -> BridgeChain {
@@ -347,7 +342,7 @@ fn encode_unsigned_fields(tx: &EvmTransaction) -> Vec<Vec<u8>> {
 }
 
 /// Encode the unsigned EIP-1559 payload used as signing preimage.
-pub fn encode_unsigned_transaction(tx: &EvmTransaction) -> Vec<u8> {
+fn encode_unsigned_transaction(tx: &EvmTransaction) -> Vec<u8> {
     let fields = encode_unsigned_fields(tx);
     let payload = fields.concat();
     let mut output = Vec::with_capacity(1 + payload.len() + 8);
@@ -357,13 +352,13 @@ pub fn encode_unsigned_transaction(tx: &EvmTransaction) -> Vec<u8> {
 }
 
 /// Keccak-256 of the unsigned EIP-1559 payload.
-pub fn signing_digest(tx: &EvmTransaction) -> [u8; 32] {
+fn signing_digest(tx: &EvmTransaction) -> [u8; 32] {
     keccak256(&encode_unsigned_transaction(tx))
 }
 
 /// Encode one signed EIP-1559 transaction from a 65-byte `r||s||v` signature
 /// with Ethereum `v` 27/28.
-pub fn encode_signed_transaction(
+fn encode_signed_transaction(
     tx: &EvmTransaction,
     signature: &[u8; 65],
 ) -> Result<Vec<u8>, EvmError> {
@@ -636,7 +631,7 @@ fn decode_common_fields(items: &[RlpItem<'_>]) -> Result<EvmTransaction, EvmErro
 }
 
 /// Strictly decode an unsigned or signed type-2 EIP-1559 transaction.
-pub fn decode_transaction(bytes: &[u8]) -> Result<DecodedEvmTransaction, EvmError> {
+fn decode_transaction(bytes: &[u8]) -> Result<DecodedEvmTransaction, EvmError> {
     if bytes.is_empty() || bytes.len() > MAX_TRANSACTION_BYTES {
         return Err(EvmError::DecodeFailed);
     }
@@ -678,7 +673,7 @@ pub fn decode_transaction(bytes: &[u8]) -> Result<DecodedEvmTransaction, EvmErro
 
 /// Decode one signed transaction and require it to match the profile chain and
 /// one of the fixed allowed bridge calls before broadcast.
-pub fn validate_signed_transaction_for_profile(
+fn validate_signed_transaction_for_profile(
     profile: &EvmProfile,
     bytes: &[u8],
 ) -> Result<(EvmTransaction, [u8; 65]), EvmError> {
@@ -705,12 +700,677 @@ pub fn validate_signed_transaction_for_profile(
 }
 
 /// Keccak-256 hash of one strictly decoded signed transaction payload.
-pub fn transaction_hash(signed_bytes: &[u8]) -> Result<EvmTransactionHash, EvmError> {
+fn transaction_hash(signed_bytes: &[u8]) -> Result<EvmTransactionHash, EvmError> {
     match decode_transaction(signed_bytes)? {
         DecodedEvmTransaction::Unsigned(_) => Err(EvmError::InvalidSignature),
         DecodedEvmTransaction::Signed { .. } => {
             EvmTransactionHash::from_bytes(keccak256(signed_bytes))
                 .map_err(|_| EvmError::DecodeFailed)
         }
+    }
+}
+
+
+/// EncodeTransaction operation input: build and encode one unsigned EIP-1559
+/// transaction from a checked fee quote or fee bound, or encode one signed
+/// transaction from an existing checked transaction and 65-byte signature.
+#[derive(Debug, Clone)]
+pub enum EncodeTransactionInput<'a> {
+    Quote {
+        chain: BridgeChain,
+        nonce: u64,
+        fee: &'a EvmFeeQuote,
+        gas_limit: u64,
+        call: &'a EvmCall,
+        access_list: Vec<AccessListEntry>,
+    },
+    FeeBound {
+        chain: BridgeChain,
+        nonce: u64,
+        bound: &'a EvmFeeBound,
+        call: &'a EvmCall,
+        access_list: Vec<AccessListEntry>,
+    },
+    Signed {
+        transaction: &'a EvmTransaction,
+        signature: &'a [u8; 65],
+    },
+}
+
+/// One encoded EIP-1559 transaction with its derived digest or hash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EncodedEvmTransaction {
+    Unsigned {
+        transaction: EvmTransaction,
+        bytes: Vec<u8>,
+        signing_digest: [u8; 32],
+    },
+    Signed {
+        transaction: EvmTransaction,
+        bytes: Vec<u8>,
+        transaction_hash: EvmTransactionHash,
+    },
+}
+
+impl EncodedEvmTransaction {
+    pub fn transaction(&self) -> &EvmTransaction {
+        match self {
+            Self::Unsigned { transaction, .. } | Self::Signed { transaction, .. } => transaction,
+        }
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Unsigned { bytes, .. } | Self::Signed { bytes, .. } => bytes,
+        }
+    }
+
+    pub fn signing_digest(&self) -> Option<[u8; 32]> {
+        match self {
+            Self::Unsigned { signing_digest, .. } => Some(*signing_digest),
+            Self::Signed { .. } => None,
+        }
+    }
+
+    pub fn transaction_hash(&self) -> Option<EvmTransactionHash> {
+        match self {
+            Self::Unsigned { .. } => None,
+            Self::Signed {
+                transaction_hash, ..
+            } => Some(transaction_hash.clone()),
+        }
+    }
+}
+
+/// EncodeTransaction answer: encoded unsigned or signed payload, or a named
+/// field/chain/signature refusal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EncodeTransactionOutcome {
+    Encoded(EncodedEvmTransaction),
+    InvalidRequest,
+    UnsupportedNetwork,
+    InvalidSignature,
+}
+
+impl EncodeTransactionOutcome {
+    pub fn terminal_state(&self) -> encode_transaction_flow::State {
+        match self {
+            Self::Encoded(_) => encode_transaction_flow::State::Encoded,
+            Self::InvalidRequest => encode_transaction_flow::State::InvalidRequest,
+            Self::UnsupportedNetwork => encode_transaction_flow::State::UnsupportedNetwork,
+            Self::InvalidSignature => encode_transaction_flow::State::InvalidSignature,
+        }
+    }
+
+    pub fn into_result(self) -> Result<EncodedEvmTransaction, EvmError> {
+        match self {
+            Self::Encoded(encoded) => Ok(encoded),
+            Self::InvalidRequest => Err(EvmError::InvalidRequest),
+            Self::UnsupportedNetwork => Err(EvmError::UnsupportedNetwork),
+            Self::InvalidSignature => Err(EvmError::InvalidSignature),
+        }
+    }
+}
+
+fn encode_transaction_input(
+    input: &EncodeTransactionInput<'_>,
+) -> Result<EncodedEvmTransaction, EvmError> {
+    match input {
+        EncodeTransactionInput::Quote {
+            chain,
+            nonce,
+            fee,
+            gas_limit,
+            call,
+            access_list,
+        } => {
+            let transaction = EvmTransaction::from_quote(
+                *chain,
+                *nonce,
+                fee,
+                *gas_limit,
+                call,
+                access_list.clone(),
+            )?;
+            let bytes = encode_unsigned_transaction(&transaction);
+            let signing_digest = signing_digest(&transaction);
+            Ok(EncodedEvmTransaction::Unsigned {
+                transaction,
+                bytes,
+                signing_digest,
+            })
+        }
+        EncodeTransactionInput::FeeBound {
+            chain,
+            nonce,
+            bound,
+            call,
+            access_list,
+        } => {
+            let transaction = EvmTransaction::from_fee_bound(
+                *chain,
+                *nonce,
+                bound,
+                call,
+                access_list.clone(),
+            )?;
+            let bytes = encode_unsigned_transaction(&transaction);
+            let signing_digest = signing_digest(&transaction);
+            Ok(EncodedEvmTransaction::Unsigned {
+                transaction,
+                bytes,
+                signing_digest,
+            })
+        }
+        EncodeTransactionInput::Signed {
+            transaction,
+            signature,
+        } => {
+            let bytes = encode_signed_transaction(transaction, signature)?;
+            let transaction_hash = EvmTransactionHash::from_bytes(keccak256(&bytes))
+                .map_err(|_| EvmError::DecodeFailed)?;
+            Ok(EncodedEvmTransaction::Signed {
+                transaction: (*transaction).clone(),
+                bytes,
+                transaction_hash,
+            })
+        }
+    }
+}
+
+machine! {
+    /// EncodeTransaction operation: build and encode one checked EIP-1559
+    /// transaction (unsigned from quote/fee bound, or signed from transaction
+    /// and 65-byte signature). Every other cell is an explicit reject returning
+    /// `None` with no self-loop.
+    pub encode_transaction_flow {
+        initial: Requested;
+        states { Requested, Encoding, Finalizing }
+        terminal { Encoded, InvalidRequest, UnsupportedNetwork, InvalidSignature }
+        events {
+            Begin, Built, InvalidInput, Unsupported, SignatureInvalid,
+            ReachEncoded, ReachInvalidRequest, ReachUnsupportedNetwork,
+            ReachInvalidSignature
+        }
+        open {}
+        transitions {
+            Requested { Begin => Encoding }
+            Encoding {
+                Built => Finalizing,
+                InvalidInput => Finalizing,
+                Unsupported => Finalizing,
+                SignatureInvalid => Finalizing,
+            }
+            Finalizing {
+                ReachEncoded => Encoded,
+                ReachInvalidRequest => InvalidRequest,
+                ReachUnsupportedNetwork => UnsupportedNetwork,
+                ReachInvalidSignature => InvalidSignature,
+            }
+        }
+        reject {
+            Requested {
+                Built, InvalidInput, Unsupported, SignatureInvalid,
+                ReachEncoded, ReachInvalidRequest, ReachUnsupportedNetwork,
+                ReachInvalidSignature
+            }
+            Encoding {
+                Begin, ReachEncoded, ReachInvalidRequest,
+                ReachUnsupportedNetwork, ReachInvalidSignature
+            }
+            Finalizing { Begin, Built, InvalidInput, Unsupported, SignatureInvalid }
+        }
+    }
+}
+
+/// The single public EncodeTransaction operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct EncodeTransactionTask;
+
+impl EncodeTransactionTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn run(&self, input: EncodeTransactionInput<'_>) -> EncodeTransactionOutcome {
+        let mut state = encode_transaction_flow::State::Requested
+            .step(encode_transaction_flow::Event::Begin)
+            .expect("encode_transaction_flow accepts Begin from Requested");
+        match encode_transaction_input(&input) {
+            Ok(encoded) => {
+                state = state
+                    .step(encode_transaction_flow::Event::Built)
+                    .expect("encode_transaction_flow declares built transaction");
+                let terminal = state
+                    .step(encode_transaction_flow::Event::ReachEncoded)
+                    .expect("encode_transaction_flow reaches Encoded");
+                debug_assert_eq!(terminal, encode_transaction_flow::State::Encoded);
+                EncodeTransactionOutcome::Encoded(encoded)
+            }
+            Err(EvmError::UnsupportedNetwork) => {
+                state = state
+                    .step(encode_transaction_flow::Event::Unsupported)
+                    .expect("encode_transaction_flow declares unsupported network");
+                let terminal = state
+                    .step(encode_transaction_flow::Event::ReachUnsupportedNetwork)
+                    .expect("encode_transaction_flow reaches UnsupportedNetwork");
+                debug_assert_eq!(
+                    terminal,
+                    encode_transaction_flow::State::UnsupportedNetwork
+                );
+                EncodeTransactionOutcome::UnsupportedNetwork
+            }
+            Err(EvmError::InvalidSignature) => {
+                state = state
+                    .step(encode_transaction_flow::Event::SignatureInvalid)
+                    .expect("encode_transaction_flow declares invalid signature");
+                let terminal = state
+                    .step(encode_transaction_flow::Event::ReachInvalidSignature)
+                    .expect("encode_transaction_flow reaches InvalidSignature");
+                debug_assert_eq!(
+                    terminal,
+                    encode_transaction_flow::State::InvalidSignature
+                );
+                EncodeTransactionOutcome::InvalidSignature
+            }
+            Err(_) => {
+                state = state
+                    .step(encode_transaction_flow::Event::InvalidInput)
+                    .expect("encode_transaction_flow declares invalid input");
+                let terminal = state
+                    .step(encode_transaction_flow::Event::ReachInvalidRequest)
+                    .expect("encode_transaction_flow reaches InvalidRequest");
+                debug_assert_eq!(terminal, encode_transaction_flow::State::InvalidRequest);
+                EncodeTransactionOutcome::InvalidRequest
+            }
+        }
+    }
+}
+
+/// Declared input for the DecodeTransaction operation.
+#[derive(Debug, Clone, Copy)]
+pub struct DecodeTransactionInput<'a> {
+    pub bytes: &'a [u8],
+}
+
+/// DecodeTransaction answer: canonical decoded transaction with its signed
+/// payload hash (when signed), or DecodeFailed for malformed/non-canonical
+/// bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DecodeTransactionOutcome {
+    Decoded {
+        transaction: DecodedEvmTransaction,
+        transaction_hash: Option<EvmTransactionHash>,
+    },
+    DecodeFailed,
+}
+
+impl DecodeTransactionOutcome {
+    pub fn terminal_state(&self) -> decode_transaction_flow::State {
+        match self {
+            Self::Decoded { .. } => decode_transaction_flow::State::Decoded,
+            Self::DecodeFailed => decode_transaction_flow::State::DecodeFailed,
+        }
+    }
+
+    pub fn transaction_hash(&self) -> Option<EvmTransactionHash> {
+        match self {
+            Self::Decoded {
+                transaction_hash, ..
+            } => transaction_hash.clone(),
+            Self::DecodeFailed => None,
+        }
+    }
+
+    pub fn into_result(self) -> Result<DecodedEvmTransaction, EvmError> {
+        match self {
+            Self::Decoded { transaction, .. } => Ok(transaction),
+            Self::DecodeFailed => Err(EvmError::DecodeFailed),
+        }
+    }
+
+    pub fn into_transaction_hash(self) -> Result<EvmTransactionHash, EvmError> {
+        match self {
+            Self::Decoded {
+                transaction_hash: Some(hash),
+                ..
+            } => Ok(hash),
+            Self::Decoded {
+                transaction: DecodedEvmTransaction::Unsigned(_),
+                ..
+            } => Err(EvmError::InvalidSignature),
+            Self::Decoded {
+                transaction: DecodedEvmTransaction::Signed { .. },
+                transaction_hash: None,
+            } => Err(EvmError::DecodeFailed),
+            Self::DecodeFailed => Err(EvmError::DecodeFailed),
+        }
+    }
+}
+
+machine! {
+    /// DecodeTransaction operation: strictly decode one canonical unsigned or
+    /// signed EIP-1559 transaction. Every other cell is an explicit reject
+    /// returning `None` with no self-loop.
+    pub decode_transaction_flow {
+        initial: Requested;
+        states { Requested, Decoding, Finalizing }
+        terminal { Decoded, DecodeFailed }
+        events { Begin, DecodeOk, DecodeFailed, ReachDecoded, ReachDecodeFailed }
+        open {}
+        transitions {
+            Requested { Begin => Decoding }
+            Decoding {
+                DecodeOk => Finalizing,
+                DecodeFailed => Finalizing,
+            }
+            Finalizing {
+                ReachDecoded => Decoded,
+                ReachDecodeFailed => DecodeFailed,
+            }
+        }
+        reject {
+            Requested { DecodeOk, DecodeFailed, ReachDecoded, ReachDecodeFailed }
+            Decoding { Begin, ReachDecoded, ReachDecodeFailed }
+            Finalizing { Begin, DecodeOk, DecodeFailed }
+        }
+    }
+}
+
+fn decode_transaction_input(
+    bytes: &[u8],
+) -> Result<(DecodedEvmTransaction, Option<EvmTransactionHash>), EvmError> {
+    let transaction = decode_transaction(bytes)?;
+    let transaction_hash = match &transaction {
+        DecodedEvmTransaction::Unsigned(_) => None,
+        DecodedEvmTransaction::Signed { .. } => Some(
+            EvmTransactionHash::from_bytes(keccak256(bytes))
+                .map_err(|_| EvmError::DecodeFailed)?,
+        ),
+    };
+    Ok((transaction, transaction_hash))
+}
+
+/// The single public DecodeTransaction operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct DecodeTransactionTask;
+
+impl DecodeTransactionTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn run(&self, input: DecodeTransactionInput<'_>) -> DecodeTransactionOutcome {
+        let mut state = decode_transaction_flow::State::Requested
+            .step(decode_transaction_flow::Event::Begin)
+            .expect("decode_transaction_flow accepts Begin from Requested");
+        match decode_transaction_input(input.bytes) {
+            Ok((transaction, transaction_hash)) => {
+                state = state
+                    .step(decode_transaction_flow::Event::DecodeOk)
+                    .expect("decode_transaction_flow declares decoded transaction");
+                let terminal = state
+                    .step(decode_transaction_flow::Event::ReachDecoded)
+                    .expect("decode_transaction_flow reaches Decoded");
+                debug_assert_eq!(terminal, decode_transaction_flow::State::Decoded);
+                DecodeTransactionOutcome::Decoded {
+                    transaction,
+                    transaction_hash,
+                }
+            }
+            Err(_) => {
+                state = state
+                    .step(decode_transaction_flow::Event::DecodeFailed)
+                    .expect("decode_transaction_flow declares malformed bytes");
+                let terminal = state
+                    .step(decode_transaction_flow::Event::ReachDecodeFailed)
+                    .expect("decode_transaction_flow reaches DecodeFailed");
+                debug_assert_eq!(terminal, decode_transaction_flow::State::DecodeFailed);
+                DecodeTransactionOutcome::DecodeFailed
+            }
+        }
+    }
+}
+
+/// Declared input for the VerifyAndFreeze operation.
+#[derive(Debug, Clone, Copy)]
+pub struct VerifyAndFreezeInput<'a> {
+    pub profile: &'static EvmProfile,
+    pub bytes: &'a [u8],
+}
+
+/// One frozen (profile-chain and allowed-call verified) signed transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FrozenEvmTransaction {
+    transaction: EvmTransaction,
+    signature: [u8; 65],
+    bytes: Vec<u8>,
+    transaction_hash: EvmTransactionHash,
+}
+
+impl FrozenEvmTransaction {
+    pub fn transaction(&self) -> &EvmTransaction {
+        &self.transaction
+    }
+
+    pub fn signature(&self) -> [u8; 65] {
+        self.signature
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub fn transaction_hash(&self) -> EvmTransactionHash {
+        self.transaction_hash.clone()
+    }
+}
+
+/// VerifyAndFreeze answer: frozen signed transaction or a named refusal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VerifyAndFreezeOutcome {
+    Frozen(FrozenEvmTransaction),
+    InvalidSignature,
+    DecodeFailed,
+    ProfileMismatch,
+    UnsupportedCall,
+    InvalidCalldata,
+    WrongAsset,
+    SpenderNotAllowed,
+    InfiniteApprovalNotAllowed,
+}
+
+impl VerifyAndFreezeOutcome {
+    pub fn terminal_state(&self) -> verify_and_freeze_flow::State {
+        match self {
+            Self::Frozen(_) => verify_and_freeze_flow::State::Frozen,
+            Self::InvalidSignature => verify_and_freeze_flow::State::InvalidSignature,
+            Self::DecodeFailed => verify_and_freeze_flow::State::DecodeFailed,
+            Self::ProfileMismatch => verify_and_freeze_flow::State::ProfileMismatch,
+            Self::UnsupportedCall => verify_and_freeze_flow::State::UnsupportedCall,
+            Self::InvalidCalldata => verify_and_freeze_flow::State::InvalidCalldata,
+            Self::WrongAsset => verify_and_freeze_flow::State::WrongAsset,
+            Self::SpenderNotAllowed => verify_and_freeze_flow::State::SpenderNotAllowed,
+            Self::InfiniteApprovalNotAllowed => {
+                verify_and_freeze_flow::State::InfiniteApprovalNotAllowed
+            }
+        }
+    }
+
+    pub fn into_result(self) -> Result<FrozenEvmTransaction, EvmError> {
+        match self {
+            Self::Frozen(frozen) => Ok(frozen),
+            Self::InvalidSignature => Err(EvmError::InvalidSignature),
+            Self::DecodeFailed => Err(EvmError::DecodeFailed),
+            Self::ProfileMismatch => Err(EvmError::ProfileMismatch),
+            Self::UnsupportedCall => Err(EvmError::UnsupportedCall),
+            Self::InvalidCalldata => Err(EvmError::InvalidCalldata),
+            Self::WrongAsset => Err(EvmError::WrongAsset),
+            Self::SpenderNotAllowed => Err(EvmError::SpenderNotAllowed),
+            Self::InfiniteApprovalNotAllowed => Err(EvmError::InfiniteApprovalNotAllowed),
+        }
+    }
+}
+
+fn verify_and_freeze_transaction(
+    profile: &EvmProfile,
+    bytes: &[u8],
+) -> Result<FrozenEvmTransaction, EvmError> {
+    let (transaction, signature) = validate_signed_transaction_for_profile(profile, bytes)?;
+    let transaction_hash = transaction_hash(bytes)?;
+    Ok(FrozenEvmTransaction {
+        transaction,
+        signature,
+        bytes: bytes.to_vec(),
+        transaction_hash,
+    })
+}
+
+machine! {
+    /// VerifyAndFreeze operation: decode a signed transaction, require the
+    /// exact profile chain and fixed allowed bridge call, and freeze its
+    /// transaction hash. Every other cell is an explicit reject returning
+    /// `None` with no self-loop.
+    pub verify_and_freeze_flow {
+        initial: Requested;
+        states { Requested, Verifying, Finalizing }
+        terminal {
+            Frozen, InvalidSignature, DecodeFailed, ProfileMismatch,
+            UnsupportedCall, InvalidCalldata, WrongAsset, SpenderNotAllowed,
+            InfiniteApprovalNotAllowed
+        }
+        events {
+            Begin, Verified, SignatureInvalid, DecodeFailed, ProfileInvalid,
+            CallUnsupported, CallInvalid, WrongToken, SpenderRejected,
+            InfiniteApproval, ReachFrozen, ReachInvalidSignature,
+            ReachDecodeFailed, ReachProfileMismatch, ReachUnsupportedCall,
+            ReachInvalidCalldata, ReachWrongAsset, ReachSpenderNotAllowed,
+            ReachInfiniteApproval
+        }
+        open {}
+        transitions {
+            Requested { Begin => Verifying }
+            Verifying {
+                Verified => Finalizing,
+                SignatureInvalid => Finalizing,
+                DecodeFailed => Finalizing,
+                ProfileInvalid => Finalizing,
+                CallUnsupported => Finalizing,
+                CallInvalid => Finalizing,
+                WrongToken => Finalizing,
+                SpenderRejected => Finalizing,
+                InfiniteApproval => Finalizing,
+            }
+            Finalizing {
+                ReachFrozen => Frozen,
+                ReachInvalidSignature => InvalidSignature,
+                ReachDecodeFailed => DecodeFailed,
+                ReachProfileMismatch => ProfileMismatch,
+                ReachUnsupportedCall => UnsupportedCall,
+                ReachInvalidCalldata => InvalidCalldata,
+                ReachWrongAsset => WrongAsset,
+                ReachSpenderNotAllowed => SpenderNotAllowed,
+                ReachInfiniteApproval => InfiniteApprovalNotAllowed,
+            }
+        }
+        reject {
+            Requested {
+                Verified, SignatureInvalid, DecodeFailed, ProfileInvalid,
+                CallUnsupported, CallInvalid, WrongToken, SpenderRejected,
+                InfiniteApproval, ReachFrozen, ReachInvalidSignature,
+                ReachDecodeFailed, ReachProfileMismatch, ReachUnsupportedCall,
+                ReachInvalidCalldata, ReachWrongAsset, ReachSpenderNotAllowed,
+                ReachInfiniteApproval
+            }
+            Verifying {
+                Begin, ReachFrozen, ReachInvalidSignature, ReachDecodeFailed,
+                ReachProfileMismatch, ReachUnsupportedCall, ReachInvalidCalldata,
+                ReachWrongAsset, ReachSpenderNotAllowed, ReachInfiniteApproval
+            }
+            Finalizing {
+                Begin, Verified, SignatureInvalid, DecodeFailed, ProfileInvalid,
+                CallUnsupported, CallInvalid, WrongToken, SpenderRejected,
+                InfiniteApproval
+            }
+        }
+    }
+}
+
+/// The single public VerifyAndFreeze operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct VerifyAndFreezeTask;
+
+impl VerifyAndFreezeTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn run(&self, input: VerifyAndFreezeInput<'_>) -> VerifyAndFreezeOutcome {
+        let mut state = verify_and_freeze_flow::State::Requested
+            .step(verify_and_freeze_flow::Event::Begin)
+            .expect("verify_and_freeze_flow accepts Begin from Requested");
+        let (event, reach, outcome) = match verify_and_freeze_transaction(
+            input.profile,
+            input.bytes,
+        ) {
+            Ok(frozen) => (
+                verify_and_freeze_flow::Event::Verified,
+                verify_and_freeze_flow::Event::ReachFrozen,
+                VerifyAndFreezeOutcome::Frozen(frozen),
+            ),
+            Err(EvmError::InvalidSignature) => (
+                verify_and_freeze_flow::Event::SignatureInvalid,
+                verify_and_freeze_flow::Event::ReachInvalidSignature,
+                VerifyAndFreezeOutcome::InvalidSignature,
+            ),
+            Err(EvmError::DecodeFailed) => (
+                verify_and_freeze_flow::Event::DecodeFailed,
+                verify_and_freeze_flow::Event::ReachDecodeFailed,
+                VerifyAndFreezeOutcome::DecodeFailed,
+            ),
+            Err(EvmError::ProfileMismatch) => (
+                verify_and_freeze_flow::Event::ProfileInvalid,
+                verify_and_freeze_flow::Event::ReachProfileMismatch,
+                VerifyAndFreezeOutcome::ProfileMismatch,
+            ),
+            Err(EvmError::UnsupportedCall) => (
+                verify_and_freeze_flow::Event::CallUnsupported,
+                verify_and_freeze_flow::Event::ReachUnsupportedCall,
+                VerifyAndFreezeOutcome::UnsupportedCall,
+            ),
+            Err(EvmError::InvalidCalldata) => (
+                verify_and_freeze_flow::Event::CallInvalid,
+                verify_and_freeze_flow::Event::ReachInvalidCalldata,
+                VerifyAndFreezeOutcome::InvalidCalldata,
+            ),
+            Err(EvmError::WrongAsset) => (
+                verify_and_freeze_flow::Event::WrongToken,
+                verify_and_freeze_flow::Event::ReachWrongAsset,
+                VerifyAndFreezeOutcome::WrongAsset,
+            ),
+            Err(EvmError::SpenderNotAllowed) => (
+                verify_and_freeze_flow::Event::SpenderRejected,
+                verify_and_freeze_flow::Event::ReachSpenderNotAllowed,
+                VerifyAndFreezeOutcome::SpenderNotAllowed,
+            ),
+            Err(EvmError::InfiniteApprovalNotAllowed) => (
+                verify_and_freeze_flow::Event::InfiniteApproval,
+                verify_and_freeze_flow::Event::ReachInfiniteApproval,
+                VerifyAndFreezeOutcome::InfiniteApprovalNotAllowed,
+            ),
+            Err(_) => (
+                verify_and_freeze_flow::Event::CallInvalid,
+                verify_and_freeze_flow::Event::ReachInvalidCalldata,
+                VerifyAndFreezeOutcome::InvalidCalldata,
+            ),
+        };
+        state = state
+            .step(event)
+            .expect("verify_and_freeze_flow declares verification event");
+        let terminal = state
+            .step(reach)
+            .expect("verify_and_freeze_flow reaches typed terminal");
+        debug_assert_eq!(terminal, outcome.terminal_state());
+        outcome
     }
 }

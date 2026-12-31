@@ -11,13 +11,14 @@ use uniclaviger_data::bridge::{
 use uniclaviger_data::shapes::{MintId, WalletAddress};
 use uniclaviger_evm::{
     BuildApprovalInput, BuildApprovalTask, BuildBurnInput, BuildBurnTask,
-    BuildReceiveInput, BuildReceiveTask, DecodedEvmTransaction, EstimateGasTask, EvmCall,
-    EvmError, EvmFeeBound, EvmFeeQuote, EvmHttpRequest, EvmHttpResponse, EvmProfile, EvmProgress,
-    EvmResultClass, EvmRpcTransport, EvmTask, EvmTransaction, EvmTransportError, EvmU256,
+    BuildReceiveInput, BuildReceiveTask, DecodeTransactionInput, DecodeTransactionOutcome,
+    DecodeTransactionTask, DecodedEvmTransaction, EncodeTransactionInput, EncodeTransactionTask,
+    EncodedEvmTransaction, EstimateGasTask, EvmCall, EvmError, EvmFeeBound, EvmFeeQuote,
+    EvmHttpRequest, EvmHttpResponse, EvmProfile, EvmProgress, EvmResultClass, EvmRpcTransport,
+    EvmTask, EvmTransaction, EvmTransportError, EvmU256, FrozenEvmTransaction,
     ReadAllowanceTask, ReadFeeQuoteTask, ReadNonceTask, ValidateCallInput, ValidateCallOutcome,
-    ValidateCallTask, decode_transaction, encode_signed_transaction, encode_unsigned_transaction,
-    keccak256, keccak256_hex, resolve_endpoint, signing_digest, transaction_hash,
-    validate_signed_transaction_for_profile,
+    ValidateCallTask, VerifyAndFreezeInput, VerifyAndFreezeTask, keccak256, keccak256_hex,
+    resolve_endpoint,
 };
 
 const SELECTOR_APPROVE: [u8; 4] = [0x09, 0x5e, 0xa7, 0xb3];
@@ -214,6 +215,55 @@ fn approval_call(profile: &'static EvmProfile, spender: EvmAddress, amount: Usdc
 
 fn validate_call(profile: &'static EvmProfile, call: &EvmCall) -> ValidateCallOutcome {
     ValidateCallTask::new().run(ValidateCallInput { profile, call })
+}
+
+fn encode_from_quote(
+    chain: BridgeChain,
+    nonce: u64,
+    fee: &EvmFeeQuote,
+    gas_limit: u64,
+    call: &EvmCall,
+) -> EncodedEvmTransaction {
+    EncodeTransactionTask::new()
+        .run(EncodeTransactionInput::Quote {
+            chain,
+            nonce,
+            fee,
+            gas_limit,
+            call,
+            access_list: Vec::new(),
+        })
+        .into_result()
+        .unwrap()
+}
+
+fn encode_signed_transaction_checked(
+    transaction: &EvmTransaction,
+    signature: &[u8; 65],
+) -> Result<EncodedEvmTransaction, EvmError> {
+    EncodeTransactionTask::new()
+        .run(EncodeTransactionInput::Signed {
+            transaction,
+            signature,
+        })
+        .into_result()
+}
+
+fn decode_transaction_outcome(bytes: &[u8]) -> DecodeTransactionOutcome {
+    DecodeTransactionTask::new().run(DecodeTransactionInput { bytes })
+}
+
+fn decode_transaction_checked(bytes: &[u8]) -> Result<DecodedEvmTransaction, EvmError> {
+    decode_transaction_outcome(bytes).into_result()
+}
+
+fn verify_and_freeze_checked(
+    profile: &'static EvmProfile,
+    bytes: &[u8],
+) -> Result<FrozenEvmTransaction, EvmError> {
+    VerifyAndFreezeTask::new()
+        .run(VerifyAndFreezeInput { profile, bytes })
+        .into_result()
 }
 
 #[test]
@@ -518,7 +568,7 @@ fn validity_checks_reject_arbitrary_calls_and_infinite_or_wrong_asset_approvals(
 
     let arbitrary = raw_signed_tx(1, [0xde; 20], &[0x01, 0x02, 0x03, 0x04], &signature);
     assert_eq!(
-        validate_signed_transaction_for_profile(eth, &arbitrary),
+        verify_and_freeze_checked(eth, &arbitrary),
         Err(EvmError::UnsupportedCall)
     );
 
@@ -529,7 +579,7 @@ fn validity_checks_reject_arbitrary_calls_and_infinite_or_wrong_asset_approvals(
     infinite.extend_from_slice(&[0xff; 32]);
     let infinite_tx = raw_signed_tx(1, [0xde; 20], &infinite, &signature);
     assert_eq!(
-        validate_signed_transaction_for_profile(eth, &infinite_tx),
+        verify_and_freeze_checked(eth, &infinite_tx),
         Err(EvmError::UnsupportedCall)
     );
 
@@ -541,14 +591,14 @@ fn validity_checks_reject_arbitrary_calls_and_infinite_or_wrong_asset_approvals(
     let mut usdc_bytes = [0u8; 20];
     usdc_bytes.copy_from_slice(&eth.native_usdc().bytes());
     assert!(
-        validate_signed_transaction_for_profile(
+        verify_and_freeze_checked(
             eth,
             &raw_signed_tx(1, usdc_bytes, &approve_to_usdc, &signature)
         )
         .is_ok()
     );
     assert_eq!(
-        validate_signed_transaction_for_profile(
+        verify_and_freeze_checked(
             eth,
             &raw_signed_tx(1, usdc_bytes, &infinite, &signature)
         ),
@@ -558,7 +608,7 @@ fn validity_checks_reject_arbitrary_calls_and_infinite_or_wrong_asset_approvals(
     let mut wrong_spender = approve_to_usdc.clone();
     wrong_spender[16..36].copy_from_slice(&[0x99; 20]);
     assert_eq!(
-        validate_signed_transaction_for_profile(
+        verify_and_freeze_checked(
             eth,
             &raw_signed_tx(1, usdc_bytes, &wrong_spender, &signature)
         ),
@@ -568,14 +618,14 @@ fn validity_checks_reject_arbitrary_calls_and_infinite_or_wrong_asset_approvals(
     let mut wrong_target = [0u8; 20];
     wrong_target.copy_from_slice(&[0xde; 20]);
     assert_eq!(
-        validate_signed_transaction_for_profile(
+        verify_and_freeze_checked(
             eth,
             &raw_signed_tx(1, wrong_target, &approve_to_usdc, &signature)
         ),
         Err(EvmError::UnsupportedCall)
     );
     assert_eq!(
-        validate_signed_transaction_for_profile(
+        verify_and_freeze_checked(
             eth,
             &raw_signed_tx(42_161, usdc_bytes, &approve_to_usdc, &signature)
         ),
@@ -588,7 +638,8 @@ fn transaction_encoding_and_decoding_are_independently_invertible() {
     let eth = EvmProfile::ethereum_mainnet();
     let call = approval_call(eth, spender(), UsdcAmount::new(100_000_000).unwrap());
     let fee = EvmFeeQuote::new(30_000_000_000, 1_000_000_000).unwrap();
-    let tx = EvmTransaction::new(BridgeChain::EthereumMainnet, 7, &fee, 210_000, &call).unwrap();
+    let encoded = encode_from_quote(BridgeChain::EthereumMainnet, 7, &fee, 210_000, &call);
+    let tx = encoded.transaction().clone();
     assert_eq!(tx.chain(), BridgeChain::EthereumMainnet);
     assert_eq!(tx.chain_id(), 1);
     assert_eq!(tx.nonce(), 7);
@@ -600,11 +651,11 @@ fn transaction_encoding_and_decoding_are_independently_invertible() {
     assert_eq!(tx.data(), call.data());
     assert!(tx.access_list().is_empty());
 
-    let unsigned = encode_unsigned_transaction(&tx);
+    let unsigned = encoded.bytes().to_vec();
     assert_eq!(unsigned[0], 0x02);
-    assert_eq!(signing_digest(&tx), keccak256(&unsigned));
+    assert_eq!(encoded.signing_digest(), Some(keccak256(&unsigned)));
     assert_eq!(
-        decode_transaction(&unsigned),
+        decode_transaction_checked(&unsigned),
         Ok(DecodedEvmTransaction::Unsigned(tx.clone()))
     );
 
@@ -614,9 +665,10 @@ fn transaction_encoding_and_decoding_are_independently_invertible() {
     signature[..32].copy_from_slice(&r);
     signature[32..64].copy_from_slice(&[0x88; 32]);
     signature[64] = 27;
-    let signed = encode_signed_transaction(&tx, &signature).unwrap();
+    let signed_encoded = encode_signed_transaction_checked(&tx, &signature).unwrap();
+    let signed = signed_encoded.bytes().to_vec();
     assert_eq!(
-        decode_transaction(&signed),
+        decode_transaction_checked(&signed),
         Ok(DecodedEvmTransaction::Signed {
             transaction: tx.clone(),
             signature,
@@ -624,28 +676,36 @@ fn transaction_encoding_and_decoding_are_independently_invertible() {
     );
     let hash = keccak256(&signed);
     assert_eq!(
-        transaction_hash(&signed),
+        decode_transaction_outcome(&signed).into_transaction_hash(),
         Ok(EvmTransactionHash::from_bytes(hash).unwrap())
     );
-    assert_eq!(hash, keccak256(&signed));
-    assert_ne!(hash, signing_digest(&tx));
     assert_eq!(
-        validate_signed_transaction_for_profile(eth, &signed)
+        signed_encoded.transaction_hash(),
+        Some(EvmTransactionHash::from_bytes(hash).unwrap())
+    );
+    assert_eq!(hash, keccak256(&signed));
+    let signing_digest = encoded.signing_digest().unwrap();
+    assert_ne!(hash, signing_digest);
+    assert_eq!(
+        verify_and_freeze_checked(eth, &signed)
             .unwrap()
-            .1,
+            .signature(),
         signature
     );
     assert_eq!(
-        validate_signed_transaction_for_profile(EvmProfile::arbitrum_one(), &signed),
+        verify_and_freeze_checked(EvmProfile::arbitrum_one(), &signed),
         Err(EvmError::ProfileMismatch)
     );
 
     let mut v28 = signature;
     v28[64] = 28;
-    let signed_v28 = encode_signed_transaction(&tx, &v28).unwrap();
+    let signed_v28 = encode_signed_transaction_checked(&tx, &v28)
+        .unwrap()
+        .bytes()
+        .to_vec();
     assert_ne!(signed_v28, signed);
     assert_eq!(
-        decode_transaction(&signed_v28),
+        decode_transaction_checked(&signed_v28),
         Ok(DecodedEvmTransaction::Signed {
             transaction: tx.clone(),
             signature: v28,
@@ -656,38 +716,41 @@ fn transaction_encoding_and_decoding_are_independently_invertible() {
         let mut bad = signature;
         bad[64] = invalid_v;
         assert_eq!(
-            encode_signed_transaction(&tx, &bad),
+            encode_signed_transaction_checked(&tx, &bad),
             Err(EvmError::InvalidSignature)
         );
     }
     let mut zero_r = signature;
     zero_r[..32].fill(0);
     assert_eq!(
-        encode_signed_transaction(&tx, &zero_r),
+        encode_signed_transaction_checked(&tx, &zero_r),
         Err(EvmError::InvalidSignature)
     );
     let mut zero_s = signature;
     zero_s[32..64].fill(0);
     assert_eq!(
-        encode_signed_transaction(&tx, &zero_s),
+        encode_signed_transaction_checked(&tx, &zero_s),
         Err(EvmError::InvalidSignature)
     );
 
     let mut trailing = signed.clone();
     trailing.push(0);
-    assert_eq!(decode_transaction(&trailing), Err(EvmError::DecodeFailed));
+    assert_eq!(decode_transaction_checked(&trailing), Err(EvmError::DecodeFailed));
     let mut truncated = signed.clone();
     truncated.pop();
-    assert_eq!(decode_transaction(&truncated), Err(EvmError::DecodeFailed));
+    assert_eq!(decode_transaction_checked(&truncated), Err(EvmError::DecodeFailed));
     let mut wrong_type = signed.clone();
     wrong_type[0] = 0x01;
-    assert_eq!(decode_transaction(&wrong_type), Err(EvmError::DecodeFailed));
-    assert_eq!(decode_transaction(&[]), Err(EvmError::DecodeFailed));
+    assert_eq!(decode_transaction_checked(&wrong_type), Err(EvmError::DecodeFailed));
+    assert_eq!(decode_transaction_checked(&[]), Err(EvmError::DecodeFailed));
     assert_eq!(
-        validate_signed_transaction_for_profile(eth, &unsigned),
+        verify_and_freeze_checked(eth, &unsigned),
         Err(EvmError::InvalidSignature)
     );
-    assert_eq!(transaction_hash(&unsigned), Err(EvmError::InvalidSignature));
+    assert_eq!(
+        decode_transaction_outcome(&unsigned).into_transaction_hash(),
+        Err(EvmError::InvalidSignature)
+    );
 }
 
 #[test]
@@ -747,8 +810,17 @@ fn fee_quote_and_fee_bound_enforce_limits() {
 
     let eth = EvmProfile::ethereum_mainnet();
     let call = approval_call(eth, spender(), UsdcAmount::new(1).unwrap());
-    let tx =
-        EvmTransaction::from_fee_bound(BridgeChain::EthereumMainnet, 3, &bound, &call).unwrap();
+    let encoded = EncodeTransactionTask::new()
+        .run(EncodeTransactionInput::FeeBound {
+            chain: BridgeChain::EthereumMainnet,
+            nonce: 3,
+            bound: &bound,
+            call: &call,
+            access_list: Vec::new(),
+        })
+        .into_result()
+        .unwrap();
+    let tx = encoded.transaction();
     assert_eq!(tx.gas_limit(), 21_000);
     assert_eq!(tx.max_fee_per_gas(), 30);
     assert_eq!(tx.max_priority_fee_per_gas(), 10);
@@ -829,10 +901,13 @@ fn task_send_raw_transaction_verifies_local_hash_and_fixed_call() {
     let eth = EvmProfile::ethereum_mainnet();
     let call = approval_call(eth, spender(), UsdcAmount::new(100_000_000).unwrap());
     let fee = EvmFeeQuote::new(30, 10).unwrap();
-    let tx = EvmTransaction::new(BridgeChain::EthereumMainnet, 0, &fee, 21_000, &call).unwrap();
+    let tx = encode_from_quote(BridgeChain::EthereumMainnet, 0, &fee, 21_000, &call)
+        .transaction()
+        .clone();
     let signature = test_signature();
-    let signed = encode_signed_transaction(&tx, &signature).unwrap();
-    let expected = transaction_hash(&signed).unwrap();
+    let signed_encoded = encode_signed_transaction_checked(&tx, &signature).unwrap();
+    let signed = signed_encoded.bytes().to_vec();
+    let expected = signed_encoded.transaction_hash().unwrap();
 
     let transport = FakeTransport::ok(Value::String(expected.as_str().to_string()));
     let task = EvmTask::new(
@@ -919,17 +994,17 @@ fn pending_nonce_read_is_single_request_and_encodes_unchanged() {
 
     let call = approval_call(eth, spender(), UsdcAmount::new(100_000_000).unwrap());
     let fee = EvmFeeQuote::new(30_000_000_000, 1_000_000_000).unwrap();
-    let tx =
-        EvmTransaction::new(BridgeChain::EthereumMainnet, nonce, &fee, 210_000, &call).unwrap();
+    let encoded = encode_from_quote(BridgeChain::EthereumMainnet, nonce, &fee, 210_000, &call);
+    let tx = encoded.transaction();
     assert_eq!(tx.nonce(), 26);
-    let unsigned = encode_unsigned_transaction(&tx);
+    let unsigned = encoded.bytes().to_vec();
     assert_eq!(unsigned[0], 0x02);
-    match decode_transaction(&unsigned).unwrap() {
+    match decode_transaction_checked(&unsigned).unwrap() {
         DecodedEvmTransaction::Unsigned(decoded) => {
-            assert_eq!(decoded, tx);
+            assert_eq!(&decoded, tx);
             assert_eq!(decoded.nonce(), 26);
         }
         other => panic!("expected unsigned EVM transaction, got {other:?}"),
     }
-    assert_eq!(signing_digest(&tx), keccak256(&unsigned));
+    assert_eq!(encoded.signing_digest(), Some(keccak256(&unsigned)));
 }

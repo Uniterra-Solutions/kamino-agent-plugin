@@ -319,12 +319,20 @@ fn public_surface_exports_every_declared_contract_type() {
         "DecodedEvmTransaction",
         "keccak256",
         "keccak256_hex",
-        "encode_unsigned_transaction",
-        "encode_signed_transaction",
-        "decode_transaction",
-        "signing_digest",
-        "transaction_hash",
-        "validate_signed_transaction_for_profile",
+        "EncodeTransactionInput",
+        "EncodeTransactionOutcome",
+        "EncodeTransactionTask",
+        "EncodedEvmTransaction",
+        "encode_transaction_flow",
+        "DecodeTransactionInput",
+        "DecodeTransactionOutcome",
+        "DecodeTransactionTask",
+        "decode_transaction_flow",
+        "VerifyAndFreezeInput",
+        "VerifyAndFreezeOutcome",
+        "VerifyAndFreezeTask",
+        "FrozenEvmTransaction",
+        "verify_and_freeze_flow",
         "EvmLog",
         "EvmReceipt",
         "ReceiptStatus",
@@ -377,10 +385,32 @@ fn public_surface_exports_every_declared_contract_type() {
         "build_deposit_for_burn_call",
         "build_receive_message_call",
         "validate_call_for_profile",
+        "encode_unsigned_transaction",
+        "encode_signed_transaction",
+        "signing_digest",
+        "transaction_hash",
+        "validate_signed_transaction_for_profile",
     ] {
         assert!(
             !lib.contains(removed),
             "lib.rs must not keep bare export {removed}"
+        );
+    }
+    let encode =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/encode.rs"))
+            .expect("read encode.rs");
+    for removed in [
+        "pub fn encode_unsigned_transaction(",
+        "pub fn encode_signed_transaction(",
+        "pub fn decode_transaction(",
+        "pub fn signing_digest(",
+        "pub fn transaction_hash(",
+        "pub fn validate_signed_transaction_for_profile(",
+        "pub fn with_access_list(",
+    ] {
+        assert!(
+            !encode.lines().any(|line| line.starts_with(removed)),
+            "encode.rs must not keep bare codec entry {removed}"
         );
     }
     let endpoint =

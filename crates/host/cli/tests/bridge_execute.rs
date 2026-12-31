@@ -8,7 +8,9 @@ use serde_json::{Value, json};
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::shapes::{MintId, RequestId, Revision, Timestamp, WalletAddress};
 use uniclaviger_data::write::SignatureBytes;
-use uniclaviger_evm::{DecodedEvmTransaction, decode_transaction};
+use uniclaviger_evm::{
+    DecodeTransactionInput, DecodeTransactionTask, DecodedEvmTransaction,
+};
 use uniclaviger_store::{BridgePreviewTask, BridgeRecordTask};
 
 fn run_argv(h: &mut BridgeHarness, argv: &[String]) -> (u8, String) {
@@ -1235,7 +1237,11 @@ fn evm_pending_nonce_is_read_once_per_round_and_configured_unchanged() {
     }
     let sent = h.evm.sent_transactions();
     assert_eq!(sent.len(), 1);
-    match decode_transaction(&sent[0]).unwrap() {
+    match DecodeTransactionTask::new()
+        .run(DecodeTransactionInput { bytes: &sent[0] })
+        .into_result()
+        .unwrap()
+    {
         DecodedEvmTransaction::Signed { transaction, .. } => {
             assert_eq!(transaction.nonce(), 0x2b);
         }
