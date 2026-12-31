@@ -8,7 +8,9 @@ use serde_json::Value;
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::shapes::{MintId, Slot, WalletAddress};
 use uniclaviger_solana_cctp::{
-    BurnPlanRequest, ObservedSolanaAccount, ReceivePlanRequest, SolanaCctpTask, SolanaFeeQuote,
+    BurnPlan, BurnPlanRequest, ObservedSolanaAccount, PlanBurnInput, PlanBurnOutcome, PlanBurnTask,
+    PlanReceiveInput, PlanReceiveOutcome, PlanReceiveTask, ReceivePlan, ReceivePlanRequest,
+    SolanaCctpTask, SolanaFeeQuote,
 };
 
 const TM_PROGRAM: &str = "CCTPV2vPZJS2u2BBsUoscuikbYjnpFmbFsvVuJdgUMQe";
@@ -63,6 +65,20 @@ fn hex_bytes(text: &str) -> Vec<u8> {
         .step_by(2)
         .map(|index| u8::from_str_radix(&text[index..index + 2], 16).expect("hex"))
         .collect()
+}
+
+fn plan_burn(request: &BurnPlanRequest) -> Result<BurnPlan, BridgeError> {
+    match PlanBurnTask::new().run(PlanBurnInput { request }) {
+        PlanBurnOutcome::Planned(plan) => Ok(plan),
+        PlanBurnOutcome::Rejected(error) => Err(error),
+    }
+}
+
+fn plan_receive(request: &ReceivePlanRequest) -> Result<ReceivePlan, BridgeError> {
+    match PlanReceiveTask::new().run(PlanReceiveInput { request }) {
+        PlanReceiveOutcome::Planned(plan) => Ok(plan),
+        PlanReceiveOutcome::Rejected(error) => Err(error),
+    }
 }
 
 fn fixture_account(value: &Value) -> ObservedSolanaAccount {
@@ -177,9 +193,7 @@ fn receive_request(message: Vec<u8>, attestation: Vec<u8>, slot: u64) -> Receive
 
 #[test]
 fn burn_instruction_layout_matches_independent_vector() {
-    let plan = SolanaCctpTask::new()
-        .plan_burn(&burn_request())
-        .expect("valid burn plan");
+    let plan = plan_burn(&burn_request()).expect("valid burn plan");
     let instruction = plan.instruction();
     assert_eq!(instruction.program.as_str(), TM_PROGRAM);
     // Independent fixed vector: Anchor discriminator + Borsh little-endian
@@ -228,13 +242,12 @@ fn burn_instruction_layout_matches_independent_vector() {
 fn receive_instruction_layout_matches_independent_vector() {
     let message = independent_cctp_message(0, wallet(RECIPIENT_ATA).bytes(), 100_000_000);
     let attestation = vec![0xABu8; 65];
-    let plan = SolanaCctpTask::new()
-        .plan_receive(&receive_request(
-            message.clone(),
-            attestation.clone(),
-            24_000_000,
-        ))
-        .expect("valid receive plan");
+    let plan = plan_receive(&receive_request(
+        message.clone(),
+        attestation.clone(),
+        24_000_000,
+    ))
+    .expect("valid receive plan");
     let instruction = plan.instruction();
     assert_eq!(instruction.program.as_str(), MT_PROGRAM);
     assert_eq!(instruction.accounts.len(), 20);
@@ -289,7 +302,7 @@ fn receive_fee_recipient_matches_current_mainnet_token_messenger_configuration()
     let message = independent_cctp_message(0, wallet(RECIPIENT_ATA).bytes(), 100_000_000);
     let mut request = receive_request(message, vec![0xABu8; 65], 24_000_000);
     request.fee_recipient = fee_recipient;
-    let plan = task.plan_receive(&request).expect("valid receive plan");
+    let plan = plan_receive(&request).expect("valid receive plan");
     let instruction = plan.instruction();
     assert_eq!(
         instruction.accounts[14].address.as_str(),
@@ -300,44 +313,38 @@ fn receive_fee_recipient_matches_current_mainnet_token_messenger_configuration()
 
 #[test]
 fn receive_plan_rejects_expired_wrong_asset_bad_attestation_and_missing_ata() {
-    let task = SolanaCctpTask::new();
     let message = independent_cctp_message(0, wallet(RECIPIENT_ATA).bytes(), 100_000_000);
     let attestation = vec![0xABu8; 65];
 
-    let error = task
-        .plan_receive(&receive_request(
-            message.clone(),
-            attestation.clone(),
-            25_000_000,
-        ))
-        .expect_err("expired message");
+    let error = plan_receive(&receive_request(
+        message.clone(),
+        attestation.clone(),
+        25_000_000,
+    ))
+    .expect_err("expired message");
     assert_eq!(error.code().as_str(), "MessageExpired");
 
-    let empty = task
-        .plan_receive(&receive_request(message.clone(), vec![], 24_000_000))
+    let empty = plan_receive(&receive_request(message.clone(), vec![], 24_000_000))
         .expect_err("empty attestation");
     assert_eq!(empty.code().as_str(), "InvalidAttestation");
-    let short = task
-        .plan_receive(&receive_request(message.clone(), vec![0u8; 64], 24_000_000))
+    let short = plan_receive(&receive_request(message.clone(), vec![0u8; 64], 24_000_000))
         .expect_err("bad attestation length");
     assert_eq!(short.code().as_str(), "InvalidAttestation");
 
     let mut wrong_asset = message.clone();
     wrong_asset[148 + 4..148 + 36]
         .copy_from_slice(&evm_bytes32("0xaf88d065e77c8cc2239327c5edb3a432268e5831"));
-    let error = task
-        .plan_receive(&receive_request(
-            wrong_asset,
-            attestation.clone(),
-            24_000_000,
-        ))
-        .expect_err("wrong source USDC asset");
+    let error = plan_receive(&receive_request(
+        wrong_asset,
+        attestation.clone(),
+        24_000_000,
+    ))
+    .expect_err("wrong source USDC asset");
     assert_eq!(error.code().as_str(), "MessageMismatch");
 
     let mut hook = message;
     hook.push(0xDE);
-    let error = task
-        .plan_receive(&receive_request(hook, attestation, 24_000_000))
+    let error = plan_receive(&receive_request(hook, attestation, 24_000_000))
         .expect_err("hook data unsupported");
     assert_eq!(error.code().as_str(), "InvalidInput");
 
@@ -346,23 +353,18 @@ fn receive_plan_rejects_expired_wrong_asset_bad_attestation_and_missing_ata() {
     request.recipient_token_account.exists = false;
     request.recipient_token_account.data = None;
     request.recipient_token_account.owner_program = None;
-    let error = task
-        .plan_receive(&request)
-        .expect_err("missing recipient ATA stops before receive");
+    let error = plan_receive(&request).expect_err("missing recipient ATA stops before receive");
     assert_eq!(error.code().as_str(), "MissingAta");
 
     let mut request = receive_request(message, vec![0xABu8; 65], 24_000_000);
     let missing = fixture_account(&fixture_vector("sample.solana-mainnet-beta.ata-missing"));
     request.recipient_token_account = missing;
-    let error = task
-        .plan_receive(&request)
-        .expect_err("non-canonical recipient ATA address rejects");
+    let error = plan_receive(&request).expect_err("non-canonical recipient ATA address rejects");
     assert_eq!(error.code().as_str(), "InvalidInput");
 }
 
 #[test]
 fn real_frozen_ethereum_and_arbitrum_to_solana_messages_plan_receive() {
-    let task = SolanaCctpTask::new();
     for id in [
         "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
         "message.valid.ethereum-mainnet->solana-mainnet-beta.fast",
@@ -370,8 +372,7 @@ fn real_frozen_ethereum_and_arbitrum_to_solana_messages_plan_receive() {
         "message.valid.arbitrum-one->solana-mainnet-beta.fast",
     ] {
         let message = message_fixture_raw(id);
-        let plan = task
-            .plan_receive(&receive_request(message, vec![0xABu8; 65], 24_000_000))
+        let plan = plan_receive(&receive_request(message, vec![0xABu8; 65], 24_000_000))
             .unwrap_or_else(|error| panic!("{id} must plan receive: {}", error.code().as_str()));
         assert_eq!(plan.recipient_ata(), &wallet(RECIPIENT_ATA), "{id}");
         assert_eq!(plan.required_signers(), vec![wallet(OWNER)], "{id}");

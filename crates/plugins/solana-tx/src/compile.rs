@@ -1,7 +1,8 @@
 //! Canonical transaction-plan validation and message compilation.
 //!
 //! Every instruction from the shared canonical `TransactionPlan` is checked
-//! against the fixed P0 program allowlist, duplicate account declarations with
+//! against the fixed P0 KLend/ComputeBudget/ATA program allowlist (bridge CCTP
+//! programs are never allowed), duplicate account declarations with
 //! conflicting signer roles are rejected, fee payer/signer ordering follows the
 //! Solana canonical layout and address lookup tables come only from the plan's
 //! bound lookup-table addresses.
