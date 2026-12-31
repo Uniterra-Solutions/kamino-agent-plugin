@@ -22,7 +22,7 @@ use crate::digest::{
 use crate::policy::{
     BridgeExecutionAuthority, BridgeRequestMode, bridge_error, contract_violation,
 };
-use crate::status::effective_message_id;
+use crate::status::{SelectMessageInput, SelectMessageOutcome, SelectMessageTask, effective_message_id};
 
 uniclaviger_kernel::machine! {
     /// Simulate-only bridge step flow. It declares no signer, claim, freeze,
@@ -1495,7 +1495,17 @@ fn judge_receive(input: ReceiveInput<'_>) -> Result<JudgedReceive, BridgeError> 
             })?;
             let effective_message = effective_message_id(record).unwrap_or(recorded_message);
             if let Some(selected) = message_id {
-                if selected != recorded_message && selected != effective_message {
+                let mut candidates = vec![recorded_message];
+                if effective_message != recorded_message {
+                    candidates.push(effective_message);
+                }
+                if !matches!(
+                    SelectMessageTask::new().run(SelectMessageInput {
+                        candidates,
+                        selected: Some(selected),
+                    }),
+                    SelectMessageOutcome::Selected(_)
+                ) {
                     return Err(bridge_error(
                         BridgeErrorCode::MessageMismatch,
                         BridgeStage::Receive,

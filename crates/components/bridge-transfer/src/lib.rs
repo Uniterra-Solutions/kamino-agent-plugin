@@ -57,10 +57,10 @@ pub use policy::{
     quote_transfer_flow,
 };
 pub use status::{
-    BridgeAttestationSession, BridgeCandidateSelection, BridgeResumeAction, BridgeResumePlan,
-    EvidenceExpectation, ObservedMessageEvidence, ResolveEvidenceInput, ResolveEvidenceOutcome,
-    ResolveEvidenceTask, ResolvedMessageEvidence, ResolvedRecordEvidence, bridge_attestation_flow,
-    resolve_evidence_flow,
+    BridgeAttestationSession, BridgeResumeAction, BridgeResumePlan, EvidenceExpectation,
+    ObservedMessageEvidence, ResolveEvidenceInput, ResolveEvidenceOutcome, ResolveEvidenceTask,
+    ResolvedMessageEvidence, ResolvedRecordEvidence, SelectMessageInput, SelectMessageOutcome,
+    SelectMessageTask, bridge_attestation_flow, resolve_evidence_flow, select_message_flow,
 };
 pub use task::{
     ApproveGateTask, ApproveInput, ApproveOutcome, ApproveTask, BridgeTaskRequirement,

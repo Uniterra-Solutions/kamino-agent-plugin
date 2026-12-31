@@ -8,7 +8,7 @@ use std::path::Path;
 
 use uniclaviger_component_bridge_transfer::task::ClaimStepPreviewAnswer;
 use uniclaviger_component_bridge_transfer::{
-    ApproveInput, ApproveOutcome, ApproveTask, BridgeAttestationSession, BridgeCandidateSelection,
+    ApproveInput, ApproveOutcome, ApproveTask, BridgeAttestationSession,
     BridgeExecutionAuthority, BridgeRequestMode, BridgeResumeAction, BridgeResumePlan,
     BridgeStepBinding, BridgeStepPreview, BridgeTaskRequirement, BridgeTaskStep,
     BridgeTransferTask, CheckProtocolAmountInput, CheckProtocolAmountTask, ListRoutesInput,
@@ -16,10 +16,11 @@ use uniclaviger_component_bridge_transfer::{
     PrepareTransferApproval, PrepareTransferQuoteFact, PrepareTransferRecipientInput,
     PrepareTransferStep, PrepareTransferTask, QuoteTransferCosts, QuoteTransferFailure,
     QuoteTransferInput, QuoteTransferOutcome, QuoteTransferStep, QuoteTransferTask,
-    StepDigestInput, StepDigestTask, approve_flow, bridge_attestation_flow,
-    bridge_step_execution_flow, bridge_step_simulation_flow, burn_flow, check_protocol_amount_flow,
-    list_routes_flow, prepare_transfer_flow, quote_transfer_flow, receive_flow, resolve_evidence_flow,
-    step_digest_flow,
+    SelectMessageInput, SelectMessageOutcome, SelectMessageTask, StepDigestInput, StepDigestTask,
+    approve_flow, bridge_attestation_flow, bridge_step_execution_flow,
+    bridge_step_simulation_flow, burn_flow, check_protocol_amount_flow, list_routes_flow,
+    prepare_transfer_flow, quote_transfer_flow, receive_flow, resolve_evidence_flow,
+    select_message_flow, step_digest_flow,
 };
 use uniclaviger_component_bridge_transfer::{
     BurnAllowanceDecision, BurnGateTask, BurnInput, BurnTask, ReceiveGateTask, ReceiveInput,
@@ -597,6 +598,7 @@ fn every_machine_has_full_cells_and_bounded_reachable_paths() {
         &quote_transfer_flow::SPEC,
         &prepare_transfer_flow::SPEC,
         &resolve_evidence_flow::SPEC,
+        &select_message_flow::SPEC,
         &step_digest_flow::SPEC,
         &approve_flow::SPEC,
         &burn_flow::SPEC,
@@ -763,6 +765,43 @@ fn every_machine_has_full_cells_and_bounded_reachable_paths() {
     assert_eq!(
         prepare_transfer_flow::State::ResolvingAllowance
             .step(prepare_transfer_flow::Event::QuoteAccepted),
+        None
+    );
+
+    assert_eq!(
+        bounded_walk(
+            select_message_flow::Event::ALL,
+            select_message_flow::State::Requested,
+            3,
+            &|state, event| state.step(event),
+        ),
+        select_message_flow::Event::ALL.len().pow(3)
+    );
+    for terminal in [
+        select_message_flow::State::Selected,
+        select_message_flow::State::NoCandidate,
+        select_message_flow::State::SelectionRequired,
+        select_message_flow::State::WrongMessage,
+    ] {
+        for event in select_message_flow::Event::ALL {
+            assert_eq!(terminal.step(*event), None);
+        }
+    }
+    assert_eq!(
+        reachable_count(
+            select_message_flow::State::Requested,
+            select_message_flow::State::ALL,
+            select_message_flow::Event::ALL,
+            |state, event| state.step(event),
+        ),
+        select_message_flow::State::ALL.len()
+    );
+    assert_eq!(
+        select_message_flow::State::Requested.step(select_message_flow::Event::Selected),
+        None
+    );
+    assert_eq!(
+        select_message_flow::State::Selecting.step(select_message_flow::Event::Start),
         None
     );
 
@@ -2888,27 +2927,59 @@ fn attestation_status_reattest_candidate_selection_and_resume_restore() {
     assert!(session.advance(&pending).is_err());
     assert_eq!(session.contract_errors().len(), 1);
 
-    let selection = BridgeCandidateSelection::new(vec![message_id(1), message_id(2)]);
-    assert!(selection.requires_selection());
+    let select = SelectMessageTask::new();
+    let multiple = SelectMessageOutcome::SelectionRequired;
     assert_eq!(
-        selection.select(None).unwrap_err().code(),
-        BridgeErrorCode::MultipleCandidates
+        select.run(SelectMessageInput {
+            candidates: vec![message_id(1), message_id(2)],
+            selected: None,
+        }),
+        multiple
     );
     assert_eq!(
-        selection.select(Some(message_id(2))).unwrap(),
-        message_id(2)
+        select.run(SelectMessageInput {
+            candidates: vec![message_id(1), message_id(2)],
+            selected: Some(message_id(2)),
+        }),
+        SelectMessageOutcome::Selected(message_id(2))
     );
     assert_eq!(
-        selection.select(Some(message_id(9))).unwrap_err().code(),
-        BridgeErrorCode::NoMatchingTransfer
+        select.run(SelectMessageInput {
+            candidates: vec![message_id(1), message_id(2)],
+            selected: Some(message_id(9)),
+        }),
+        SelectMessageOutcome::WrongMessage
     );
-    let single = BridgeCandidateSelection::new(vec![message_id(1)]);
-    assert!(!single.requires_selection());
-    assert_eq!(single.select(None).unwrap(), message_id(1));
-    let empty = BridgeCandidateSelection::new(Vec::new());
     assert_eq!(
-        empty.select(None).unwrap_err().code(),
-        BridgeErrorCode::NoMatchingTransfer
+        select.run(SelectMessageInput {
+            candidates: vec![message_id(1)],
+            selected: None,
+        }),
+        SelectMessageOutcome::Selected(message_id(1))
+    );
+    assert_eq!(
+        select.run(SelectMessageInput {
+            candidates: Vec::new(),
+            selected: None,
+        }),
+        SelectMessageOutcome::NoCandidate
+    );
+    assert_eq!(
+        select.run(SelectMessageInput {
+            candidates: Vec::new(),
+            selected: Some(message_id(1)),
+        }),
+        SelectMessageOutcome::NoCandidate
+    );
+    assert_eq!(
+        select_message_flow::State::Requested
+            .step(select_message_flow::Event::Start),
+        Some(select_message_flow::State::Selecting)
+    );
+    assert_eq!(
+        select_message_flow::State::Selecting
+            .step(select_message_flow::Event::SelectionRequired),
+        Some(select_message_flow::State::SelectionRequired)
     );
 
     let route = eth_to_sol();

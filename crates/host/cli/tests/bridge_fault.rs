@@ -1341,3 +1341,61 @@ fn bridge_diagnostics_are_owned_by_adapters_and_host_only_carries_them() {
         "cctp Iris diagnostic must expose the owner projection"
     );
 }
+
+#[test]
+fn select_message_operation_owns_candidate_selection_and_host_does_not_guess() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let status = std::fs::read_to_string(
+        manifest_dir.join("../../components/bridge-transfer/src/status.rs"),
+    )
+    .unwrap();
+    for required in [
+        "pub select_message_flow {",
+        "pub struct SelectMessageTask",
+        "pub enum SelectMessageOutcome",
+        "SelectMessageOutcome::NoCandidate",
+        "SelectMessageOutcome::SelectionRequired",
+        "SelectMessageOutcome::WrongMessage",
+        "fn judge_select_message(",
+    ] {
+        assert!(
+            status.contains(required),
+            "bridge-transfer SelectMessage operation must own candidate selection: {required}"
+        );
+    }
+    for forbidden in [
+        "BridgeCandidateSelection",
+        "pub fn requires_selection",
+    ] {
+        assert!(
+            !status.contains(forbidden),
+            "bridge-transfer must withdraw old candidate selection entry: {forbidden:?}"
+        );
+    }
+    let task = std::fs::read_to_string(
+        manifest_dir.join("../../components/bridge-transfer/src/task.rs"),
+    )
+    .unwrap();
+    assert!(
+        task.contains("SelectMessageTask::new()"),
+        "receive write intent must validate explicit message selection through SelectMessageTask"
+    );
+    let read = std::fs::read_to_string(manifest_dir.join("src/host/bridge_read.rs")).unwrap();
+    assert!(
+        read.contains("SelectMessageTask::new("),
+        "Host bridge_read must select source/recorded message candidates through SelectMessageTask"
+    );
+    for forbidden in [
+        "BridgeCandidateSelection",
+        "requires_selection(",
+        "selection.select(",
+        "expected_message_id.and_then(|wanted|",
+        "candidates.len() > 1",
+        "candidates.first().cloned()",
+    ] {
+        assert!(
+            !read.contains(forbidden),
+            "Host bridge_read must not keep duplicate candidate selection/guessing: {forbidden:?}"
+        );
+    }
+}

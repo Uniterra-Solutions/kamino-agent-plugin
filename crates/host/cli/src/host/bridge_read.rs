@@ -18,6 +18,7 @@ use uniclaviger_component_bridge_transfer::{
     PrepareTransferRecipientInput, PrepareTransferStep, PrepareTransferTask, QuoteTransferCosts,
     QuoteTransferFailure, QuoteTransferInput, QuoteTransferStep, QuoteTransferTask,
     ResolveEvidenceInput, ResolveEvidenceOutcome, ResolveEvidenceTask, ResolvedRecordEvidence,
+    SelectMessageInput, SelectMessageOutcome, SelectMessageTask,
 };
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::contracts::ProcessResult;
@@ -1220,12 +1221,18 @@ pub(crate) fn observe_source_tx(
                         };
                     }
                     let candidates = evm_message_candidates(profile, &receipt);
-                    let selected = if candidates.len() > 1 {
-                        expected_message_id.and_then(|wanted| {
-                            candidates.iter().find(|(id, _)| *id == wanted).cloned()
-                        })
-                    } else {
-                        candidates.first().cloned()
+                    let candidate_ids: Vec<MessageId> =
+                        candidates.iter().map(|(id, _)| *id).collect();
+                    let selection = SelectMessageTask::new().run(SelectMessageInput {
+                        candidates: candidate_ids,
+                        selected: expected_message_id,
+                    });
+                    let selected = match &selection {
+                        SelectMessageOutcome::Selected(message_id) => {
+                            let message_id = *message_id;
+                            candidates.into_iter().find(|(id, _)| *id == message_id)
+                        }
+                        _ => None,
                     };
                     match selected {
                         Some((message_id, raw)) => {
@@ -1245,20 +1252,26 @@ pub(crate) fn observe_source_tx(
                             message: None,
                             message_id: None,
                             verified: None,
-                            receipt_error: Some(if candidates.len() > 1 {
-                                bridge_error(
-                                    BridgeErrorCode::MultipleCandidates,
-                                    BridgeStage::Status,
-                                    false,
-                                    "pass --message-id to select one source message candidate explicitly",
-                                )
-                            } else {
-                                bridge_error(
+                            receipt_error: Some(match selection {
+                                SelectMessageOutcome::NoCandidate => bridge_error(
                                     BridgeErrorCode::NoMatchingTransfer,
                                     BridgeStage::Status,
                                     false,
                                     "decodable source burn message was not found in the receipt",
-                                )
+                                ),
+                                SelectMessageOutcome::SelectionRequired
+                                | SelectMessageOutcome::WrongMessage => bridge_error(
+                                    BridgeErrorCode::MultipleCandidates,
+                                    BridgeStage::Status,
+                                    false,
+                                    "pass --message-id to select one source message candidate explicitly",
+                                ),
+                                SelectMessageOutcome::Selected(_) => bridge_error(
+                                    BridgeErrorCode::NoMatchingTransfer,
+                                    BridgeStage::Status,
+                                    false,
+                                    "decodable source burn message was not found in the receipt",
+                                ),
                             }),
                         },
                     }
@@ -1392,6 +1405,51 @@ pub(crate) fn resolve_record_evidence(
 
 pub(crate) fn resolved_effective_message_id(record: &BridgeTransferRecord) -> Option<MessageId> {
     resolve_record_evidence(record).and_then(|resolved| resolved.effective_message_id)
+}
+
+fn record_message_candidates(record: &BridgeTransferRecord) -> Vec<MessageId> {
+    let Some(resolved) = resolve_record_evidence(record) else {
+        return Vec::new();
+    };
+    let mut candidates = Vec::new();
+    if let Some(message_id) = resolved.recorded_message_id {
+        candidates.push(message_id);
+    }
+    if let Some(message_id) = resolved.effective_message_id
+        && !candidates.contains(&message_id)
+    {
+        candidates.push(message_id);
+    }
+    candidates
+}
+
+fn select_message_error(code: BridgeErrorCode, message: &'static str) -> BridgeError {
+    bridge_error(code, BridgeStage::Status, false, message)
+}
+
+fn select_persisted_message(
+    deps: &BridgeDependencies<'_>,
+    transaction: &BridgeTransactionIdentity,
+    requested: MessageId,
+    now: Timestamp,
+) -> Option<(Revision, BridgeTransferRecord)> {
+    let ProcessResult::Completed(Some((revision, persisted))) =
+        BridgeRecordTask::new(&deps.store).find_by_source_transaction(
+            transaction,
+            now,
+            legacy_record_cleanup_permission(),
+        )
+    else {
+        return None;
+    };
+    let candidates = record_message_candidates(&persisted);
+    match SelectMessageTask::new().run(SelectMessageInput {
+        candidates,
+        selected: Some(requested),
+    }) {
+        SelectMessageOutcome::Selected(_) => Some((revision, persisted)),
+        _ => None,
+    }
 }
 
 pub(crate) fn parse_observed_message(raw: &[u8]) -> Option<uniclaviger_cctp::ObservedMessage> {
@@ -1669,7 +1727,7 @@ fn resolve_lookup(
     lookup: &BridgeTransferLookup,
     message_id: Option<MessageId>,
     now: Timestamp,
-) -> Result<(Option<Revision>, BridgeTransferRecord, Vec<MessageId>), BridgeError> {
+) -> Result<(Option<Revision>, BridgeTransferRecord), BridgeError> {
     match lookup {
         BridgeTransferLookup::TransferId { transfer_id } => {
             let (revision, record) = load_record_by_id(
@@ -1678,8 +1736,7 @@ fn resolve_lookup(
                 now,
                 legacy_record_cleanup_permission(),
             )?;
-            let candidates = record.message_id().into_iter().collect();
-            Ok((Some(revision), record, candidates))
+            Ok((Some(revision), record))
         }
         BridgeTransferLookup::SourceTransaction {
             source,
@@ -1716,8 +1773,7 @@ fn resolve_lookup(
                                         legacy_record_cleanup_permission(),
                                     )
                             {
-                                let ids = candidates_ids(&record);
-                                return Ok((Some(revision), record, ids));
+                                return Ok((Some(revision), record));
                             }
                             return Err(bridge_error(
                                 BridgeErrorCode::SimulationFailed,
@@ -1735,8 +1791,7 @@ fn resolve_lookup(
                                         legacy_record_cleanup_permission(),
                                     )
                             {
-                                let ids = candidates_ids(&record);
-                                return Ok((Some(revision), record, ids));
+                                return Ok((Some(revision), record));
                             }
                             evm_outcome(outcome, BridgeStage::Status)?
                         }
@@ -1751,8 +1806,7 @@ fn resolve_lookup(
                                     legacy_record_cleanup_permission(),
                                 )
                         {
-                            let ids = candidates_ids(&record);
-                            return Ok((Some(revision), record, ids));
+                            return Ok((Some(revision), record));
                         }
                         if let Some(approve_id) = evm_approve_transfer_id(profile, &receipt)
                             && let Ok((revision, record)) = load_record_by_id(
@@ -1762,8 +1816,7 @@ fn resolve_lookup(
                                 legacy_record_cleanup_permission(),
                             )
                         {
-                            let ids = candidates_ids(&record);
-                            return Ok((Some(revision), record, ids));
+                            return Ok((Some(revision), record));
                         }
                     }
                     candidates
@@ -1773,27 +1826,40 @@ fn resolve_lookup(
                 }
             };
             let ids: Vec<MessageId> = candidates.iter().map(|(id, _)| *id).collect();
-            let selection =
-                uniclaviger_component_bridge_transfer::BridgeCandidateSelection::new(ids);
-            let selected = match selection.select(message_id) {
-                Ok(selected) => selected,
-                Err(error) => {
+            let selected = match SelectMessageTask::new().run(SelectMessageInput {
+                candidates: ids,
+                selected: message_id,
+            }) {
+                SelectMessageOutcome::Selected(selected) => selected,
+                SelectMessageOutcome::SelectionRequired => {
+                    return Err(select_message_error(
+                        BridgeErrorCode::MultipleCandidates,
+                        "select one message id explicitly; multiple candidates are never guessed",
+                    ));
+                }
+                SelectMessageOutcome::NoCandidate => {
                     if let Some(requested) = message_id
-                        && error.code() == BridgeErrorCode::NoMatchingTransfer
-                        && let ProcessResult::Completed(Some((revision, persisted))) =
-                            BridgeRecordTask::new(&deps.store)
-                                .find_by_source_transaction(
-                                    transaction,
-                                    now,
-                                    legacy_record_cleanup_permission(),
-                                )
-                        && resolved_effective_message_id(&persisted)
-                            == Some(requested)
+                        && let Some((revision, persisted)) =
+                            select_persisted_message(deps, transaction, requested, now)
                     {
-                        let ids = candidates_ids(&persisted);
-                        return Ok((Some(revision), persisted, ids));
+                        return Ok((Some(revision), persisted));
                     }
-                    return Err(error);
+                    return Err(select_message_error(
+                        BridgeErrorCode::NoMatchingTransfer,
+                        "provide a source transaction or transfer id that has a recorded message",
+                    ));
+                }
+                SelectMessageOutcome::WrongMessage => {
+                    if let Some(requested) = message_id
+                        && let Some((revision, persisted)) =
+                            select_persisted_message(deps, transaction, requested, now)
+                    {
+                        return Ok((Some(revision), persisted));
+                    }
+                    return Err(select_message_error(
+                        BridgeErrorCode::NoMatchingTransfer,
+                        "select one message id from the recorded candidates",
+                    ));
                 }
             };
             let raw = candidates
@@ -1849,9 +1915,9 @@ fn resolve_lookup(
                         legacy_record_cleanup_permission(),
                     )
                 {
-                    return Ok((Some(revision), persisted, candidates_ids(&record)));
+                    return Ok((Some(revision), persisted));
                 }
-                return Ok((None, record, candidates_ids_from_selected(selected)));
+                return Ok((None, record));
             }
             Err(bridge_error(
                 BridgeErrorCode::NoMatchingTransfer,
@@ -1861,14 +1927,6 @@ fn resolve_lookup(
             ))
         }
     }
-}
-
-fn candidates_ids(record: &BridgeTransferRecord) -> Vec<MessageId> {
-    record.message_id().into_iter().collect()
-}
-
-fn candidates_ids_from_selected(selected: MessageId) -> Vec<MessageId> {
-    vec![selected]
 }
 
 fn query_status_attestation(
@@ -1989,10 +2047,16 @@ fn build_status_report(
     now: Timestamp,
     resume: bool,
 ) -> Result<BridgeReport, BridgeError> {
-    let (revision, record, candidates) = resolve_lookup(deps, lookup, requested_message_id, now)?;
+    let (revision, record) = resolve_lookup(deps, lookup, requested_message_id, now)?;
     if let Some(selected) = requested_message_id {
-        if let Some(recorded) = resolved_effective_message_id(&record) {
-            if recorded != selected && record.message_id() != Some(selected) {
+        let candidates = record_message_candidates(&record);
+        let has_recorded_candidate = !candidates.is_empty();
+        let outcome = SelectMessageTask::new().run(SelectMessageInput {
+            candidates,
+            selected: Some(selected),
+        });
+        if !matches!(outcome, SelectMessageOutcome::Selected(_)) {
+            if has_recorded_candidate {
                 return Err(bridge_error(
                     BridgeErrorCode::MessageMismatch,
                     BridgeStage::Status,
@@ -2000,22 +2064,15 @@ fn build_status_report(
                     "select the message identity recorded for this transfer",
                 ));
             }
-        } else if record.burn().state() == BridgeStepState::Confirmed {
-            return Err(bridge_error(
-                BridgeErrorCode::MessageMismatch,
-                BridgeStage::Status,
-                false,
-                "select the exact recorded message identity",
-            ));
+            if record.burn().state() == BridgeStepState::Confirmed {
+                return Err(bridge_error(
+                    BridgeErrorCode::MessageMismatch,
+                    BridgeStage::Status,
+                    false,
+                    "select the exact recorded message identity",
+                ));
+            }
         }
-    }
-    if candidates.len() > 1 && requested_message_id.is_none() {
-        return Err(bridge_error(
-            BridgeErrorCode::MultipleCandidates,
-            BridgeStage::Status,
-            false,
-            "pass --message-id to select one recorded candidate explicitly",
-        ));
     }
     let mut record = record;
     let mut current_revision = revision;

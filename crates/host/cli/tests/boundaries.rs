@@ -1826,6 +1826,7 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
     assert!(host_bridge.contains("BindMessageTask::new("));
     assert!(host_bridge.contains("VerifyProofTask::new("));
     assert!(host_bridge.contains("ResolveEvidenceTask::new("));
+    assert!(host_bridge.contains("SelectMessageTask::new("));
     assert!(host_bridge.contains("task.step_digest()"));
     assert!(host_bridge.contains("task.preview_load_failed("));
     assert!(host_bridge.contains("AssessFeesTask::new("));
@@ -1901,6 +1902,7 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
         "fn verify_receive_message_template",
         "fn record_verified_expected",
         "fn effective_message_id",
+        "BridgeCandidateSelection",
     ] {
         assert!(
             !host_bridge.contains(forbidden),
