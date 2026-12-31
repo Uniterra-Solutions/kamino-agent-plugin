@@ -350,10 +350,14 @@ impl HostTasks for ScriptedTasks {
             .expect("unexpected query task call: script an outcome")
     }
 
-    fn reconcile_positions(&mut self, dataset: Dataset) -> AttributedDataset {
+    fn reconcile_positions(
+        &mut self,
+        dataset: Dataset,
+        field_catalog: &uniclaviger_data::positions::FieldCatalog,
+    ) -> AttributedDataset {
         self.calls
             .push((TaskKind::ReconcilePositions, WriteAuthority::ReadOnly));
-        ReconcileTask::attribute_dataset(dataset)
+        ReconcileTask::attribute_dataset(dataset, field_catalog)
     }
 
     fn validate_address(&mut self, input: ValidateAddressInput) -> ValidateAddressOutcome {

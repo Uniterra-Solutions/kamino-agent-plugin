@@ -25,7 +25,7 @@ const ALLOWED_PUBLIC_DECLARATIONS: &[&str] = &[
     "pub struct ReconcileSession {",
     "pub struct ReconcileTask;",
     "pub fn run(dataset: Dataset, field_catalog: FieldCatalog, source_map: SourceMap) -> ProcessResult<ReconciledPositions> {",
-    "pub fn attribute_dataset(dataset: Dataset) -> AttributedDataset {",
+    "pub fn attribute_dataset(dataset: Dataset, field_catalog: &FieldCatalog) -> AttributedDataset {",
     "pub fn new(dataset: Dataset, field_catalog: FieldCatalog, source_map: SourceMap) -> Self {",
     "pub fn stage(&self) -> super::reconcile_flow::State {",
     "pub fn terminal(&self) -> Option<&ReconcileTerminal> {",

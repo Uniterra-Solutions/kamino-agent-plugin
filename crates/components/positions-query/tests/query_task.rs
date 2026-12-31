@@ -262,7 +262,7 @@ fn attributed_for_fixture(dataset: &Dataset) -> AttributedDataset {
             .collect(),
     );
     let issues = dataset.issues.iter().map(rekey_issue).collect();
-    let conflicts = dataset
+    let mut conflicts: Vec<ConflictingObservation> = dataset
         .conflicts
         .iter()
         .filter(|conflict| {
@@ -270,6 +270,56 @@ fn attributed_for_fixture(dataset: &Dataset) -> AttributedDataset {
         })
         .map(|conflict| canonical_pair(rekey_conflict(conflict)))
         .collect();
+    let catalog = field_catalog();
+    let mut by_key: BTreeMap<PositionKey, Vec<Observation>> = BTreeMap::new();
+    for observation in &observations {
+        by_key
+            .entry(observation.key.clone())
+            .or_default()
+            .push(observation.clone());
+    }
+    for (key, record_observations) in &by_key {
+        for (i, first) in record_observations.iter().enumerate() {
+            for second in &record_observations[i + 1..] {
+                if first.line != second.line || first.field != second.field {
+                    continue;
+                }
+                let pending = match catalog
+                    .fields
+                    .iter()
+                    .find(|field| field.id == first.field.as_str())
+                {
+                    None => true,
+                    Some(contract) => {
+                        contract.verification.status == "pending"
+                            || catalog
+                                .pending_verification
+                                .iter()
+                                .any(|pending| pending.field_id == first.field.as_str())
+                    }
+                };
+                if pending || !fixture_values_conflict(first, second) {
+                    continue;
+                }
+                conflicts.push(ConflictingObservation {
+                    key: key.clone(),
+                    field: first.field.clone(),
+                    first: first.clone(),
+                    second: second.clone(),
+                    reason: format!(
+                        "sources {}:{} and {}:{} disagree for the same key and line/field",
+                        fixture_source_origin_key(first.source.origin),
+                        first.source.locator,
+                        fixture_source_origin_key(second.source.origin),
+                        second.source.locator
+                    ),
+                });
+            }
+        }
+    }
+    conflicts.sort_by_key(fixture_query_conflict_sort_key);
+    conflicts
+        .dedup_by(|a, b| fixture_query_conflict_sort_key(a) == fixture_query_conflict_sort_key(b));
     AttributedDataset {
         target: target.clone(),
         observations,
@@ -393,6 +443,25 @@ fn fixture_query_observation_sort_key(
             .unwrap_or_default(),
         observation.source.locator.clone(),
         observation.observed_at.as_millis(),
+    )
+}
+
+fn fixture_values_conflict(first: &Observation, second: &Observation) -> bool {
+    if matches!(first.value, ObservationValue::Missing(_))
+        || matches!(second.value, ObservationValue::Missing(_))
+    {
+        return false;
+    }
+    first.value != second.value || first.unit != second.unit
+}
+
+fn fixture_query_conflict_sort_key(conflict: &ConflictingObservation) -> String {
+    format!(
+        "{:?}|{:?}|{:?}|{:?}",
+        conflict.key,
+        conflict.field,
+        fixture_query_observation_sort_key(&conflict.first),
+        fixture_query_observation_sort_key(&conflict.second)
     )
 }
 

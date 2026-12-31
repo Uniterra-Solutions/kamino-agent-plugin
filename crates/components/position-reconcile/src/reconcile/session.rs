@@ -105,10 +105,11 @@ impl ReconcileTask {
     }
 
     /// Attribute one frozen query dataset to its target and resolve
-    /// same-account cross-source identity through the named closed machine.
-    pub fn attribute_dataset(dataset: Dataset) -> AttributedDataset {
+    /// same-account cross-source identity and conflicts through the named
+    /// closed machine.
+    pub fn attribute_dataset(dataset: Dataset, field_catalog: &FieldCatalog) -> AttributedDataset {
         let mut session = AttributionSession::new();
-        session.run(dataset)
+        session.run(dataset, field_catalog)
     }
 }
 
@@ -123,14 +124,14 @@ impl AttributionSession {
         }
     }
 
-    fn run(&mut self, dataset: Dataset) -> AttributedDataset {
+    fn run(&mut self, dataset: Dataset, field_catalog: &FieldCatalog) -> AttributedDataset {
         use super::reconcile_attribution_flow::Event;
         let attributing = self
             .stage
             .step(Event::Start)
             .expect("reconcile_attribution_flow declares Start from Requested");
         self.stage = attributing;
-        let attributed = attribute_query_dataset(&dataset);
+        let attributed = attribute_query_dataset(&dataset, field_catalog);
         self.stage = self
             .stage
             .step(Event::AttributedAnswer)

@@ -371,23 +371,8 @@ pub(crate) fn combine_slot_range_with_range(
     )
 }
 
-// I11d pending owner: conflict reason formatting moves with conflict
-// detection in I11d; source key/primary/corroborating ordering now lives in
-// the reconcile same-value merge owner.
-fn source_origin_key(origin: SourceOrigin) -> &'static str {
-    match origin {
-        SourceOrigin::PortfolioApi => "portfolio_api",
-        SourceOrigin::KlendProgram => "klend_program",
-        SourceOrigin::MetricsApi => "metrics_api",
-        SourceOrigin::LocalSettings => "local_settings",
-        SourceOrigin::HostClock => "host_clock",
-        SourceOrigin::EvidenceReduction => "evidence_reduction",
-        SourceOrigin::Contract => "contract",
-    }
-}
-
-// I11d pending owner: field-key lookup/pending/unit applicability helpers stay
-// with the field applicability/conflict owners until I11d/I11e.
+// I11e pending owner: field-key lookup/pending/unit applicability helpers stay
+// with the field applicability owner until I11e.
 fn catalog_field<'a>(catalog: &'a FieldCatalog, id: &str) -> Option<&'a FieldContract> {
     catalog.fields.iter().find(|field| field.id == id)
 }
@@ -397,75 +382,6 @@ fn catalog_pending<'a>(catalog: &'a FieldCatalog, id: &str) -> Option<&'a Pendin
         .pending_verification
         .iter()
         .find(|pending| pending.field_id == id)
-}
-
-fn field_is_pending(field: &FieldId, catalog: &FieldCatalog) -> bool {
-    match catalog_field(catalog, field.as_str()) {
-        None => true,
-        Some(contract) => {
-            contract.verification.status == "pending"
-                || catalog_pending(catalog, field.as_str()).is_some()
-        }
-    }
-}
-
-// I11d pending owner: conflict value decision and conflict detection move in
-// I11d; the key ordering for mixed input+detected conflicts stays here until
-// then.
-fn values_conflict(first: &Observation, second: &Observation) -> bool {
-    if matches!(first.value, ObservationValue::Missing(_))
-        || matches!(second.value, ObservationValue::Missing(_))
-    {
-        return false;
-    }
-    first.value != second.value || first.unit != second.unit
-}
-
-// I11d pending owner: conflict value decision and conflict detection move in
-// I11d; seal now consumes reconcile-merged observations without regrouping or
-// merging them.
-fn detect_conflicts(
-    observations: &[Observation],
-    catalog: &FieldCatalog,
-) -> Vec<ConflictingObservation> {
-    let mut conflicts = Vec::new();
-    for (i, first) in observations.iter().enumerate() {
-        for second in &observations[i + 1..] {
-            if first.key != second.key || first.line != second.line || first.field != second.field {
-                continue;
-            }
-            if field_is_pending(&first.field, catalog) || !values_conflict(first, second) {
-                continue;
-            }
-            conflicts.push(ConflictingObservation {
-                key: first.key.clone(),
-                field: first.field.clone(),
-                first: first.clone(),
-                second: second.clone(),
-                reason: format!(
-                    "sources {}:{} and {}:{} disagree for the same key and line/field",
-                    source_origin_key(first.source.origin),
-                    first.source.locator,
-                    source_origin_key(second.source.origin),
-                    second.source.locator
-                ),
-            });
-        }
-    }
-    conflicts
-}
-
-// I11d pending owner: conflict sort key is still needed to combine input
-// conflicts with conflicts detected inside I11d; I11d moves the conflict
-// decision and this key together.
-fn conflict_sort_key(conflict: &ConflictingObservation) -> String {
-    format!(
-        "{:?}|{:?}|{:?}|{:?}",
-        conflict.key,
-        conflict.field,
-        observation_sort_key(&conflict.first),
-        observation_sort_key(&conflict.second)
-    )
 }
 
 struct Reduction {
@@ -767,7 +683,6 @@ fn reduce(binding: &Binding, dataset: &AttributedDataset, catalog: &FieldCatalog
     }
 
     let attributed_observations: Vec<Observation> = dataset.observations.clone();
-    let detected_conflicts = detect_conflicts(&attributed_observations, catalog);
 
     let mut known_observations = 0usize;
     for observation in &attributed_observations {
@@ -841,10 +756,7 @@ fn reduce(binding: &Binding, dataset: &AttributedDataset, catalog: &FieldCatalog
         }
     }
 
-    let mut conflicts: Vec<ConflictingObservation> = dataset.conflicts.clone();
-    conflicts.extend(detected_conflicts);
-    conflicts.sort_by_key(conflict_sort_key);
-    conflicts.dedup_by(|a, b| conflict_sort_key(a) == conflict_sort_key(b));
+    let conflicts: Vec<ConflictingObservation> = dataset.conflicts.clone();
     for conflict in &conflicts {
         push_issue(
             &mut issues,
@@ -1130,35 +1042,6 @@ fn build_positions(
         .collect();
 
     (records, groups)
-}
-
-// I11d pending owner: observation ordering for conflict keys remains here
-// because conflict detection/sort key move in I11d; post-merge observation
-// ordering now lives with the reconcile same-value merge operation.
-fn observation_sort_key(
-    observation: &Observation,
-) -> (String, String, String, String, String, i64) {
-    (
-        observation.field.0.clone(),
-        observation
-            .line
-            .as_ref()
-            .map(|line| line.direction.as_str().to_string())
-            .unwrap_or_default(),
-        observation
-            .line
-            .as_ref()
-            .map(|line| line.mint.0.clone())
-            .unwrap_or_default(),
-        observation
-            .line
-            .as_ref()
-            .and_then(|line| line.reserve.as_ref())
-            .map(|reserve| reserve.0.clone())
-            .unwrap_or_default(),
-        observation.source.locator.clone(),
-        observation.observed_at.as_millis(),
-    )
 }
 
 // I11e pending owner: issue field/account applicability moves in I11e.
