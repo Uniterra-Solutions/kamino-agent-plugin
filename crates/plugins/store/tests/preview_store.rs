@@ -19,8 +19,9 @@ use uniclaviger_data::shapes::{
 };
 use uniclaviger_data::write::{ConfirmationDigest, SignatureBytes};
 use uniclaviger_store::{
-    CreatePositionPreviewTask, LocalStore, PreviewOutcome, PreviewSignatureStage, PreviewStoreTask,
-    StoreWriteTask, create_position_preview_flow,
+    CreatePositionPreviewTask, LoadPositionPreviewOutcome, LoadPositionPreviewReason,
+    LoadPositionPreviewTask, LocalStore, PreviewOutcome, PreviewSignatureStage, PreviewStoreTask,
+    StoreWriteTask, create_position_preview_flow, load_position_preview_flow,
 };
 
 const ISSUED: i64 = 1_000;
@@ -122,18 +123,33 @@ fn create(
         .process_result()
 }
 
+fn preview_load(
+    store: &LocalStore,
+    digest: ConfirmationDigest,
+    now: Timestamp,
+) -> ProcessResult<PreviewRecord> {
+    LoadPositionPreviewTask::new(store)
+        .load(digest, now)
+        .process_result()
+}
+
 #[test]
 fn preview_create_load_reopen_layout_permissions_and_binding_isolation() {
     let temp = TempDir::new("layout");
     let store = temp.store();
-    let task = PreviewStoreTask::new(&store);
     let d = digest(0x11);
     let available = record(d, "nonce-layout", Revision::INITIAL);
 
     // Counterexamples first: missing load, expired create, backwards clock and
     // wrong initial revision are all refused before any file exists.
+    let missing = LoadPositionPreviewTask::new(&store).load(d, now(NOW));
+    assert_eq!(
+        missing.terminal_state(),
+        load_position_preview_flow::State::Missing
+    );
+    assert!(matches!(missing, LoadPositionPreviewOutcome::Missing(_)));
     assert!(matches!(
-        task.load(d, now(NOW)),
+        missing.process_result(),
         ProcessResult::Unavailable(_)
     ));
     assert_refused(
@@ -215,10 +231,12 @@ fn preview_create_load_reopen_layout_permissions_and_binding_isolation() {
 
     // Fresh store over the same root reads the record back.
     let reopened = LocalStore::new(&temp.path);
+    let loaded = LoadPositionPreviewTask::new(&reopened).load(d, now(NOW));
     assert_eq!(
-        PreviewStoreTask::new(&reopened).load(d, now(NOW)),
-        ProcessResult::Completed(available)
+        loaded.terminal_state(),
+        load_position_preview_flow::State::Loaded
     );
+    assert_eq!(loaded.process_result(), ProcessResult::Completed(available));
     assert_eq!(fs::read(&binding_path).unwrap(), binding_before);
 }
 
@@ -230,18 +248,19 @@ fn preview_symlink_corrupt_size_version_permissions_and_owner_checks_reject() {
     fs::create_dir_all(&real).unwrap();
     symlink(&real, preview_root(&symlink_dir.path)).unwrap();
     let store = LocalStore::new(&symlink_dir.path);
-    let task = PreviewStoreTask::new(&store);
     let d = digest(0x21);
     let available = record(d, "nonce-symlink-dir", Revision::INITIAL);
     assert_refused(
         create(&store, &available, Revision::INITIAL, now(NOW)),
         SafeErrorCode::SettingCorrupt,
     );
-    assert_refused(task.load(d, now(NOW)), SafeErrorCode::SettingCorrupt);
+    assert_refused(
+        preview_load(&store, d, now(NOW)),
+        SafeErrorCode::SettingCorrupt,
+    );
 
     let temp = TempDir::new("integrity");
     let store = temp.store();
-    let task = PreviewStoreTask::new(&store);
     let d = digest(0xab);
     let available = record(d, "nonce-integrity", Revision::INITIAL);
     assert_eq!(
@@ -255,7 +274,7 @@ fn preview_symlink_corrupt_size_version_permissions_and_owner_checks_reject() {
     let backup = temp.path.join("backup.json");
     fs::rename(&file, &backup).unwrap();
     symlink(&backup, &file).unwrap();
-    assert_refused(task.load(d, now(NOW)), SafeErrorCode::SettingCorrupt);
+    assert_refused(preview_load(&store, d, now(NOW)), SafeErrorCode::SettingCorrupt);
     assert_eq!(fs::read(&backup).unwrap(), original);
     fs::remove_file(&file).unwrap();
     fs::rename(&backup, &file).unwrap();
@@ -264,34 +283,47 @@ fn preview_symlink_corrupt_size_version_permissions_and_owner_checks_reject() {
     let lock_backup = temp.path.join("lock-backup");
     fs::rename(lock_path(&temp.path), &lock_backup).unwrap();
     symlink(&lock_backup, lock_path(&temp.path)).unwrap();
-    assert_refused(task.load(d, now(NOW)), SafeErrorCode::SettingCorrupt);
+    assert_refused(preview_load(&store, d, now(NOW)), SafeErrorCode::SettingCorrupt);
     fs::remove_file(lock_path(&temp.path)).unwrap();
     fs::rename(&lock_backup, lock_path(&temp.path)).unwrap();
 
     // Wrong file mode is rejected and remains unaccepted after restore.
     fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
-    assert_refused(task.load(d, now(NOW)), SafeErrorCode::SettingCorrupt);
+    assert_refused(preview_load(&store, d, now(NOW)), SafeErrorCode::SettingCorrupt);
     fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(
-        task.load(d, now(NOW)),
+        preview_load(&store, d, now(NOW)),
         ProcessResult::Completed(available.clone())
     );
 
     // Wrong directory mode is rejected.
     fs::set_permissions(preview_dir(&temp.path), fs::Permissions::from_mode(0o755)).unwrap();
-    assert_refused(task.load(d, now(NOW)), SafeErrorCode::SettingCorrupt);
+    assert_refused(preview_load(&store, d, now(NOW)), SafeErrorCode::SettingCorrupt);
     fs::set_permissions(preview_dir(&temp.path), fs::Permissions::from_mode(0o700)).unwrap();
 
-    // Corrupt bytes are rejected.
+    // Corrupt bytes are rejected with the typed corrupt reason.
     fs::write(&file, b"{not json").unwrap();
-    assert_refused(task.load(d, now(NOW)), SafeErrorCode::SettingCorrupt);
+    let corrupt = LoadPositionPreviewTask::new(&store).load(d, now(NOW));
+    assert!(matches!(
+        corrupt,
+        LoadPositionPreviewOutcome::IllegalTransition {
+            reason: LoadPositionPreviewReason::Corrupt,
+            ..
+        }
+    ));
+    assert_refused(corrupt.process_result(), SafeErrorCode::SettingCorrupt);
 
     // Unknown record version is rejected with the version code.
     let wrong_version = String::from_utf8(original.clone())
         .unwrap()
         .replace("position-preview/v2", "position-preview/v1");
     fs::write(&file, wrong_version.as_bytes()).unwrap();
-    assert_refused(task.load(d, now(NOW)), SafeErrorCode::SettingInvalidVersion);
+    let bad_version = LoadPositionPreviewTask::new(&store).load(d, now(NOW));
+    assert_eq!(
+        bad_version.terminal_state(),
+        load_position_preview_flow::State::BadVersion
+    );
+    assert_refused(bad_version.process_result(), SafeErrorCode::SettingInvalidVersion);
 
     // Non-normalized uppercase digest text is rejected.
     let uppercase_digest = String::from_utf8(original.clone())
@@ -299,7 +331,7 @@ fn preview_symlink_corrupt_size_version_permissions_and_owner_checks_reject() {
         .replace(&d.to_hex(), &d.to_hex().to_uppercase());
     assert_ne!(uppercase_digest.as_bytes(), original.as_slice());
     fs::write(&file, uppercase_digest.as_bytes()).unwrap();
-    assert_refused(task.load(d, now(NOW)), SafeErrorCode::SettingCorrupt);
+    assert_refused(preview_load(&store, d, now(NOW)), SafeErrorCode::SettingCorrupt);
 
     // A valid record stored under another digest path is corrupt.
     fs::write(&file, &original).unwrap();
@@ -310,16 +342,16 @@ fn preview_symlink_corrupt_size_version_permissions_and_owner_checks_reject() {
         ProcessResult::Completed(other_record)
     );
     fs::write(record_path(&temp.path, other), &original).unwrap();
-    assert_refused(task.load(other, now(NOW)), SafeErrorCode::SettingCorrupt);
+    assert_refused(preview_load(&store, other, now(NOW)), SafeErrorCode::SettingCorrupt);
 
     // Abnormal file size is rejected before decode.
     fs::write(&file, vec![b'x'; 512 * 1024 + 1]).unwrap();
-    assert_refused(task.load(d, now(NOW)), SafeErrorCode::SettingCorrupt);
+    assert_refused(preview_load(&store, d, now(NOW)), SafeErrorCode::SettingCorrupt);
 
     // A directory at the record path is not a regular file.
     fs::remove_file(&file).unwrap();
     fs::create_dir(&file).unwrap();
-    assert_refused(task.load(d, now(NOW)), SafeErrorCode::SettingCorrupt);
+    assert_refused(preview_load(&store, d, now(NOW)), SafeErrorCode::SettingCorrupt);
 }
 
 #[test]
@@ -367,7 +399,7 @@ fn preview_claim_cas_conflict_expiry_and_claimed_restart_never_reclaim() {
     let reopened = LocalStore::new(&temp.path);
     let reopened_task = PreviewStoreTask::new(&reopened);
     assert_eq!(
-        reopened_task.load(d, now(NOW + 100)),
+        preview_load(&reopened, d, now(NOW + 100)),
         ProcessResult::Completed(claimed_record.clone())
     );
     let after_claim = fs::read(&file).unwrap();
@@ -617,7 +649,7 @@ fn preview_signature_and_outcome_transitions_are_validated_and_preserve_signatur
     ));
     // Still queryable after the original 300 second lifetime.
     assert_eq!(
-        task.load(unknown_digest, now(EXPIRES + 10)),
+        preview_load(&store, unknown_digest, now(EXPIRES + 10)),
         ProcessResult::Completed(unknown)
     );
 }
@@ -636,19 +668,29 @@ fn preview_expiry_is_reclaimed_except_unknown_signature_is_retained() {
         ProcessResult::Completed(expired)
     );
     assert!(matches!(
-        task.load(expired_digest, now(EXPIRES - 1)),
+        preview_load(&store, expired_digest, now(EXPIRES - 1)),
         ProcessResult::Completed(_)
     ));
-    // Backwards clock is refused and does not delete the record.
-    assert_refused(
-        task.load(expired_digest, now(ISSUED - 1)),
-        SafeErrorCode::ContractViolation,
-    );
+    // Backwards clock is refused with the typed backwards reason and does not delete the record.
+    let backwards = LoadPositionPreviewTask::new(&store).load(expired_digest, now(ISSUED - 1));
+    assert!(matches!(
+        backwards,
+        LoadPositionPreviewOutcome::IllegalTransition {
+            reason: LoadPositionPreviewReason::BackwardsClock,
+            ..
+        }
+    ));
+    assert_refused(backwards.process_result(), SafeErrorCode::ContractViolation);
     assert!(record_path(&temp.path, expired_digest).exists());
-    assert_refused(
-        task.load(expired_digest, now(EXPIRES)),
-        SafeErrorCode::ContractViolation,
-    );
+    let expired = LoadPositionPreviewTask::new(&store).load(expired_digest, now(EXPIRES));
+    assert!(matches!(
+        expired,
+        LoadPositionPreviewOutcome::IllegalTransition {
+            reason: LoadPositionPreviewReason::Expired,
+            ..
+        }
+    ));
+    assert_refused(expired.process_result(), SafeErrorCode::ContractViolation);
     assert!(!record_path(&temp.path, expired_digest).exists());
 
     // Expired claimed preview is also refused and reclaimed.
@@ -663,7 +705,7 @@ fn preview_expiry_is_reclaimed_except_unknown_signature_is_retained() {
         ProcessResult::Completed(_)
     ));
     assert_refused(
-        task.load(claimed_digest, now(EXPIRES)),
+        preview_load(&store, claimed_digest, now(EXPIRES)),
         SafeErrorCode::ContractViolation,
     );
     assert!(!record_path(&temp.path, claimed_digest).exists());
@@ -709,7 +751,7 @@ fn preview_expiry_is_reclaimed_except_unknown_signature_is_retained() {
         ),
         ProcessResult::Completed(_)
     ));
-    let retained = match task.load(unknown_digest, now(EXPIRES + 60_000)) {
+    let retained = match preview_load(&store, unknown_digest, now(EXPIRES + 60_000)) {
         ProcessResult::Completed(record) => record,
         other => panic!("unknown record must stay queryable: {other:?}"),
     };
@@ -958,7 +1000,7 @@ fn preview_two_processes_racing_to_claim_have_exactly_one_winner() {
     );
 
     let reopened = LocalStore::new(&temp.path);
-    let stored = match PreviewStoreTask::new(&reopened).load(d, now(NOW + 100)) {
+    let stored = match preview_load(&reopened, d, now(NOW + 100)) {
         ProcessResult::Completed(record) => record,
         other => panic!("claimed record must persist: {other:?}"),
     };

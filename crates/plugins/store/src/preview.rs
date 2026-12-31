@@ -179,8 +179,197 @@ impl<'a> CreatePositionPreviewTask<'a> {
     }
 }
 
-/// Host-exclusive preview record task: load, claim, record a verified
-/// signature progress state and record the terminal outcome.
+uniclaviger_kernel::machine! {
+    /// LoadPositionPreview operation machine: Read -> Loaded / Missing /
+    /// BadVersion / IllegalTransition. One locked read validates the private
+    /// namespace, file permissions and record version, rejects backwards or
+    /// expired clocks, reclaims expired non-unknown records and keeps unknown
+    /// signatures queryable after expiry. Every event maps to a declared
+    /// terminal and there are no open states.
+    pub load_position_preview_flow {
+        initial: Read;
+        states { Read }
+        terminal { Loaded, Missing, BadVersion, IllegalTransition }
+        events { Loaded, Missing, BadVersion, IllegalTransition }
+        open {}
+        transitions {
+            Read {
+                Loaded => Loaded,
+                Missing => Missing,
+                BadVersion => BadVersion,
+                IllegalTransition => IllegalTransition,
+            }
+        }
+    }
+}
+
+/// Typed reason for a LoadPositionPreview `IllegalTransition` terminal. The
+/// owner decides whether the failure is an expired or backwards clock, a
+/// corrupt/insecure record or an unreadable file; callers map this typed
+/// reason instead of inspecting error message text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadPositionPreviewReason {
+    Expired,
+    BackwardsClock,
+    Corrupt,
+    Insecure,
+    Unreadable,
+}
+
+/// Typed answer of the single LoadPositionPreview operation. `Loaded` carries
+/// the record; `Missing`, `BadVersion` and `IllegalTransition` carry the
+/// unchanged safe error classification plus the owner-typed reason for
+/// illegal transitions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoadPositionPreviewOutcome {
+    Loaded(PreviewRecord),
+    Missing(SafeError),
+    BadVersion(SafeError),
+    IllegalTransition {
+        reason: LoadPositionPreviewReason,
+        error: SafeError,
+    },
+}
+
+impl LoadPositionPreviewOutcome {
+    pub fn terminal_state(&self) -> load_position_preview_flow::State {
+        match self {
+            Self::Loaded(_) => load_position_preview_flow::State::Loaded,
+            Self::Missing(_) => load_position_preview_flow::State::Missing,
+            Self::BadVersion(_) => load_position_preview_flow::State::BadVersion,
+            Self::IllegalTransition { .. } => load_position_preview_flow::State::IllegalTransition,
+        }
+    }
+
+    pub fn process_result(&self) -> ProcessResult<PreviewRecord> {
+        match self {
+            Self::Loaded(record) => ProcessResult::Completed(record.clone()),
+            Self::Missing(error) => ProcessResult::Unavailable(error.clone()),
+            Self::BadVersion(error) => ProcessResult::Refused(error.clone()),
+            Self::IllegalTransition { error, .. } => classify_error(error.clone()),
+        }
+    }
+}
+
+/// The single LoadPositionPreview operation entry. The Host injects the
+/// timestamp; the store alone decides missing, bad-version, expired,
+/// backwards-clock, corrupt, insecure and unreadable outcomes.
+pub struct LoadPositionPreviewTask<'a> {
+    store: &'a LocalStore,
+}
+
+impl<'a> LoadPositionPreviewTask<'a> {
+    pub fn new(store: &'a LocalStore) -> Self {
+        Self { store }
+    }
+
+    /// Execute one LoadPositionPreview operation through its declared state
+    /// machine.
+    pub fn load(&self, digest: ConfirmationDigest, now: Timestamp) -> LoadPositionPreviewOutcome {
+        use load_position_preview_flow::{Event, State};
+        let outcome = self.load_outcome(digest, now);
+        let terminal = outcome.terminal_state();
+        let event = match terminal {
+            State::Loaded => Event::Loaded,
+            State::Missing => Event::Missing,
+            State::BadVersion => Event::BadVersion,
+            State::IllegalTransition => Event::IllegalTransition,
+            State::Read => unreachable!("load operation must terminate"),
+        };
+        let reached = State::Read.step(event).expect("declared load cell");
+        debug_assert_eq!(reached, terminal);
+        outcome
+    }
+
+    fn load_outcome(
+        &self,
+        digest: ConfirmationDigest,
+        now: Timestamp,
+    ) -> LoadPositionPreviewOutcome {
+        let dir = match existing_preview_namespace(self.store) {
+            Ok(Some(dir)) => dir,
+            Ok(None) => return missing_preview(),
+            Err(fault) => return load_fault(fault),
+        };
+        let _lock = match acquire_preview_lock(&dir) {
+            Ok(lock) => lock,
+            Err(fault) => return load_fault(fault),
+        };
+        let record = match read_record(&dir, digest) {
+            Ok(Some(record)) => record,
+            Ok(None) => return missing_preview(),
+            Err(fault) => return load_fault(fault),
+        };
+        if now < record.issued_at() {
+            return illegal_transition(
+                LoadPositionPreviewReason::BackwardsClock,
+                SafeError::new(SafeErrorCode::ContractViolation, PREVIEW_BACKWARDS),
+            );
+        }
+        if now >= record.expires_at() {
+            if matches!(record.state(), PreviewState::Unknown { .. }) {
+                return LoadPositionPreviewOutcome::Loaded(record);
+            }
+            let path = preview_file_path(&digest, &dir);
+            let _ = fs::remove_file(path);
+            let _ = sync_directory(&dir);
+            return illegal_transition(
+                LoadPositionPreviewReason::Expired,
+                SafeError::new(SafeErrorCode::ContractViolation, PREVIEW_EXPIRED),
+            );
+        }
+        LoadPositionPreviewOutcome::Loaded(record)
+    }
+}
+
+fn missing_preview() -> LoadPositionPreviewOutcome {
+    LoadPositionPreviewOutcome::Missing(SafeError::new(
+        SafeErrorCode::SettingUnreadable,
+        PREVIEW_UNAVAILABLE,
+    ))
+}
+
+fn illegal_transition(
+    reason: LoadPositionPreviewReason,
+    error: SafeError,
+) -> LoadPositionPreviewOutcome {
+    LoadPositionPreviewOutcome::IllegalTransition { reason, error }
+}
+
+fn load_fault(fault: FileFault) -> LoadPositionPreviewOutcome {
+    match fault {
+        FileFault::InvalidVersion => LoadPositionPreviewOutcome::BadVersion(fault_error(fault)),
+        FileFault::Unreadable => illegal_transition(
+            LoadPositionPreviewReason::Unreadable,
+            fault_error(fault),
+        ),
+        FileFault::Corrupt => {
+            illegal_transition(LoadPositionPreviewReason::Corrupt, fault_error(fault))
+        }
+        FileFault::Insecure => {
+            illegal_transition(LoadPositionPreviewReason::Insecure, fault_error(fault))
+        }
+    }
+}
+
+fn existing_preview_namespace(store: &LocalStore) -> Result<Option<PathBuf>, FileFault> {
+    let preview_root = store.root.join(PREVIEW_NAMESPACE);
+    match fs::symlink_metadata(&preview_root) {
+        Ok(meta) => validate_private_dir(&meta)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(FileFault::Unreadable),
+    }
+    let version_root = preview_root.join(PREVIEW_VERSION_NAMESPACE);
+    match fs::symlink_metadata(&version_root) {
+        Ok(meta) => validate_private_dir(&meta)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(FileFault::Unreadable),
+    }
+    Ok(Some(version_root))
+}
+
+/// Host-exclusive preview record task: claim, record a verified signature
+/// progress state and record the terminal outcome.
 pub struct PreviewStoreTask<'a> {
     store: &'a LocalStore,
 }
@@ -188,40 +377,6 @@ pub struct PreviewStoreTask<'a> {
 impl<'a> PreviewStoreTask<'a> {
     pub fn new(store: &'a LocalStore) -> Self {
         Self { store }
-    }
-
-    /// Load a record by digest using the Host-injected time. Missing, corrupt,
-    /// insecure, unknown-version or expired records are rejected; an unknown
-    /// outcome is still readable after expiry so its signature remains
-    /// queryable. Expired non-unknown records are reclaimed.
-    pub fn load(&self, digest: ConfirmationDigest, now: Timestamp) -> ProcessResult<PreviewRecord> {
-        let dir = match self.existing_namespace() {
-            Ok(Some(dir)) => dir,
-            Ok(None) => return unavailable(PREVIEW_UNAVAILABLE),
-            Err(fault) => return process_fault(fault),
-        };
-        let _lock = match acquire_preview_lock(&dir) {
-            Ok(lock) => lock,
-            Err(fault) => return process_fault(fault),
-        };
-        let record = match read_record(&dir, digest) {
-            Ok(Some(record)) => record,
-            Ok(None) => return unavailable(PREVIEW_UNAVAILABLE),
-            Err(fault) => return process_fault(fault),
-        };
-        if now < record.issued_at() {
-            return refused(SafeErrorCode::ContractViolation, PREVIEW_BACKWARDS);
-        }
-        if now >= record.expires_at() {
-            if matches!(record.state(), PreviewState::Unknown { .. }) {
-                return ProcessResult::Completed(record);
-            }
-            let path = preview_file_path(&digest, &dir);
-            let _ = fs::remove_file(path);
-            let _ = sync_directory(&dir);
-            return refused(SafeErrorCode::ContractViolation, PREVIEW_EXPIRED);
-        }
-        ProcessResult::Completed(record)
     }
 
     /// CAS-transition an available record to claimed at the Host-injected
@@ -371,21 +526,6 @@ impl<'a> PreviewStoreTask<'a> {
         }
     }
 
-    fn existing_namespace(&self) -> Result<Option<PathBuf>, FileFault> {
-        let preview_root = self.store.root.join(PREVIEW_NAMESPACE);
-        match fs::symlink_metadata(&preview_root) {
-            Ok(meta) => validate_private_dir(&meta)?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(_) => return Err(FileFault::Unreadable),
-        }
-        let version_root = preview_root.join(PREVIEW_VERSION_NAMESPACE);
-        match fs::symlink_metadata(&version_root) {
-            Ok(meta) => validate_private_dir(&meta)?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(_) => return Err(FileFault::Unreadable),
-        }
-        Ok(Some(version_root))
-    }
 }
 
 enum ChangeFault {
@@ -492,14 +632,6 @@ where
             SafeError::new(SafeErrorCode::WriteUncertain, PREVIEW_UNCERTAIN),
         ))),
     }
-}
-
-fn unavailable(message: &'static str) -> ProcessResult<PreviewRecord> {
-    ProcessResult::Unavailable(SafeError::new(SafeErrorCode::SettingUnreadable, message))
-}
-
-fn refused(code: SafeErrorCode, message: &'static str) -> ProcessResult<PreviewRecord> {
-    ProcessResult::Refused(SafeError::new(code, message))
 }
 
 fn next_revision(current: Revision) -> Result<Revision, SafeError> {
@@ -936,15 +1068,23 @@ enum FileFault {
     Insecure,
 }
 
+fn fault_error(fault: FileFault) -> SafeError {
+    match fault {
+        FileFault::Unreadable => SafeError::new(SafeErrorCode::SettingUnreadable, PREVIEW_UNREADABLE),
+        FileFault::Corrupt => SafeError::new(SafeErrorCode::SettingCorrupt, PREVIEW_CORRUPT),
+        FileFault::InvalidVersion => {
+            SafeError::new(SafeErrorCode::SettingInvalidVersion, PREVIEW_INVALID_VERSION)
+        }
+        FileFault::Insecure => SafeError::new(SafeErrorCode::SettingCorrupt, PREVIEW_INSECURE),
+    }
+}
+
 fn process_fault(fault: FileFault) -> ProcessResult<PreviewRecord> {
     match fault {
-        FileFault::Unreadable => unavailable(PREVIEW_UNREADABLE),
-        FileFault::Corrupt => refused(SafeErrorCode::SettingCorrupt, PREVIEW_CORRUPT),
-        FileFault::InvalidVersion => refused(
-            SafeErrorCode::SettingInvalidVersion,
-            PREVIEW_INVALID_VERSION,
-        ),
-        FileFault::Insecure => refused(SafeErrorCode::SettingCorrupt, PREVIEW_INSECURE),
+        FileFault::Unreadable => ProcessResult::Unavailable(fault_error(fault)),
+        FileFault::Corrupt | FileFault::InvalidVersion | FileFault::Insecure => {
+            ProcessResult::Refused(fault_error(fault))
+        }
     }
 }
 

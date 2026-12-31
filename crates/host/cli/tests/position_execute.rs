@@ -61,7 +61,7 @@ use uniclaviger_host::{
     PositionHostRequest, PositionNonceSource, PositionPlannerPort, RealTaskRunner,
 };
 use uniclaviger_rpc::PositionReadEndpoint;
-use uniclaviger_store::{LocalStore, PreviewStoreTask as StorePreviewTask, StoreTaskOutcome};
+use uniclaviger_store::{LoadPositionPreviewTask, LocalStore, StoreTaskOutcome};
 use uniclaviger_tx_submit::SendOutcome;
 
 use position_cli::{
@@ -1069,8 +1069,9 @@ fn wrong_identity_key_stops_before_claim_sign_and_send() {
     io.assert_no_prompts();
     assert_eq!(io.outputs.len(), 1);
     // The preview remains available (never claimed).
-    let record = match StorePreviewTask::new(&harness.root.store())
+    let record = match LoadPositionPreviewTask::new(&harness.root.store())
         .load(harness.digest, Timestamp::from_millis(FIXED_NOW_MILLIS))
+        .process_result()
     {
         ProcessResult::Completed(record) => record,
         other => panic!("preview must remain available: {other:?}"),
@@ -1387,8 +1388,9 @@ fn execute_reloads_revalidates_replans_resimulates_signs_once_and_confirms() {
     assert!(!requests[0].to_string().contains("passphrase"));
 
     // Stored preview record is now confirmed with the queryable signature.
-    let stored = match StorePreviewTask::new(&harness.root.store())
+    let stored = match LoadPositionPreviewTask::new(&harness.root.store())
         .load(harness.digest, Timestamp::from_millis(FIXED_NOW_MILLIS + 1))
+        .process_result()
     {
         ProcessResult::Completed(record) => record,
         other => panic!("confirmed preview record must load: {other:?}"),
@@ -1507,8 +1509,9 @@ fn post_signature_expiry_before_broadcast_keeps_signature_and_sends_zero() {
     assert_eq!(harness.signer.sign_calls(), 1);
     assert_no_send_or_status(&rpc);
     assert_eq!(io.outputs.len(), 1);
-    let stored = match StorePreviewTask::new(&harness.root.store())
+    let stored = match LoadPositionPreviewTask::new(&harness.root.store())
         .load(harness.digest, Timestamp::from_millis(FIXED_NOW_MILLIS + 1))
+        .process_result()
     {
         ProcessResult::Completed(record) => record,
         other => panic!("frozen preview record must remain: {other:?}"),
@@ -1839,8 +1842,9 @@ fn production_cli_execute_full_flow_uses_same_endpoint_store_and_env_signer() {
         .expect("runtime signer signature verifies independently");
     assert_eq!(signer.identity_calls(), 1);
     assert_eq!(signer.sign_calls(), 1);
-    let stored = match StorePreviewTask::new(&root.store())
+    let stored = match LoadPositionPreviewTask::new(&root.store())
         .load(digest, Timestamp::from_millis(FIXED_NOW_MILLIS + 1))
+        .process_result()
     {
         ProcessResult::Completed(record) => record,
         other => panic!("confirmed preview record must load: {other:?}"),
@@ -1953,8 +1957,9 @@ fn production_cli_execute_missing_socket_and_missing_socket_file_refuse_with_zer
         );
         rpc.assert_single_endpoint(ENDPOINT);
     }
-    let record = match StorePreviewTask::new(&root.store())
+    let record = match LoadPositionPreviewTask::new(&root.store())
         .load(digest, Timestamp::from_millis(FIXED_NOW_MILLIS + 1))
+        .process_result()
     {
         ProcessResult::Completed(record) => record,
         other => panic!("preview must remain available: {other:?}"),

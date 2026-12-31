@@ -24,7 +24,7 @@ use uniclaviger_data::shapes::{RequestId, Revision, Timestamp};
 use uniclaviger_data::write::{
     ConfirmationDigest, SignatureBytes, SignedTransaction, UnsignedMessage,
 };
-use uniclaviger_store::{CreatePositionPreviewTask, PreviewStoreTask as StorePreviewTask};
+use uniclaviger_store::{CreatePositionPreviewTask, LoadPositionPreviewTask};
 use uniclaviger_tx_submit::{SendOutcome, TxSubmitError};
 
 use position_support::wire::{WireHeader, WireInstruction, WireMessage, WireVersion};
@@ -304,10 +304,13 @@ fn signer_unchanged(fixture: &TrackingFixture) {
 }
 
 fn stored_record(fixture: &TrackingFixture) -> uniclaviger_data::position::PreviewRecord {
-    match StorePreviewTask::new(&fixture.store).load(
-        fixture.digest,
-        Timestamp::from_millis(FIXED_NOW_MILLIS + 10),
-    ) {
+    match LoadPositionPreviewTask::new(&fixture.store)
+        .load(
+            fixture.digest,
+            Timestamp::from_millis(FIXED_NOW_MILLIS + 10),
+        )
+        .process_result()
+    {
         ProcessResult::Completed(record) => record,
         other => panic!("stored record must load: {other:?}"),
     }

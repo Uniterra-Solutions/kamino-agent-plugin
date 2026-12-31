@@ -38,7 +38,7 @@ use uniclaviger_host::{
     HostTasks, PositionHostRequest, PositionNonceSource, PositionPlannerPort, RealTaskRunner,
 };
 use uniclaviger_rpc::{PositionReadEndpoint, PositionReadResultClass, PositionReadTask};
-use uniclaviger_store::PreviewStoreTask as StorePreviewTask;
+use uniclaviger_store::LoadPositionPreviewTask;
 use uniclaviger_terminal::PositionReportProjectionTask;
 
 use position_support::rpc::{scripted_observed_snapshot, scripted_post_accounts};
@@ -1013,7 +1013,10 @@ fn scripted_planner_runs_read_fee_rent_simulation_store_and_single_output() {
         .expect("preview record file persisted");
     assert!(!saved.bytes.is_empty());
     let now = Timestamp::from_millis(FIXED_NOW_MILLIS);
-    match StorePreviewTask::new(&root.store()).load(digest, now) {
+    match LoadPositionPreviewTask::new(&root.store())
+        .load(digest, now)
+        .process_result()
+    {
         ProcessResult::Completed(record) => {
             assert_eq!(record.digest(), digest);
             assert_eq!(record.nonce(), FIXTURE_NONCE);
