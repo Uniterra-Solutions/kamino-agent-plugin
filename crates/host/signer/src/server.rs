@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use uniclaviger_data::signer::{
-    SignerKeySlot, SignerProtocolError, SignerRequestV2, SignerResponse,
-    SignerResponseV2, SignerSlotIdentity, SignerState,
+    SignerKeySlot, SignerProtocolError, SignerRequestV2, SignerResponseV2, SignerSlotIdentity,
+    SignerState,
 };
 use uniclaviger_data::write::{SignerSocketPath, WriteErrorCode};
 use uniclaviger_openssl_signer::{
@@ -34,7 +34,10 @@ use zeroize::Zeroizing;
 pub use uniclaviger_signer_client::{SIGN_FRAME_VERSION, SIGN_FRAME_VERSION_V2};
 
 use crate::engine::{
-    LockInput, LockOutcome, LockReason, LockTarget, LockTask, SignerEngine, SignerHostConfig,
+    GetIdentityV1Input, GetIdentityV1Outcome, GetIdentityV1Task, GetIdentityV2Input,
+    GetIdentityV2Outcome, GetIdentityV2Task, LockInput, LockOutcome, LockReason, LockTarget,
+    LockTask, SignChannel, SignMessageV1Input, SignMessageV1Outcome, SignMessageV1Task,
+    SignMessageV2Input, SignMessageV2Outcome, SignMessageV2Task, SignerEngine, SignerHostConfig,
     StatusInput, StatusOutcome, StatusTarget, StatusTask, UnlockInput, UnlockOutcome, UnlockTask,
 };
 use crate::host_internal::{
@@ -224,15 +227,21 @@ fn handle_sign_connection_v1(
             );
             return;
         }
-        match engine.identity() {
-            Ok(identity) => {
+        match GetIdentityV1Task::new().get_identity(
+            engine,
+            GetIdentityV1Input {
+                channel: SignChannel::SignSocket,
+                frame_version: SIGN_FRAME_VERSION,
+            },
+        ) {
+            GetIdentityV1Outcome::Identity(identity) => {
                 write_sign_reply_v1(
                     &mut stream,
                     max_frame_bytes,
                     &SignReply::Identity(identity),
                 );
             }
-            Err(code) => {
+            GetIdentityV1Outcome::Rejected(code) => {
                 write_sign_reply_v1(&mut stream, max_frame_bytes, &SignReply::Error(code));
             }
         }
@@ -252,23 +261,24 @@ fn handle_sign_connection_v1(
             return;
         }
     };
-    match engine.sign(&request, now_ms) {
-        SignerResponse::Signed(signed) => {
+    match SignMessageV1Task::new().sign(
+        engine,
+        SignMessageV1Input {
+            channel: SignChannel::SignSocket,
+            frame_version: SIGN_FRAME_VERSION,
+            request,
+            now_ms,
+        },
+    ) {
+        SignMessageV1Outcome::Signed(signed) => {
             write_sign_reply_v1(
                 &mut stream,
                 max_frame_bytes,
                 &SignReply::Signed(signed),
             );
         }
-        SignerResponse::Error(code) => {
+        SignMessageV1Outcome::Rejected(code) => {
             write_sign_reply_v1(&mut stream, max_frame_bytes, &SignReply::Error(code));
-        }
-        SignerResponse::Identity(_) => {
-            write_sign_reply_v1(
-                &mut stream,
-                max_frame_bytes,
-                &SignReply::Error(WriteErrorCode::ContractViolation),
-            );
         }
     }
 }
@@ -287,11 +297,29 @@ fn handle_sign_connection_v2(
         body.as_slice(),
     ) {
         DecodeRequestV2Outcome::Request(request) => match request {
-            SignerRequestV2::GetIdentity(request) => match engine.slot_identity(request.slot()) {
-                Ok(identity) => SignerResponseV2::Identity(identity),
-                Err(error) => SignerResponseV2::Error(error),
+            SignerRequestV2::GetIdentity(request) => match GetIdentityV2Task::new().get_identity(
+                engine,
+                GetIdentityV2Input {
+                    channel: SignChannel::SignSocket,
+                    frame_version: SIGN_FRAME_VERSION_V2,
+                    request,
+                },
+            ) {
+                GetIdentityV2Outcome::Identity(identity) => SignerResponseV2::Identity(identity),
+                GetIdentityV2Outcome::Rejected(error) => SignerResponseV2::Error(error),
             },
-            SignerRequestV2::SignMessage(request) => engine.sign_v2(&request, now_ms),
+            SignerRequestV2::SignMessage(request) => match SignMessageV2Task::new().sign(
+                engine,
+                SignMessageV2Input {
+                    channel: SignChannel::SignSocket,
+                    frame_version: SIGN_FRAME_VERSION_V2,
+                    request,
+                    now_ms,
+                },
+            ) {
+                SignMessageV2Outcome::Signed(signed) => SignerResponseV2::Signed(signed),
+                SignMessageV2Outcome::Rejected(error) => SignerResponseV2::Error(error),
+            },
             SignerRequestV2::AllocateEventAccount(request) => {
                 engine.allocate_event_account(&request, now_ms)
             }

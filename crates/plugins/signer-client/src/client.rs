@@ -19,6 +19,7 @@ use uniclaviger_data::signer::{
     SignerSignEventAccountRequest, SignerSlotIdentity,
 };
 use uniclaviger_data::write::{SignerPublicKey, WriteErrorCode};
+use uniclaviger_kernel::machine;
 
 use crate::protocol::{
     ClientFailure, FRAME_VERSION, Frame, KIND_GET_IDENTITY, PrepareRequestInput,
@@ -90,6 +91,134 @@ impl fmt::Display for SignerClientError {
 
 impl std::error::Error for SignerClientError {}
 
+machine! {
+    /// Private v1 GetIdentity socket exchange: one frame write, one frame read
+    /// and reply binding validation; a refusal or disconnected reply returns
+    /// the failure without any retry or re-sign.
+    get_identity_v1_flow {
+        initial: Requested;
+        states { Requested, Exchanging, Validating }
+        terminal { Completed, Rejected }
+        events { Start, Received, Rejected, Validated }
+        open {}
+        transitions {
+            Requested {
+                Start => Exchanging,
+                Rejected => Rejected,
+            }
+            Exchanging {
+                Received => Validating,
+                Rejected => Rejected,
+            }
+            Validating {
+                Validated => Completed,
+                Rejected => Rejected,
+            }
+        }
+        reject {
+            Requested { Received, Validated }
+            Exchanging { Start, Validated }
+            Validating { Start, Received }
+        }
+    }
+}
+
+machine! {
+    /// Private v1 SignMessage socket exchange: bind the exact request, perform
+    /// one exchange and validate the signed reply against the request; a
+    /// refusal or disconnect never triggers an automatic re-sign.
+    sign_message_v1_flow {
+        initial: Requested;
+        states { Requested, Exchanging, Validating }
+        terminal { Completed, Rejected }
+        events { Start, Received, Rejected, Validated }
+        open {}
+        transitions {
+            Requested {
+                Start => Exchanging,
+                Rejected => Rejected,
+            }
+            Exchanging {
+                Received => Validating,
+                Rejected => Rejected,
+            }
+            Validating {
+                Validated => Completed,
+                Rejected => Rejected,
+            }
+        }
+        reject {
+            Requested { Received, Validated }
+            Exchanging { Start, Validated }
+            Validating { Start, Received }
+        }
+    }
+}
+
+machine! {
+    /// Private v2 per-slot GetIdentity socket exchange: version/slot/capability
+    /// request encoding, one exchange and slot-bound reply validation; a
+    /// refusal or disconnect returns the error without retry.
+    get_identity_v2_flow {
+        initial: Requested;
+        states { Requested, Exchanging, Validating }
+        terminal { Completed, Rejected }
+        events { Start, Received, Rejected, Validated }
+        open {}
+        transitions {
+            Requested {
+                Start => Exchanging,
+                Rejected => Rejected,
+            }
+            Exchanging {
+                Received => Validating,
+                Rejected => Rejected,
+            }
+            Validating {
+                Validated => Completed,
+                Rejected => Rejected,
+            }
+        }
+        reject {
+            Requested { Received, Validated }
+            Exchanging { Start, Validated }
+            Validating { Start, Received }
+        }
+    }
+}
+
+machine! {
+    /// Private v2 per-slot SignMessage socket exchange: version/slot/expected
+    /// identity/digest request encoding, one exchange and complete reply
+    /// binding; a refusal or disconnect returns the error without re-signing.
+    sign_message_v2_flow {
+        initial: Requested;
+        states { Requested, Exchanging, Validating }
+        terminal { Completed, Rejected }
+        events { Start, Received, Rejected, Validated }
+        open {}
+        transitions {
+            Requested {
+                Start => Exchanging,
+                Rejected => Rejected,
+            }
+            Exchanging {
+                Received => Validating,
+                Rejected => Rejected,
+            }
+            Validating {
+                Validated => Completed,
+                Rejected => Rejected,
+            }
+        }
+        reject {
+            Requested { Received, Validated }
+            Exchanging { Start, Validated }
+            Validating { Start, Received }
+        }
+    }
+}
+
 /// Sign-socket client bound to one `SignerConnectionConfig`.
 #[derive(Debug, Clone)]
 pub struct SignerClient {
@@ -147,7 +276,25 @@ impl SignerClient {
 
     /// Request the signer identity; works while the signer is locked.
     pub fn get_identity(&self) -> Result<SignerIdentity, WriteErrorCode> {
-        let frame = self.exchange(KIND_GET_IDENTITY, &[])?;
+        let mut state = get_identity_v1_flow::State::Requested;
+        state = state
+            .step(get_identity_v1_flow::Event::Start)
+            .expect("get_identity_v1_flow accepts Start");
+        let frame = match self.exchange(KIND_GET_IDENTITY, &[]) {
+            Ok(frame) => {
+                state = state
+                    .step(get_identity_v1_flow::Event::Received)
+                    .expect("get_identity_v1_flow accepts Received");
+                frame
+            }
+            Err(code) => {
+                let terminal = state
+                    .step(get_identity_v1_flow::Event::Rejected)
+                    .expect("get_identity_v1_flow declares Rejected");
+                debug_assert_eq!(terminal, get_identity_v1_flow::State::Rejected);
+                return Err(code);
+            }
+        };
         let outcome = ValidateReplyTask::new().validate_reply(
             frame.version,
             frame.kind,
@@ -155,10 +302,34 @@ impl SignerClient {
             &ValidateReplyExpectation::Identity,
         );
         match outcome {
-            ValidateReplyOutcome::Matched(SignReply::Identity(identity)) => Ok(identity),
-            ValidateReplyOutcome::Matched(SignReply::Error(code)) => Err(code),
-            ValidateReplyOutcome::Matched(_) => Err(WriteErrorCode::ContractViolation),
-            other => Err(other.error_code().unwrap_or(WriteErrorCode::ContractViolation)),
+            ValidateReplyOutcome::Matched(SignReply::Identity(identity)) => {
+                let terminal = state
+                    .step(get_identity_v1_flow::Event::Validated)
+                    .expect("get_identity_v1_flow declares Completed");
+                debug_assert_eq!(terminal, get_identity_v1_flow::State::Completed);
+                Ok(identity)
+            }
+            ValidateReplyOutcome::Matched(SignReply::Error(code)) => {
+                let terminal = state
+                    .step(get_identity_v1_flow::Event::Rejected)
+                    .expect("get_identity_v1_flow declares Rejected");
+                debug_assert_eq!(terminal, get_identity_v1_flow::State::Rejected);
+                Err(code)
+            }
+            ValidateReplyOutcome::Matched(_) => {
+                let terminal = state
+                    .step(get_identity_v1_flow::Event::Rejected)
+                    .expect("get_identity_v1_flow declares Rejected");
+                debug_assert_eq!(terminal, get_identity_v1_flow::State::Rejected);
+                Err(WriteErrorCode::ContractViolation)
+            }
+            other => {
+                let terminal = state
+                    .step(get_identity_v1_flow::Event::Rejected)
+                    .expect("get_identity_v1_flow declares Rejected");
+                debug_assert_eq!(terminal, get_identity_v1_flow::State::Rejected);
+                Err(other.error_code().unwrap_or(WriteErrorCode::ContractViolation))
+            }
         }
     }
 
@@ -185,13 +356,37 @@ impl SignerClient {
         request: &SignMessageRequest,
         expected_public_key: Option<&SignerPublicKey>,
     ) -> Result<SignedMessage, WriteErrorCode> {
+        let mut state = sign_message_v1_flow::State::Requested;
         let bound = match PrepareRequestTask::new()
             .prepare(PrepareRequestInput::Validate(request.clone()))
         {
             PrepareRequestOutcome::BoundRequest(bound) => bound,
-            PrepareRequestOutcome::Rejected(code) => return Err(code),
+            PrepareRequestOutcome::Rejected(code) => {
+                let terminal = state
+                    .step(sign_message_v1_flow::Event::Rejected)
+                    .expect("sign_message_v1_flow declares Rejected");
+                debug_assert_eq!(terminal, sign_message_v1_flow::State::Rejected);
+                return Err(code);
+            }
         };
-        let frame = self.exchange(bound.frame().kind(), bound.frame().body())?;
+        state = state
+            .step(sign_message_v1_flow::Event::Start)
+            .expect("sign_message_v1_flow accepts Start");
+        let frame = match self.exchange(bound.frame().kind(), bound.frame().body()) {
+            Ok(frame) => {
+                state = state
+                    .step(sign_message_v1_flow::Event::Received)
+                    .expect("sign_message_v1_flow accepts Received");
+                frame
+            }
+            Err(code) => {
+                let terminal = state
+                    .step(sign_message_v1_flow::Event::Rejected)
+                    .expect("sign_message_v1_flow declares Rejected");
+                debug_assert_eq!(terminal, sign_message_v1_flow::State::Rejected);
+                return Err(code);
+            }
+        };
         let expectation = ValidateReplyExpectation::Signed {
             request: bound.into_request(),
             expected_public_key: expected_public_key.cloned(),
@@ -203,10 +398,34 @@ impl SignerClient {
             &expectation,
         );
         match outcome {
-            ValidateReplyOutcome::Matched(SignReply::Signed(signed)) => Ok(signed),
-            ValidateReplyOutcome::Matched(SignReply::Error(code)) => Err(code),
-            ValidateReplyOutcome::Matched(_) => Err(WriteErrorCode::ContractViolation),
-            other => Err(other.error_code().unwrap_or(WriteErrorCode::ContractViolation)),
+            ValidateReplyOutcome::Matched(SignReply::Signed(signed)) => {
+                let terminal = state
+                    .step(sign_message_v1_flow::Event::Validated)
+                    .expect("sign_message_v1_flow declares Completed");
+                debug_assert_eq!(terminal, sign_message_v1_flow::State::Completed);
+                Ok(signed)
+            }
+            ValidateReplyOutcome::Matched(SignReply::Error(code)) => {
+                let terminal = state
+                    .step(sign_message_v1_flow::Event::Rejected)
+                    .expect("sign_message_v1_flow declares Rejected");
+                debug_assert_eq!(terminal, sign_message_v1_flow::State::Rejected);
+                Err(code)
+            }
+            ValidateReplyOutcome::Matched(_) => {
+                let terminal = state
+                    .step(sign_message_v1_flow::Event::Rejected)
+                    .expect("sign_message_v1_flow declares Rejected");
+                debug_assert_eq!(terminal, sign_message_v1_flow::State::Rejected);
+                Err(WriteErrorCode::ContractViolation)
+            }
+            other => {
+                let terminal = state
+                    .step(sign_message_v1_flow::Event::Rejected)
+                    .expect("sign_message_v1_flow declares Rejected");
+                debug_assert_eq!(terminal, sign_message_v1_flow::State::Rejected);
+                Err(other.error_code().unwrap_or(WriteErrorCode::ContractViolation))
+            }
         }
     }
 
@@ -274,14 +493,44 @@ impl SignerClient {
         &self,
         request: &SignerGetIdentityRequestV2,
     ) -> Result<SignerSlotIdentity, SignerClientError> {
+        let mut state = get_identity_v2_flow::State::Requested;
+        state = state
+            .step(get_identity_v2_flow::Event::Start)
+            .expect("get_identity_v2_flow accepts Start");
         let expectation = ValidateReplyV2Expectation::GetIdentity(request.clone());
-        let response = self.exchange_v2_operation(
+        let response = match self.exchange_v2_operation(
             &SignerRequestV2::GetIdentity(request.clone()),
             &expectation,
-        )?;
+        ) {
+            Ok(response) => {
+                state = state
+                    .step(get_identity_v2_flow::Event::Received)
+                    .expect("get_identity_v2_flow accepts Received");
+                response
+            }
+            Err(error) => {
+                let terminal = state
+                    .step(get_identity_v2_flow::Event::Rejected)
+                    .expect("get_identity_v2_flow declares Rejected");
+                debug_assert_eq!(terminal, get_identity_v2_flow::State::Rejected);
+                return Err(error);
+            }
+        };
         match response {
-            SignerResponseV2::Identity(identity) => Ok(identity),
-            _ => Err(SignerClientError::Write(WriteErrorCode::ContractViolation)),
+            SignerResponseV2::Identity(identity) => {
+                let terminal = state
+                    .step(get_identity_v2_flow::Event::Validated)
+                    .expect("get_identity_v2_flow declares Completed");
+                debug_assert_eq!(terminal, get_identity_v2_flow::State::Completed);
+                Ok(identity)
+            }
+            _ => {
+                let terminal = state
+                    .step(get_identity_v2_flow::Event::Rejected)
+                    .expect("get_identity_v2_flow declares Rejected");
+                debug_assert_eq!(terminal, get_identity_v2_flow::State::Rejected);
+                Err(SignerClientError::Write(WriteErrorCode::ContractViolation))
+            }
         }
     }
 
@@ -305,14 +554,44 @@ impl SignerClient {
         &self,
         request: &SignMessageRequestV2,
     ) -> Result<SignedMessageV2, SignerClientError> {
+        let mut state = sign_message_v2_flow::State::Requested;
+        state = state
+            .step(sign_message_v2_flow::Event::Start)
+            .expect("sign_message_v2_flow accepts Start");
         let expectation = ValidateReplyV2Expectation::SignMessage(request.clone());
-        let response = self.exchange_v2_operation(
+        let response = match self.exchange_v2_operation(
             &SignerRequestV2::SignMessage(request.clone()),
             &expectation,
-        )?;
+        ) {
+            Ok(response) => {
+                state = state
+                    .step(sign_message_v2_flow::Event::Received)
+                    .expect("sign_message_v2_flow accepts Received");
+                response
+            }
+            Err(error) => {
+                let terminal = state
+                    .step(sign_message_v2_flow::Event::Rejected)
+                    .expect("sign_message_v2_flow declares Rejected");
+                debug_assert_eq!(terminal, sign_message_v2_flow::State::Rejected);
+                return Err(error);
+            }
+        };
         match response {
-            SignerResponseV2::Signed(signed) => Ok(signed),
-            _ => Err(SignerClientError::Write(WriteErrorCode::ContractViolation)),
+            SignerResponseV2::Signed(signed) => {
+                let terminal = state
+                    .step(sign_message_v2_flow::Event::Validated)
+                    .expect("sign_message_v2_flow declares Completed");
+                debug_assert_eq!(terminal, sign_message_v2_flow::State::Completed);
+                Ok(signed)
+            }
+            _ => {
+                let terminal = state
+                    .step(sign_message_v2_flow::Event::Rejected)
+                    .expect("sign_message_v2_flow declares Rejected");
+                debug_assert_eq!(terminal, sign_message_v2_flow::State::Rejected);
+                Err(SignerClientError::Write(WriteErrorCode::ContractViolation))
+            }
         }
     }
 

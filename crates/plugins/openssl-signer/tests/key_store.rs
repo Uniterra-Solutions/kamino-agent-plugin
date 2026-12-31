@@ -15,9 +15,9 @@ use uniclaviger_data::write::{SignatureBytes, SignerPublicKey, WriteErrorCode};
 use uniclaviger_kernel::validate_machine;
 use uniclaviger_openssl_signer::{
     DestroyKeyInput, DestroyKeyTask, HardenTask, InspectKeyTask, KeyFileSnapshot,
-    MIN_OPENSSL_NUMBER, PassphraseBytes, ProbeInput, ProbeTask, UnlockPrimaryTask,
-    destroy_key_flow, harden_flow, inspect_key_flow, probe_flow, sign_message,
-    unlock_primary_flow, unlock_secondary_flow, verify_message,
+    MIN_OPENSSL_NUMBER, PassphraseBytes, ProbeInput, ProbeTask, SignMessageOutcome,
+    SignMessageTask, UnlockPrimaryTask, destroy_key_flow, harden_flow, inspect_key_flow,
+    probe_flow, sign_message_flow, unlock_primary_flow, unlock_secondary_flow, verify_message,
 };
 
 fn unlock_primary(
@@ -116,7 +116,7 @@ fn correct_passphrase_unlocks_signs_and_zeroizes_passphrase() {
     assert_eq!(unlocked.snapshot(), &inspect_snapshot(&path).unwrap());
 
     let message = b"unsigned solana message bytes";
-    let signature = sign_message(&unlocked, message).unwrap();
+    let signature = SignMessageTask::new().sign(&unlocked, message).into_result().unwrap();
     assert_eq!(signature.bytes().len(), 64);
     verify_message(&key.public_key, message, &signature).unwrap();
     assert_eq!(
@@ -143,9 +143,28 @@ fn correct_passphrase_unlocks_signs_and_zeroizes_passphrase() {
             .unwrap()
     );
 
-    // Oversized or empty message input fails closed.
-    assert!(sign_message(&unlocked, &[]).is_err());
-    assert!(sign_message(&unlocked, &vec![1u8; 2_000]).is_err());
+    // Oversized or empty message input fails closed through the SignMessage operation.
+    let empty = SignMessageTask::new().sign(&unlocked, &[]);
+    assert_eq!(
+        empty,
+        SignMessageOutcome::Rejected(WriteErrorCode::SignerDenied)
+    );
+    assert_eq!(empty.terminal_state(), sign_message_flow::State::Rejected);
+    let oversized = SignMessageTask::new().sign(&unlocked, &vec![1u8; 2_000]);
+    assert_eq!(
+        oversized,
+        SignMessageOutcome::Rejected(WriteErrorCode::SignerDenied)
+    );
+    assert_eq!(sign_message_flow::SPEC.open.len(), 0);
+    assert_eq!(validate_machine(&sign_message_flow::SPEC), Ok(()));
+    assert_eq!(
+        sign_message_flow::State::Requested.step(sign_message_flow::Event::Signed),
+        None
+    );
+    assert_eq!(
+        sign_message_flow::State::Signing.step(sign_message_flow::Event::Start),
+        None
+    );
 
     // Locking destroys the cached key through the single operation machine.
     assert_eq!(

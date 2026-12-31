@@ -10,6 +10,7 @@ use uniclaviger_data::bridge::{BridgeTransferId, BridgeWriteStep};
 use uniclaviger_data::shapes::RequestId;
 use uniclaviger_data::signer::{
     SIGNER_PROTOCOL_VERSION_V2, SignMessageRequestV2, SignatureScheme,
+    SignerGetIdentityRequestV2,
     SignerAllocateEventAccountRequest, SignerCapability, SignerChain, SignerEventAccountCapability,
     SignerEventAccountHandle, SignerEventAccountSignature, SignerKeySlot, SignerProtocolError,
     SignerResponseV2, SignerRetireEventAccountRequest, SignerSignEventAccountRequest,
@@ -17,9 +18,11 @@ use uniclaviger_data::signer::{
 };
 use uniclaviger_data::write::{MessageDigest, SignerPublicKey};
 use uniclaviger_host_signer::{
-    LockInput, LockOutcome, LockReason, LockTarget, LockTask, SignerEngine, StatusInput,
-    StatusOutcome, StatusTarget, StatusTask, UnlockInput, UnlockOutcome, UnlockTask, lock_flow,
-    signer_unlock_flow,
+    GetIdentityV1Input, GetIdentityV1Outcome, GetIdentityV1Task, GetIdentityV2Input,
+    GetIdentityV2Outcome, GetIdentityV2Task, LockInput, LockOutcome, LockReason, LockTarget,
+    LockTask, SignChannel, SignMessageV2Input, SignMessageV2Outcome, SignMessageV2Task,
+    SignerEngine, StatusInput, StatusOutcome, StatusTarget, StatusTask, UnlockInput,
+    UnlockOutcome, UnlockTask, lock_flow, signer_unlock_flow,
 };
 use uniclaviger_openssl_signer::{PassphraseBytes, verify_message};
 
@@ -36,6 +39,57 @@ fn legacy_locked(engine: &SignerEngine) -> bool {
     ) {
         StatusOutcome::Status(identity) => identity.unlock_state() == SignerState::Locked,
         other => panic!("unexpected legacy status outcome {other:?}"),
+    }
+}
+
+fn v1_identity(engine: &SignerEngine) -> Result<uniclaviger_data::signer::SignerIdentity, uniclaviger_data::write::WriteErrorCode> {
+    match GetIdentityV1Task::new().get_identity(
+        engine,
+        GetIdentityV1Input {
+            channel: SignChannel::SignSocket,
+            frame_version: 1,
+        },
+    ) {
+        GetIdentityV1Outcome::Identity(identity) => Ok(identity),
+        GetIdentityV1Outcome::Rejected(code) => Err(code),
+    }
+}
+
+fn slot_identity(
+    engine: &SignerEngine,
+    slot: SignerKeySlot,
+) -> Result<uniclaviger_data::signer::SignerSlotIdentity, SignerProtocolError> {
+    let request =
+        SignerGetIdentityRequestV2::new(2, slot, slot.capability()).expect("valid slot request");
+    match GetIdentityV2Task::new().get_identity(
+        engine,
+        GetIdentityV2Input {
+            channel: SignChannel::SignSocket,
+            frame_version: 2,
+            request,
+        },
+    ) {
+        GetIdentityV2Outcome::Identity(identity) => Ok(identity),
+        GetIdentityV2Outcome::Rejected(error) => Err(error),
+    }
+}
+
+fn v2_sign(
+    engine: &mut SignerEngine,
+    request: &SignMessageRequestV2,
+    now_ms: u64,
+) -> SignerResponseV2 {
+    match SignMessageV2Task::new().sign(
+        engine,
+        SignMessageV2Input {
+            channel: SignChannel::SignSocket,
+            frame_version: 2,
+            request: request.clone(),
+            now_ms,
+        },
+    ) {
+        SignMessageV2Outcome::Signed(signed) => SignerResponseV2::Signed(signed),
+        SignMessageV2Outcome::Rejected(error) => SignerResponseV2::Error(error),
     }
 }
 
@@ -159,7 +213,7 @@ fn allocate_sign_wipe_binding_and_secret_free_audit() {
     );
     assert!(legacy_locked(&engine));
     assert_eq!(
-        engine.sign_v2(&main_solana_request(&main_key, b"main"), 2_200),
+        v2_sign(&mut engine, &main_solana_request(&main_key, b"main"), 2_200),
         SignerResponseV2::Error(SignerProtocolError::SignerLocked)
     );
 
@@ -296,7 +350,7 @@ fn unlock_separation_both_directions_with_main_slot_and_event_capability() {
         None
     );
     assert_eq!(
-        engine.sign_v2(&main_solana_request(&main_key, b"main"), 20),
+        v2_sign(&mut engine, &main_solana_request(&main_key, b"main"), 20),
         SignerResponseV2::Error(SignerProtocolError::SignerLocked)
     );
 
@@ -313,8 +367,7 @@ fn unlock_separation_both_directions_with_main_slot_and_event_capability() {
         UnlockOutcome::Unlocked(_)
     ));
     assert_eq!(
-        engine
-            .slot_identity(SignerKeySlot::SolanaEd25519)
+        slot_identity(&engine, SignerKeySlot::SolanaEd25519)
             .unwrap()
             .unlock_state(),
         SignerState::Unlocked
@@ -323,7 +376,7 @@ fn unlock_separation_both_directions_with_main_slot_and_event_capability() {
     let event_key = SignerPublicKey::from_bytes(allocation.event_public_key().bytes());
     let spoofed_main = main_solana_request(&event_key, b"main");
     assert_eq!(
-        engine.sign_v2(&spoofed_main, 40),
+        v2_sign(&mut engine, &spoofed_main, 40),
         SignerResponseV2::Error(SignerProtocolError::ExpectedIdentityMismatch)
     );
     // The previously used event handle remains unavailable; only an explicit
@@ -345,7 +398,7 @@ fn unlock_separation_both_directions_with_main_slot_and_event_capability() {
     );
 
     // Main slot can sign only its own bound v2 request after unlock.
-    let main_signed = engine.sign_v2(&main_solana_request(&main_key, b"main"), 80);
+    let main_signed = v2_sign(&mut engine, &main_solana_request(&main_key, b"main"), 80);
     assert!(matches!(main_signed, SignerResponseV2::Signed(_)));
     assert_eq!(
         engine.slot_last_successful_sign_ms(SignerKeySlot::SolanaEd25519),
@@ -372,7 +425,7 @@ fn unlock_separation_both_directions_with_main_slot_and_event_capability() {
     ));
     assert!(legacy_locked(&engine));
     assert_eq!(
-        engine.sign_v2(&main_solana_request(&main_key, b"main"), 120),
+        v2_sign(&mut engine, &main_solana_request(&main_key, b"main"), 120),
         SignerResponseV2::Error(SignerProtocolError::SignerLocked)
     );
 }
@@ -513,7 +566,7 @@ fn retire_expiry_and_process_end_block_signing_and_wipe_key() {
     );
 
     // Legacy v1 flow is unaffected and still reports only the Solana slot.
-    let identity = engine.identity().unwrap();
+    let identity = v1_identity(&engine).unwrap();
     assert_eq!(identity.protocol_version(), 1);
     assert_eq!(identity.scheme(), SignatureScheme::Ed25519);
     assert_eq!(identity.state(), SignerState::Locked);

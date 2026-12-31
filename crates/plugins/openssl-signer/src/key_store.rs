@@ -277,27 +277,31 @@ impl UnlockedKey {
         &self.snapshot
     }
 
-    /// One-shot Ed25519 raw sign over the complete unsigned message bytes.
-    pub fn sign_message(&self, message: &[u8]) -> Result<SignatureBytes, WriteErrorCode> {
-        if message.is_empty() || message.len() > MAX_TRANSACTION_BYTES {
-            return Err(WriteErrorCode::SignerDenied);
-        }
-        let mut signer =
-            Signer::new_without_digest(&self.key).map_err(|_| WriteErrorCode::SignerUnavailable)?;
-        let signature = signer
-            .sign_oneshot_to_vec(message)
-            .map_err(|_| WriteErrorCode::SignerUnavailable)?;
-        let bytes: [u8; 64] = signature
-            .as_slice()
-            .try_into()
-            .map_err(|_| WriteErrorCode::SignerDenied)?;
-        Ok(SignatureBytes::from_bytes(bytes))
-    }
-
     /// Consume and drop the cached key so OpenSSL frees its private material.
     pub fn wipe(self) {
         drop(self);
     }
+}
+
+/// One-shot Ed25519 provider call over the complete unsigned message bytes.
+/// Only the closed `SignMessage` operation in `task.rs` invokes this.
+pub(crate) fn sign_ed25519_bytes(
+    key: &UnlockedKey,
+    message: &[u8],
+) -> Result<SignatureBytes, WriteErrorCode> {
+    if message.is_empty() || message.len() > MAX_TRANSACTION_BYTES {
+        return Err(WriteErrorCode::SignerDenied);
+    }
+    let mut signer =
+        Signer::new_without_digest(&key.key).map_err(|_| WriteErrorCode::SignerUnavailable)?;
+    let signature = signer
+        .sign_oneshot_to_vec(message)
+        .map_err(|_| WriteErrorCode::SignerUnavailable)?;
+    let bytes: [u8; 64] = signature
+        .as_slice()
+        .try_into()
+        .map_err(|_| WriteErrorCode::SignerDenied)?;
+    Ok(SignatureBytes::from_bytes(bytes))
 }
 
 impl fmt::Debug for UnlockedKey {
@@ -808,30 +812,32 @@ impl EphemeralEventKey {
         &self.public_key
     }
 
-    /// Sign one complete unsigned Solana transaction message with the
-    /// ephemeral key. The message length is bounded by the Solana transaction
-    /// message limit.
-    pub fn sign_message(&self, message: &[u8]) -> Result<SignatureBytes, WriteErrorCode> {
-        if message.is_empty() || message.len() > MAX_TRANSACTION_BYTES {
-            return Err(WriteErrorCode::SignerDenied);
-        }
-        let mut signer =
-            Signer::new_without_digest(&self.key).map_err(|_| WriteErrorCode::SignerUnavailable)?;
-        let signature = signer
-            .sign_oneshot_to_vec(message)
-            .map_err(|_| WriteErrorCode::SignerUnavailable)?;
-        let bytes: [u8; 64] = signature
-            .as_slice()
-            .try_into()
-            .map_err(|_| WriteErrorCode::SignerDenied)?;
-        Ok(SignatureBytes::from_bytes(bytes))
-    }
-
     /// Consume and drop the key so OpenSSL frees its private material at the
     /// call site.
     pub fn wipe(self) {
         drop(self);
     }
+}
+
+/// One-shot ephemeral Ed25519 provider call over the complete unsigned Solana
+/// transaction message bytes. Only the task helper in `task.rs` invokes this.
+pub(crate) fn sign_ephemeral_event_bytes(
+    key: &EphemeralEventKey,
+    message: &[u8],
+) -> Result<SignatureBytes, WriteErrorCode> {
+    if message.is_empty() || message.len() > MAX_TRANSACTION_BYTES {
+        return Err(WriteErrorCode::SignerDenied);
+    }
+    let mut signer =
+        Signer::new_without_digest(&key.key).map_err(|_| WriteErrorCode::SignerUnavailable)?;
+    let signature = signer
+        .sign_oneshot_to_vec(message)
+        .map_err(|_| WriteErrorCode::SignerUnavailable)?;
+    let bytes: [u8; 64] = signature
+        .as_slice()
+        .try_into()
+        .map_err(|_| WriteErrorCode::SignerDenied)?;
+    Ok(SignatureBytes::from_bytes(bytes))
 }
 
 impl fmt::Debug for EphemeralEventKey {
@@ -894,16 +900,20 @@ impl UnlockedEvmKey {
         &self.snapshot
     }
 
-    /// One-shot ECDSA signature over a 32-byte digest, encoded as Ethereum
-    /// canonical low-S `r||s||v` with `v` in {27, 28}.
-    pub fn sign_digest(&self, digest: &MessageDigest) -> Result<EvmSignature, WriteErrorCode> {
-        sign_secp256k1_digest(&self.key, &self.public_key, &digest.bytes())
-    }
-
     /// Consume and drop the cached key so OpenSSL frees its private material.
     pub fn wipe(self) {
         drop(self);
     }
+}
+
+/// One-shot ECDSA provider call over a 32-byte digest, encoded as Ethereum
+/// canonical low-S `r||s||v` with `v` in {27, 28}. Only the closed
+/// `SignDigest` operation in `task.rs` invokes this.
+pub(crate) fn sign_evm_digest_bytes(
+    key: &UnlockedEvmKey,
+    digest: &MessageDigest,
+) -> Result<EvmSignature, WriteErrorCode> {
+    sign_secp256k1_digest(&key.key, &key.public_key, &digest.bytes())
 }
 
 impl fmt::Debug for UnlockedEvmKey {

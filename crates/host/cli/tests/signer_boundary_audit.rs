@@ -605,6 +605,14 @@ fn signer_host_source_owns_both_slots_and_event_account_capability_while_cli_doe
         "StatusInput",
         "StatusOutcome",
         "StatusTarget",
+        "GetIdentityV1Task",
+        "get_identity_v1_flow",
+        "GetIdentityV2Task",
+        "get_identity_v2_flow",
+        "SignMessageV1Task",
+        "sign_message_v1_flow",
+        "SignMessageV2Task",
+        "sign_message_v2_flow",
         "slot_identity",
         "allocate_event_account",
         "sign_event_account",
@@ -623,10 +631,17 @@ fn signer_host_source_owns_both_slots_and_event_account_capability_while_cli_doe
         "fn tick_runtime",
         "pub fn is_locked(&self)",
         "pub fn slot_state(",
+        "pub fn identity(&self)",
+        "pub fn identity_v2(&self)",
+        "pub fn slot_identity(",
+        "pub fn identity_for_request(",
+        "pub fn sign(&mut self",
+        "pub fn sign_v2(",
+        "sign_evm_digest(",
     ] {
         assert!(
             !signer_engine.contains(removed),
-            "Signer Host engine must not keep the duplicate lock/status entry {removed}"
+            "Signer Host engine must not keep the duplicate lock/status/signing entry {removed}"
         );
     }
     for removed in [
@@ -650,6 +665,78 @@ fn signer_host_source_owns_both_slots_and_event_account_capability_while_cli_doe
         ),
         "StatusTask must borrow the engine immutably so status cannot sign or mutate keys"
     );
+    for required in [
+        "GetIdentityV1Task::new().get_identity(",
+        "GetIdentityV2Task::new().get_identity(",
+        "SignMessageV1Task::new().sign(",
+        "SignMessageV2Task::new().sign(",
+    ] {
+        assert!(
+            signer_server.contains(required),
+            "Signer Host sign handlers must route through the single operation: missing {required}"
+        );
+    }
+    for required in [
+        "pub get_identity_v1_flow {",
+        "pub get_identity_v2_flow {",
+        "pub sign_message_v1_flow {",
+        "pub sign_message_v2_flow {",
+        "pub struct GetIdentityV1Task;",
+        "pub struct GetIdentityV2Task;",
+        "pub struct SignMessageV1Task;",
+        "pub struct SignMessageV2Task;",
+        "AuthorizeSignatureTask::new().authorize_signature(",
+        "MatchIdentityTask::new().match_identity(",
+        "SignMessageTask::new().sign(",
+        "SignDigestTask::new().sign(",
+    ] {
+        assert!(
+            signer_engine.contains(required),
+            "Signer Host engine missing sign operation evidence {required}"
+        );
+    }
+    let openssl_lib = fs::read_to_string(root.join("crates/plugins/openssl-signer/src/lib.rs"))
+        .unwrap();
+    for removed in ["pub fn sign_message(", "pub fn sign_evm_digest("] {
+        assert!(
+            !openssl_lib.contains(removed),
+            "openssl-signer must withdraw the raw signing entry {removed}"
+        );
+    }
+    let openssl_task = fs::read_to_string(root.join("crates/plugins/openssl-signer/src/task.rs"))
+        .unwrap();
+    for required in [
+        "pub sign_message_flow {",
+        "pub struct SignMessageTask;",
+        "pub sign_digest_flow {",
+        "pub struct SignDigestTask;",
+    ] {
+        assert!(
+            openssl_task.contains(required),
+            "openssl-signer must own the single signing provider operation {required}"
+        );
+    }
+    let openssl_key_store =
+        fs::read_to_string(root.join("crates/plugins/openssl-signer/src/key_store.rs")).unwrap();
+    for removed in ["pub fn sign_message(&self", "pub fn sign_digest(&self"] {
+        assert!(
+            !openssl_key_store.contains(removed),
+            "openssl-signer key store must not keep the raw key signing method {removed}"
+        );
+    }
+    let signer_client = fs::read_to_string(root.join("crates/plugins/signer-client/src/client.rs"))
+        .unwrap();
+    for required in [
+        "get_identity_v1_flow {",
+        "sign_message_v1_flow {",
+        "get_identity_v2_flow {",
+        "sign_message_v2_flow {",
+    ] {
+        assert!(
+            signer_client.contains(required),
+            "signer-client must own the single sign socket exchange operation {required}"
+        );
+    }
     let mut files = Vec::new();
     collect_rs(&root.join("crates/host/cli/src"), &mut files);
     assert!(!files.is_empty());
