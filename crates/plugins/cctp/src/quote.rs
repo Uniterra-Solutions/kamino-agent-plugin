@@ -1,165 +1,18 @@
-//! Standard/Fast CCTP quote arithmetic: transfer amount, estimated protocol
-//! fee, fee bound, maximum debitable USDC, minimum received, Fast allowance
-//! gating and post-submit requested-versus-actual mode reporting.
+//! Standard/Fast CCTP protocol quote arithmetic: protocol fee, fee rate,
+//! Fast allowance gating and post-submit requested-versus-actual mode
+//! reporting. Amount/fee-bound, maximum-debit and minimum-received policy live
+//! in the bridge-transfer CheckProtocolAmount operation.
 
 use uniclaviger_data::bridge::{
-    BridgeFieldReason, BridgeMode, BridgeRoute, Fact, MAX_BRIDGE_USDC_BASE_UNITS, UnknownReason,
-    UnknownReasonCode, UsdcAmount, UsdcFee,
+    BridgeFieldReason, BridgeMode, BridgeRoute, Fact, UnknownReason, UnknownReasonCode,
+    UsdcAmount, UsdcFee,
 };
 
 use crate::constants;
 use crate::task::{
-    CctpAmountOutcome, CctpErrorCode, CctpFeeBps, CctpModeInput, CctpModeOutcome, CctpModeResult,
-    CctpQuoteInput, CctpQuoteOutcomeFields, CctpQuoteResultClass,
+    CctpErrorCode, CctpFeeBps, CctpModeInput, CctpModeOutcome, CctpModeResult, CctpQuoteInput,
+    CctpQuoteOutcomeFields, CctpQuoteResultClass,
 };
-
-/// Amount precheck result for a textual USDC input.
-pub(crate) struct AmountCheck {
-    pub(crate) amount: Option<UsdcAmount>,
-    pub(crate) base_units: Option<u64>,
-    pub(crate) error_code: Option<CctpErrorCode>,
-    pub(crate) missing_reason: Option<String>,
-}
-
-impl AmountCheck {
-    fn into_outcome(self) -> CctpAmountOutcome {
-        CctpAmountOutcome {
-            amount: self.amount,
-            base_units: self.base_units,
-            error_code: self.error_code,
-            missing_reason: self.missing_reason,
-        }
-    }
-}
-
-/// Accepted amount computation shared with the quote draft.
-pub(crate) fn check_amount(text: &str) -> AmountCheck {
-    if text.is_empty() {
-        return AmountCheck {
-            amount: None,
-            base_units: None,
-            error_code: Some(CctpErrorCode::InvalidAmount),
-            missing_reason: Some("amount must be canonical positive decimal".to_string()),
-        };
-    }
-    if text.starts_with('-') {
-        return AmountCheck {
-            amount: None,
-            base_units: None,
-            error_code: Some(CctpErrorCode::AmountNegative),
-            missing_reason: Some("amount must be canonical positive decimal".to_string()),
-        };
-    }
-    if text.starts_with('+') || text.chars().any(char::is_whitespace) {
-        return AmountCheck {
-            amount: None,
-            base_units: None,
-            error_code: Some(CctpErrorCode::InvalidAmount),
-            missing_reason: Some("amount must be canonical positive decimal".to_string()),
-        };
-    }
-    let mut parts = text.split('.');
-    let integer = parts.next().unwrap_or("");
-    let fraction = parts.next();
-    if parts.next().is_some()
-        || integer.is_empty()
-        || !integer.bytes().all(|byte| byte.is_ascii_digit())
-        || (integer.len() > 1 && integer.starts_with('0'))
-    {
-        return AmountCheck {
-            amount: None,
-            base_units: None,
-            error_code: Some(CctpErrorCode::InvalidAmount),
-            missing_reason: Some("amount must be canonical positive decimal".to_string()),
-        };
-    }
-    let fraction_text = match fraction {
-        None => "",
-        Some(value) => {
-            if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
-                return AmountCheck {
-                    amount: None,
-                    base_units: None,
-                    error_code: Some(CctpErrorCode::InvalidAmount),
-                    missing_reason: Some("amount must be canonical positive decimal".to_string()),
-                };
-            }
-            if value.len() > 6 {
-                return AmountCheck {
-                    amount: None,
-                    base_units: None,
-                    error_code: Some(CctpErrorCode::AmountOverPrecision),
-                    missing_reason: Some("more than 6 decimal places".to_string()),
-                };
-            }
-            value
-        }
-    };
-    let whole: u128 = match integer.parse() {
-        Ok(value) => value,
-        Err(_) => {
-            return AmountCheck {
-                amount: None,
-                base_units: None,
-                error_code: Some(CctpErrorCode::AmountAboveLimit),
-                missing_reason: Some("exceeds 10,000,000 USDC per-transfer limit".to_string()),
-            };
-        }
-    };
-    let mut fraction_units: u128 = 0;
-    for byte in fraction_text.bytes() {
-        fraction_units = fraction_units * 10 + u128::from(byte - b'0');
-    }
-    for _ in fraction_text.len()..6 {
-        fraction_units *= 10;
-    }
-    let Some(units) = whole
-        .checked_mul(1_000_000)
-        .and_then(|value| value.checked_add(fraction_units))
-    else {
-        return AmountCheck {
-            amount: None,
-            base_units: None,
-            error_code: Some(CctpErrorCode::AmountAboveLimit),
-            missing_reason: Some("exceeds 10,000,000 USDC per-transfer limit".to_string()),
-        };
-    };
-    if units == 0 {
-        return AmountCheck {
-            amount: None,
-            base_units: None,
-            error_code: Some(CctpErrorCode::AmountZero),
-            missing_reason: Some("amount must be greater than zero".to_string()),
-        };
-    }
-    if units > u128::from(MAX_BRIDGE_USDC_BASE_UNITS) {
-        return AmountCheck {
-            amount: None,
-            base_units: None,
-            error_code: Some(CctpErrorCode::AmountAboveLimit),
-            missing_reason: Some("exceeds 10,000,000 USDC per-transfer limit".to_string()),
-        };
-    }
-    let units = units as u64;
-    match UsdcAmount::new(units) {
-        Ok(amount) => AmountCheck {
-            amount: Some(amount),
-            base_units: Some(units),
-            error_code: None,
-            missing_reason: None,
-        },
-        Err(_) => AmountCheck {
-            amount: None,
-            base_units: None,
-            error_code: Some(CctpErrorCode::AmountAboveLimit),
-            missing_reason: Some("exceeds 10,000,000 USDC per-transfer limit".to_string()),
-        },
-    }
-}
-
-pub(crate) fn check_amount_outcome(text: &str) -> CctpAmountOutcome {
-    check_amount(text).into_outcome()
-}
 
 /// Build the post-submit mode result, rejecting unknown thresholds and
 /// non-positive net amounts while always reporting both requested and actual
@@ -246,12 +99,7 @@ pub(crate) struct QuoteDraft {
     pub(crate) mode: BridgeMode,
     pub(crate) protocol_fee: Fact<UsdcFee>,
     pub(crate) fee_bps: Option<CctpFeeBps>,
-    pub(crate) fee_bound: Option<UsdcFee>,
     pub(crate) protocol_fee_base_units: Option<u64>,
-    pub(crate) fee_bound_base_units: Option<u64>,
-    pub(crate) max_debit_base_units: Option<u64>,
-    pub(crate) min_received_base_units: Option<u64>,
-    pub(crate) net_received_base_units: Option<u64>,
     pub(crate) quoted_at: uniclaviger_data::shapes::Timestamp,
     pub(crate) error_code: Option<CctpErrorCode>,
     pub(crate) missing_reasons: Vec<BridgeFieldReason>,
@@ -277,12 +125,7 @@ impl QuoteDraft {
             mode: input.mode,
             protocol_fee,
             fee_bps,
-            fee_bound: None,
             protocol_fee_base_units: None,
-            fee_bound_base_units: None,
-            max_debit_base_units: None,
-            min_received_base_units: None,
-            net_received_base_units: None,
             quoted_at: input.quoted_at,
             error_code: None,
             missing_reasons: Vec::new(),
@@ -293,30 +136,15 @@ impl QuoteDraft {
     }
 }
 
-/// Compute one Standard/Fast quote from injected fee and allowance facts.
-/// Unknown fees are carried as `Fact::Unknown` and never replaced by zero.
+/// Compute one Standard/Fast protocol quote from injected fee and allowance
+/// facts. Unknown fees are carried as `Fact::Unknown` and never replaced by
+/// zero. Amount/fee-bound policy is answered by bridge-transfer
+/// CheckProtocolAmount.
 pub(crate) fn compute_quote(input: &CctpQuoteInput) -> QuoteDraft {
     if input.mode == BridgeMode::Standard {
         let fee = UsdcFee::ZERO;
         let mut draft = QuoteDraft::base(input, Fact::Known(fee));
         draft.protocol_fee_base_units = Some(0);
-        let fee_bound = input.fee_cap.unwrap_or(fee);
-        if fee_bound.base_units() >= input.amount.base_units() {
-            draft.missing_reasons.push(missing_reason(
-                "feeBound",
-                "fee bound must be less than the transfer amount",
-            ));
-            draft.error_code = Some(CctpErrorCode::InvalidFee);
-            draft.result_class = CctpQuoteResultClass::Refused;
-            return draft;
-        }
-        let max_debit = input.amount.base_units() + fee_bound.base_units();
-        let min_received = input.amount.base_units() - fee_bound.base_units();
-        draft.fee_bound = Some(fee_bound);
-        draft.fee_bound_base_units = Some(fee_bound.base_units());
-        draft.max_debit_base_units = Some(max_debit);
-        draft.min_received_base_units = Some(min_received);
-        draft.net_received_base_units = Some(input.amount.base_units());
         draft.result_class = CctpQuoteResultClass::Quoted;
         return draft;
     }
@@ -365,49 +193,6 @@ pub(crate) fn compute_quote(input: &CctpQuoteInput) -> QuoteDraft {
     };
     draft.protocol_fee = Fact::Known(fee);
     draft.protocol_fee_base_units = Some(fee_units);
-    if fee_units >= input.amount.base_units() {
-        draft.min_received_base_units = Some(0);
-        draft.net_received_base_units = Some(0);
-        let bound = input.fee_cap.unwrap_or(fee);
-        draft.fee_bound = Some(bound);
-        draft.fee_bound_base_units = Some(bound.base_units());
-        draft.max_debit_base_units = Some(input.amount.base_units() + bound.base_units());
-        draft.missing_reasons.push(missing_reason(
-            "netReceivedBaseUnits",
-            "net received must be greater than zero",
-        ));
-        draft.error_code = Some(CctpErrorCode::NetNotPositive);
-        draft.result_class = CctpQuoteResultClass::Refused;
-        return draft;
-    }
-    let net_received = input.amount.base_units() - fee_units;
-    let fee_bound = match input.fee_cap {
-        Some(cap) => {
-            if cap.base_units() < fee_units {
-                draft.fee_bound = Some(cap);
-                draft.fee_bound_base_units = Some(cap.base_units());
-                draft.max_debit_base_units = Some(input.amount.base_units() + cap.base_units());
-                draft.min_received_base_units = Some(net_received);
-                draft.net_received_base_units = Some(net_received);
-                draft.missing_reasons.push(missing_reason(
-                    "maxFeeBaseUnits",
-                    "fee bound is below quoted protocol fee",
-                ));
-                draft.error_code = Some(CctpErrorCode::FeeBoundBelowQuotedFee);
-                draft.result_class = CctpQuoteResultClass::Refused;
-                return draft;
-            }
-            cap
-        }
-        None => fee,
-    };
-    let max_debit = input.amount.base_units() + fee_bound.base_units();
-    let min_received = input.amount.base_units() - fee_bound.base_units();
-    draft.fee_bound = Some(fee_bound);
-    draft.fee_bound_base_units = Some(fee_bound.base_units());
-    draft.max_debit_base_units = Some(max_debit);
-    draft.min_received_base_units = Some(min_received);
-    draft.net_received_base_units = Some(net_received);
 
     match &input.fast_allowance {
         Fact::Known(allowance) => {
@@ -453,12 +238,7 @@ pub(crate) fn draft_to_fields(draft: QuoteDraft) -> CctpQuoteOutcomeFields {
         requested_mode: draft.mode,
         protocol_fee: draft.protocol_fee,
         fee_bps: draft.fee_bps,
-        fee_bound: draft.fee_bound,
         protocol_fee_base_units: draft.protocol_fee_base_units,
-        fee_bound_base_units: draft.fee_bound_base_units,
-        max_debit_base_units: draft.max_debit_base_units,
-        min_received_base_units: draft.min_received_base_units,
-        net_received_base_units: draft.net_received_base_units,
         quoted_at: draft.quoted_at,
         error_code: draft.error_code,
         missing_reasons: draft.missing_reasons,

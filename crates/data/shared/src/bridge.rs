@@ -1513,8 +1513,10 @@ impl TryFrom<RawSolanaRentEstimate> for SolanaRentEstimate {
 }
 
 data! {
-    /// Quote breakdown for one approved route and mode. All amounts are
-    /// checked; unknown fees carry a reason and are never filled with zero.
+    /// Quote breakdown for one approved route and mode. The quote owner
+    /// supplies the explicit maximum-debit and minimum-received facts; data
+    /// only records them. Unknown fees carry a reason and are never filled
+    /// with zero.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", try_from = "RawBridgeQuote")]
     pub struct BridgeQuote {
@@ -1541,6 +1543,8 @@ impl BridgeQuote {
         mode: BridgeMode,
         protocol_fee: Fact<UsdcFee>,
         fee_bound: UsdcFee,
+        max_debit: UsdcAmount,
+        min_received: UsdcAmount,
         source_native_fee: Fact<NativeFee>,
         destination_native_fee: Fact<NativeFee>,
         approve_cost: Fact<NativeFee>,
@@ -1549,23 +1553,6 @@ impl BridgeQuote {
     ) -> Result<Self, SafeError> {
         if quoted_at.as_millis() <= 0 {
             return Err(invalid("quote time must be positive"));
-        }
-        if fee_bound.base_units() >= amount.base_units() {
-            return Err(invalid("fee bound must be less than the transfer amount"));
-        }
-        let max_debit_units = amount
-            .base_units()
-            .checked_add(fee_bound.base_units())
-            .ok_or_else(|| invalid("maximum debit overflows"))?;
-        let max_debit = UsdcAmount::new(max_debit_units)
-            .map_err(|_| invalid("maximum debit exceeds the native USDC limit"))?;
-        let min_received_units = amount.base_units() - fee_bound.base_units();
-        let min_received = UsdcAmount::new(min_received_units)
-            .map_err(|_| invalid("minimum received amount must be positive"))?;
-        if let Fact::Known(fee) = &protocol_fee {
-            if fee.base_units() > fee_bound.base_units() {
-                return Err(invalid("estimated protocol fee exceeds the fee bound"));
-            }
         }
         if let Fact::Known(fee) = &source_native_fee {
             if fee.chain() != route.source() {
@@ -1668,22 +1655,20 @@ impl TryFrom<RawBridgeQuote> for BridgeQuote {
     type Error = SafeError;
 
     fn try_from(raw: RawBridgeQuote) -> Result<Self, Self::Error> {
-        let quote = Self::new(
+        Self::new(
             raw.route,
             raw.amount,
             raw.mode,
             raw.protocol_fee,
             raw.fee_bound,
+            raw.max_debit,
+            raw.min_received,
             raw.source_native_fee,
             raw.destination_native_fee,
             raw.approve_cost,
             raw.solana_rent,
             raw.quoted_at,
-        )?;
-        if raw.max_debit != quote.max_debit() || raw.min_received != quote.min_received() {
-            return Err(invalid("quote derived amounts disagree with the request"));
-        }
-        Ok(quote)
+        )
     }
 }
 
@@ -3162,9 +3147,6 @@ impl BridgeTransferRecord {
                 "recipient chain does not match the route destination",
             ));
         }
-        if fee_bound.base_units() >= amount.base_units() {
-            return Err(invalid("fee bound must be less than the transfer amount"));
-        }
         if updated_at.as_millis() <= 0 {
             return Err(invalid("transfer record update time must be positive"));
         }
@@ -3694,9 +3676,6 @@ impl BridgePreviewRecord {
             return Err(invalid(
                 "preview recipient does not match the route destination",
             ));
-        }
-        if fee_bound.base_units() >= amount.base_units() {
-            return Err(invalid("fee bound must be less than the transfer amount"));
         }
         match step {
             BridgeWriteStep::Approve => {

@@ -1,8 +1,9 @@
 //! CCTP V2 plugin task machines and declared public input/answer types.
 //!
-//! The plugin exposes four small task handles: protocol constants/amount
-//! precheck, quote computation, burn-message binding/proof checks and Iris
-//! attestation queries over an injected HTTP transport. It never builds or signs transactions,
+//! The plugin exposes four small task handles: protocol constants, protocol
+//! fee/rate quote computation, burn-message binding/proof checks and Iris
+//! attestation queries over an injected HTTP transport. Amount/fee-bound policy
+//! belongs to the bridge-transfer CheckProtocolAmount operation. It never builds or signs transactions,
 //! never broadcasts, never reads a clock directly and never depends on another
 //! plugin.
 
@@ -22,41 +23,38 @@ use crate::message;
 use crate::quote;
 
 machine! {
-    /// Standard/Fast quote state machine: fee resolution, allowance gate,
-    /// bound computation and terminal quote class. Route permission is answered
-    /// only by the bridge-transfer ListRoutes operation.
+    /// Standard/Fast protocol quote state machine: protocol fee resolution,
+    /// allowance gate and terminal quote class. Amount/fee-bound policy is
+    /// answered by the bridge-transfer CheckProtocolAmount operation; product
+    /// route permission is answered only by the bridge-transfer ListRoutes
+    /// operation.
     pub cctp_quote_flow {
         initial: Accepted;
-        states { Accepted, ResolvingFee, ComputingBounds, CheckingAllowance, Finalizing }
+        states { Accepted, ResolvingFee, CheckingAllowance, Finalizing }
         terminal {
             Quoted, Refused, FeeUnknown, FastAllowanceInsufficient, ReQuoteRequired
         }
         events {
             Begin,
-            StandardFee, FastFeeKnown, FastFeeUnknown,
-            StandardBoundsValid, BoundsValid, BoundsInvalid, FeeBoundInvalid,
-            NetNotPositive, AllowanceSufficient, AllowanceInsufficient,
-            AllowanceUnknown, Finalize, ReachQuoted, ReachRefused,
-            ReachFeeUnknown, ReachFastAllowanceInsufficient, ReachReQuoteRequired
+            StandardFee, StandardReady, FastFeeKnown, FastFeeUnknown, FeeInvalid,
+            AllowanceSufficient, AllowanceInsufficient, AllowanceUnknown,
+            Finalize, ReachQuoted, ReachRefused, ReachFeeUnknown,
+            ReachFastAllowanceInsufficient, ReachReQuoteRequired
         }
-        open { Accepted, ResolvingFee, ComputingBounds, CheckingAllowance, Finalizing }
+        open {}
         transitions {
             Accepted {
                 Begin => ResolvingFee,
             }
             ResolvingFee {
-                StandardFee => ComputingBounds,
-                FastFeeKnown => ComputingBounds,
+                StandardFee => CheckingAllowance,
+                FastFeeKnown => CheckingAllowance,
                 FastFeeUnknown => Finalizing,
-            }
-            ComputingBounds {
-                StandardBoundsValid => Finalizing,
-                BoundsValid => CheckingAllowance,
-                BoundsInvalid => Finalizing,
-                FeeBoundInvalid => Finalizing,
-                NetNotPositive => Finalizing,
+                FeeInvalid => Finalizing,
             }
             CheckingAllowance {
+                StandardReady => Finalizing,
+                FeeInvalid => Finalizing,
                 AllowanceSufficient => Finalizing,
                 AllowanceInsufficient => Finalizing,
                 AllowanceUnknown => Finalizing,
@@ -69,6 +67,12 @@ machine! {
                 ReachFastAllowanceInsufficient => FastAllowanceInsufficient,
                 ReachReQuoteRequired => ReQuoteRequired,
             }
+        }
+        reject {
+            Accepted { StandardFee, StandardReady, FastFeeKnown, FastFeeUnknown, FeeInvalid, AllowanceSufficient, AllowanceInsufficient, AllowanceUnknown, Finalize, ReachQuoted, ReachRefused, ReachFeeUnknown, ReachFastAllowanceInsufficient, ReachReQuoteRequired }
+            ResolvingFee { Begin, StandardReady, AllowanceSufficient, AllowanceInsufficient, AllowanceUnknown, Finalize, ReachQuoted, ReachRefused, ReachFeeUnknown, ReachFastAllowanceInsufficient, ReachReQuoteRequired }
+            CheckingAllowance { Begin, StandardFee, FastFeeKnown, FastFeeUnknown, Finalize, ReachQuoted, ReachRefused, ReachFeeUnknown, ReachFastAllowanceInsufficient, ReachReQuoteRequired }
+            Finalizing { Begin, StandardFee, StandardReady, FastFeeKnown, FastFeeUnknown, FeeInvalid, AllowanceSufficient, AllowanceInsufficient, AllowanceUnknown }
         }
     }
 }
@@ -168,11 +172,6 @@ pub enum CctpErrorCode {
     WrongAsset,
     WrongRecipient,
     AmountMismatch,
-    InvalidAmount,
-    AmountZero,
-    AmountNegative,
-    AmountOverPrecision,
-    AmountAboveLimit,
     InvalidFee,
     NetNotPositive,
     UnsupportedHookData,
@@ -182,7 +181,6 @@ pub enum CctpErrorCode {
     InvalidHex,
     MessageMismatch,
     ProtocolFeeUnknown,
-    FeeBoundBelowQuotedFee,
     FastAllowanceInsufficient,
     QuoteUnavailable,
     RequestedFastActualStandard,
@@ -208,11 +206,6 @@ impl CctpErrorCode {
             CctpErrorCode::WrongAsset => "WrongAsset",
             CctpErrorCode::WrongRecipient => "WrongRecipient",
             CctpErrorCode::AmountMismatch => "AmountMismatch",
-            CctpErrorCode::InvalidAmount => "InvalidAmount",
-            CctpErrorCode::AmountZero => "AmountZero",
-            CctpErrorCode::AmountNegative => "AmountNegative",
-            CctpErrorCode::AmountOverPrecision => "AmountOverPrecision",
-            CctpErrorCode::AmountAboveLimit => "AmountAboveLimit",
             CctpErrorCode::InvalidFee => "InvalidFee",
             CctpErrorCode::NetNotPositive => "NetNotPositive",
             CctpErrorCode::UnsupportedHookData => "UnsupportedHookData",
@@ -222,7 +215,6 @@ impl CctpErrorCode {
             CctpErrorCode::InvalidHex => "InvalidHex",
             CctpErrorCode::MessageMismatch => "MessageMismatch",
             CctpErrorCode::ProtocolFeeUnknown => "ProtocolFeeUnknown",
-            CctpErrorCode::FeeBoundBelowQuotedFee => "FeeBoundBelowQuotedFee",
             CctpErrorCode::FastAllowanceInsufficient => "FastAllowanceInsufficient",
             CctpErrorCode::QuoteUnavailable => "QuoteUnavailable",
             CctpErrorCode::RequestedFastActualStandard => "RequestedFastActualStandard",
@@ -248,15 +240,6 @@ impl fmt::Display for CctpErrorCode {
 }
 
 impl std::error::Error for CctpErrorCode {}
-
-/// Checked textual USDC amount answer.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CctpAmountOutcome {
-    pub amount: Option<UsdcAmount>,
-    pub base_units: Option<u64>,
-    pub error_code: Option<CctpErrorCode>,
-    pub missing_reason: Option<String>,
-}
 
 /// Exact fee percentage in basis points (decimal string such as `1` or `1.4`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -427,7 +410,6 @@ pub struct CctpQuoteInput {
     pub mode: BridgeMode,
     pub fee_bps: Fact<CctpFeeBps>,
     pub fast_allowance: Fact<CctpUsdcAllowance>,
-    pub fee_cap: Option<UsdcFee>,
     pub quoted_at: Timestamp,
 }
 
@@ -475,12 +457,7 @@ pub(crate) struct CctpQuoteOutcomeFields {
     pub(crate) requested_mode: BridgeMode,
     pub(crate) protocol_fee: Fact<UsdcFee>,
     pub(crate) fee_bps: Option<CctpFeeBps>,
-    pub(crate) fee_bound: Option<UsdcFee>,
     pub(crate) protocol_fee_base_units: Option<u64>,
-    pub(crate) fee_bound_base_units: Option<u64>,
-    pub(crate) max_debit_base_units: Option<u64>,
-    pub(crate) min_received_base_units: Option<u64>,
-    pub(crate) net_received_base_units: Option<u64>,
     pub(crate) quoted_at: Timestamp,
     pub(crate) error_code: Option<CctpErrorCode>,
     pub(crate) missing_reasons: Vec<BridgeFieldReason>,
@@ -501,12 +478,7 @@ pub struct CctpQuoteOutcome {
     pub requested_mode: BridgeMode,
     pub protocol_fee: Fact<UsdcFee>,
     pub fee_bps: Option<CctpFeeBps>,
-    pub fee_bound: Option<UsdcFee>,
     pub protocol_fee_base_units: Option<u64>,
-    pub fee_bound_base_units: Option<u64>,
-    pub max_debit_base_units: Option<u64>,
-    pub min_received_base_units: Option<u64>,
-    pub net_received_base_units: Option<u64>,
     pub quoted_at: Timestamp,
     pub error_code: Option<CctpErrorCode>,
     pub missing_reasons: Vec<BridgeFieldReason>,
@@ -870,8 +842,9 @@ pub struct IrisAttestationOutcome {
     pub diagnostic: Option<IrisDiagnostic>,
 }
 
-/// Protocol constants and burn-amount precheck task. Product route permission
-/// lives only in the bridge-transfer ListRoutes operation.
+/// Protocol constants task. Product route permission lives only in the
+/// bridge-transfer ListRoutes operation and amount/fee-bound policy lives only
+/// in the bridge-transfer CheckProtocolAmount operation.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CctpProtocolTask;
 
@@ -882,10 +855,6 @@ impl CctpProtocolTask {
 
     pub fn native_usdc(&self, chain: BridgeChain) -> NativeUsdcAsset {
         constants::native_usdc(chain)
-    }
-
-    pub fn check_amount(&self, text: &str) -> CctpAmountOutcome {
-        quote::check_amount_outcome(text)
     }
 }
 
@@ -910,12 +879,7 @@ impl CctpQuoteTask {
             requested_mode: fields.requested_mode,
             protocol_fee: fields.protocol_fee,
             fee_bps: fields.fee_bps,
-            fee_bound: fields.fee_bound,
             protocol_fee_base_units: fields.protocol_fee_base_units,
-            fee_bound_base_units: fields.fee_bound_base_units,
-            max_debit_base_units: fields.max_debit_base_units,
-            min_received_base_units: fields.min_received_base_units,
-            net_received_base_units: fields.net_received_base_units,
             quoted_at: fields.quoted_at,
             error_code: fields.error_code,
             missing_reasons: fields.missing_reasons,
@@ -1078,48 +1042,33 @@ fn advance_quote(
 fn drive_quote_flow(
     mode: BridgeMode,
     result_class: CctpQuoteResultClass,
-    error_code: Option<CctpErrorCode>,
+    _error_code: Option<CctpErrorCode>,
 ) -> cctp_quote_flow::State {
     let mut state = cctp_quote_flow::State::Accepted;
     state = advance_quote(state, cctp_quote_flow::Event::Begin);
     if mode == BridgeMode::Standard {
         state = advance_quote(state, cctp_quote_flow::Event::StandardFee);
         if result_class == CctpQuoteResultClass::Quoted {
-            state = advance_quote(state, cctp_quote_flow::Event::StandardBoundsValid);
+            state = advance_quote(state, cctp_quote_flow::Event::StandardReady);
         } else {
-            state = advance_quote(state, cctp_quote_flow::Event::BoundsInvalid);
+            state = advance_quote(state, cctp_quote_flow::Event::FeeInvalid);
         }
     } else if result_class == CctpQuoteResultClass::FeeUnknown {
         state = advance_quote(state, cctp_quote_flow::Event::FastFeeUnknown);
+    } else if result_class == CctpQuoteResultClass::Refused {
+        state = advance_quote(state, cctp_quote_flow::Event::FastFeeKnown);
+        state = advance_quote(state, cctp_quote_flow::Event::FeeInvalid);
     } else {
         state = advance_quote(state, cctp_quote_flow::Event::FastFeeKnown);
-        match result_class {
-            CctpQuoteResultClass::Quoted
-            | CctpQuoteResultClass::FastAllowanceInsufficient
-            | CctpQuoteResultClass::ReQuoteRequired => {
-                state = advance_quote(state, cctp_quote_flow::Event::BoundsValid);
-                state = match result_class {
-                    CctpQuoteResultClass::Quoted => {
-                        advance_quote(state, cctp_quote_flow::Event::AllowanceSufficient)
-                    }
-                    CctpQuoteResultClass::FastAllowanceInsufficient => {
-                        advance_quote(state, cctp_quote_flow::Event::AllowanceInsufficient)
-                    }
-                    _ => advance_quote(state, cctp_quote_flow::Event::AllowanceUnknown),
-                };
+        state = match result_class {
+            CctpQuoteResultClass::Quoted => {
+                advance_quote(state, cctp_quote_flow::Event::AllowanceSufficient)
             }
-            CctpQuoteResultClass::Refused => {
-                let event = match error_code {
-                    Some(CctpErrorCode::NetNotPositive) => cctp_quote_flow::Event::NetNotPositive,
-                    Some(CctpErrorCode::FeeBoundBelowQuotedFee) => {
-                        cctp_quote_flow::Event::FeeBoundInvalid
-                    }
-                    _ => cctp_quote_flow::Event::BoundsInvalid,
-                };
-                state = advance_quote(state, event);
+            CctpQuoteResultClass::FastAllowanceInsufficient => {
+                advance_quote(state, cctp_quote_flow::Event::AllowanceInsufficient)
             }
-            CctpQuoteResultClass::FeeUnknown => unreachable!(),
-        }
+            _ => advance_quote(state, cctp_quote_flow::Event::AllowanceUnknown),
+        };
     }
     state = advance_quote(state, cctp_quote_flow::Event::Finalize);
     let reach = match result_class {
