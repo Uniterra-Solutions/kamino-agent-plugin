@@ -951,3 +951,34 @@ fn bridge_preview_nonce_and_evm_nonce_request_have_single_runtime_entries() {
     assert!(!position_cli.contains("std::process::id"));
     assert!(!position_cli.contains("format!(\"{value:032x}\")"));
 }
+
+#[test]
+fn approve_write_step_and_broadcast_operations_own_host_boundaries() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/host");
+    let bridge = std::fs::read_to_string(root.join("bridge.rs")).unwrap();
+    let write = std::fs::read_to_string(root.join("bridge_write.rs")).unwrap();
+    assert!(bridge.contains("fn submit_raw_task<'a>("));
+    assert!(bridge.contains("SubmitRawTask::new("));
+    assert!(write.contains("ApproveTask::new("));
+    assert!(write.contains("simulate_approve_task("));
+    assert!(write.contains("execute_task_with_ops("));
+    assert!(write.contains("&ApproveStepOps"));
+    assert!(write.contains("&BurnStepOps"));
+    assert!(write.contains("&ReceiveStepOps"));
+    assert!(write.contains("SendFrozenTask::new("));
+    assert!(write.contains("QuerySignatureTask::new("));
+    assert!(write.contains("task.resimulation_failed("));
+    for removed in [
+        "fn reverted_receipt(",
+        "fn reissued_preview_report(",
+        "match step {",
+        "match rstep",
+        "match bstep",
+        "step == BridgeWriteStep::",
+    ] {
+        assert!(
+            !write.contains(removed),
+            "bridge_write must not keep cross-step Host switch or re-judgement: {removed}"
+        );
+    }
+}

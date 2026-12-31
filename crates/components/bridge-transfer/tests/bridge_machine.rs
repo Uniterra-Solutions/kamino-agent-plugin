@@ -8,17 +8,18 @@ use std::path::Path;
 
 use uniclaviger_component_bridge_transfer::task::ClaimStepPreviewAnswer;
 use uniclaviger_component_bridge_transfer::{
-    BridgeAttestationSession, BridgeCandidateSelection, BridgeExecutionAuthority,
-    BridgeRequestMode, BridgeResumeAction, BridgeResumePlan, BridgeStepBinding, BridgeStepPreview,
-    BridgeTaskRequirement, BridgeTaskStep, BridgeTransferTask, CheckProtocolAmountInput,
+    ApproveInput, ApproveOutcome, ApproveTask, BridgeAttestationSession, BridgeCandidateSelection,
+    BridgeExecutionAuthority, BridgeRequestMode, BridgeResumeAction, BridgeResumePlan,
+    BridgeStepBinding, BridgeStepPreview, BridgeTaskRequirement, BridgeTaskStep, BridgeTransferTask,
+    CheckProtocolAmountInput,
     CheckProtocolAmountTask, ListRoutesInput, ListRoutesOutcome, ListRoutesTask,
     PrepareRecipientFact, PrepareTransferAllowanceFact, PrepareTransferApproval,
     PrepareTransferQuoteFact, PrepareTransferRecipientInput, PrepareTransferStep,
     PrepareTransferTask, QuoteTransferCosts, QuoteTransferFailure, QuoteTransferInput,
     QuoteTransferOutcome, QuoteTransferStep, QuoteTransferTask, StepDigestInput, StepDigestTask,
-    bridge_attestation_flow, bridge_step_execution_flow, bridge_step_simulation_flow,
-    check_protocol_amount_flow, list_routes_flow, prepare_transfer_flow, quote_transfer_flow,
-    resolve_evidence_flow, step_digest_flow,
+    approve_flow, bridge_attestation_flow, bridge_step_execution_flow,
+    bridge_step_simulation_flow, check_protocol_amount_flow, list_routes_flow,
+    prepare_transfer_flow, quote_transfer_flow, resolve_evidence_flow, step_digest_flow,
 };
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::shapes::{MintId, RequestId, Revision, Slot, Timestamp, WalletAddress};
@@ -593,6 +594,7 @@ fn every_machine_has_full_cells_and_bounded_reachable_paths() {
         &prepare_transfer_flow::SPEC,
         &resolve_evidence_flow::SPEC,
         &step_digest_flow::SPEC,
+        &approve_flow::SPEC,
         &bridge_step_simulation_flow::SPEC,
         &bridge_step_execution_flow::SPEC,
         &bridge_attestation_flow::SPEC,
@@ -801,6 +803,46 @@ fn every_machine_has_full_cells_and_bounded_reachable_paths() {
     );
     assert_eq!(
         step_digest_flow::State::Classifying.step(step_digest_flow::Event::Begin),
+        None
+    );
+
+    assert_eq!(
+        bounded_walk(
+            approve_flow::Event::ALL,
+            approve_flow::State::Requested,
+            3,
+            &|state, event| state.step(event),
+        ),
+        approve_flow::Event::ALL.len().pow(3)
+    );
+    for terminal in [
+        approve_flow::State::Intent,
+        approve_flow::State::Skipped,
+        approve_flow::State::Preview,
+        approve_flow::State::Execute,
+        approve_flow::State::Reissue,
+        approve_flow::State::Report,
+        approve_flow::State::Refused,
+    ] {
+        for event in approve_flow::Event::ALL {
+            assert_eq!(terminal.step(*event), None);
+        }
+    }
+    assert_eq!(
+        reachable_count(
+            approve_flow::State::Requested,
+            approve_flow::State::ALL,
+            approve_flow::Event::ALL,
+            |state, event| state.step(event),
+        ),
+        approve_flow::State::ALL.len()
+    );
+    assert_eq!(
+        approve_flow::State::Requested.step(approve_flow::Event::Intent),
+        None
+    );
+    assert_eq!(
+        approve_flow::State::Classifying.step(approve_flow::Event::Begin),
         None
     );
 
@@ -3717,4 +3759,150 @@ fn quote_transfer_owns_standard_fast_modes_unknown_costs_capacity_and_matches_qu
             _ => {}
         }
     }
+}
+
+#[test]
+fn approve_operation_owns_intent_skip_gate_and_reissue_report() {
+    let route = eth_to_sol();
+    let base = approve_ready_record();
+    let task = ApproveTask::new();
+    let record = task
+        .run(ApproveInput::Intent {
+            transfer_id: base.transfer_id().clone(),
+            source_request_id: base.source_request_id().clone(),
+            route,
+            payer: base.payer().clone(),
+            recipient: base.recipient().clone(),
+            allowance: base.amount(),
+            now: Timestamp::from_millis(TIME),
+        })
+        .into_record()
+        .unwrap();
+    assert_eq!(record.status(), BridgeTransferStatus::ApproveSkipped);
+    assert_eq!(record.next_step(), BridgeNextStep::Burn);
+    assert_eq!(record.approve().state(), BridgeStepState::NotStarted);
+    assert_eq!(record.burn().state(), BridgeStepState::NotStarted);
+    assert_eq!(record.receive().state(), BridgeStepState::NotStarted);
+
+    let sol_source = BridgeRoute::new(
+        BridgeChain::SolanaMainnetBeta,
+        BridgeChain::EthereumMainnet,
+    );
+    let refused = task.run(ApproveInput::Intent {
+        transfer_id: base.transfer_id().clone(),
+        source_request_id: base.source_request_id().clone(),
+        route: sol_source,
+        payer: ChainAccountAddress::solana(sol(0x12)),
+        recipient: base.recipient().clone(),
+        allowance: base.amount(),
+        now: Timestamp::from_millis(TIME),
+    });
+    assert_eq!(refused.terminal_state(), approve_flow::State::Refused);
+    assert_eq!(
+        refused.into_record().unwrap_err().code(),
+        BridgeErrorCode::InvalidInput
+    );
+
+    let skipped = task.run(ApproveInput::Allowance {
+        record: &base,
+        step_account: &base.payer().clone(),
+        sufficient: true,
+        now: Timestamp::from_millis(TIME + 1),
+    });
+    let report = match skipped {
+        ApproveOutcome::Skipped(report) => report,
+        other => panic!("unexpected {other:?}"),
+    };
+    assert_eq!(report.step_result(), BridgeStepResult::Completed);
+    assert_eq!(report.submitted(), SubmittedState::False);
+    assert_eq!(report.transfer_status(), BridgeTransferStatus::ApproveSkipped);
+    assert_eq!(report.next_step(), Some(BridgeNextStep::Burn));
+    assert!(report.confirmation_digest().is_none());
+    assert!(report.expires_at().is_none());
+    assert_eq!(
+        report.warnings(),
+        &["approval skipped: existing allowance covers the requested amount".to_string()]
+    );
+    assert!(report.missing_reasons().iter().any(|reason| {
+        reason.field() == "confirmationDigest"
+            && reason.reason() == "approval skipped; no preview digest is issued"
+    }));
+    assert!(report.missing_reasons().iter().any(|reason| {
+        reason.field() == "expiresAt"
+            && reason.reason() == "approval skipped; no preview expiry is issued"
+    }));
+
+    let payer = base.payer().clone();
+    let preview = task
+        .run(ApproveInput::Allowance {
+            record: &base,
+            step_account: &payer,
+            sufficient: false,
+            now: Timestamp::from_millis(TIME + 2),
+        })
+        .into_preview_task()
+        .unwrap();
+    assert_eq!(preview.step_kind(), BridgeWriteStep::Approve);
+    assert_eq!(preview.request_mode(), BridgeRequestMode::Simulate);
+
+    let digest = BridgeDigest::from_bytes([7; 32]);
+    let execute = task
+        .run(ApproveInput::Gate {
+            record: &base,
+            step_account: &payer,
+            digest,
+            replaceable: false,
+        })
+        .into_gate_task()
+        .unwrap();
+    assert!(matches!(execute, uniclaviger_component_bridge_transfer::ApproveGateTask::Execute(_)));
+
+    let simulated = make_record(
+        route,
+        "transfer-approve-001",
+        "request-approve-001",
+        base.payer().clone(),
+        base.recipient().clone(),
+        base.amount(),
+        BridgeMode::Standard,
+        fee_bound(),
+        BridgeTransferStatus::ApproveSimulated,
+        BridgeNextStep::Approve,
+        None,
+        None,
+        None,
+        step_record(
+            BridgeWriteStep::Approve,
+            BridgeStepState::Simulated,
+            None,
+            Some(BridgeDigest::from_bytes([8; 32])),
+        ),
+        not_started(BridgeWriteStep::Burn),
+        not_started(BridgeWriteStep::Receive),
+    );
+    let reissue = task
+        .run(ApproveInput::Gate {
+            record: &simulated,
+            step_account: &payer,
+            digest,
+            replaceable: true,
+        })
+        .into_gate_task()
+        .unwrap();
+    assert!(matches!(reissue, uniclaviger_component_bridge_transfer::ApproveGateTask::Reissue(_)));
+
+    let reissued = task
+        .run(ApproveInput::ReissueReport {
+            fresh: report,
+            old_digest: digest,
+        })
+        .into_report()
+        .unwrap();
+    assert_eq!(reissued.step_result(), BridgeStepResult::NeedsPreview);
+    assert_eq!(reissued.submitted(), SubmittedState::False);
+    assert_eq!(
+        reissued.error().unwrap().code(),
+        BridgeErrorCode::ConfirmationDigestMismatch
+    );
+    assert_eq!(reissued.next_step(), Some(BridgeNextStep::Burn));
 }

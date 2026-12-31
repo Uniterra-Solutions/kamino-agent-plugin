@@ -63,6 +63,7 @@ pub use status::{
     resolve_evidence_flow,
 };
 pub use task::{
-    BridgeTaskRequirement, BridgeTaskStep, BridgeTransferTask, bridge_step_execution_flow,
+    ApproveGateTask, ApproveInput, ApproveOutcome, ApproveTask, BridgeTaskRequirement,
+    BridgeTaskStep, BridgeTransferTask, approve_flow, bridge_step_execution_flow,
     bridge_step_simulation_flow,
 };

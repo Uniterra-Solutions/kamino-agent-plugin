@@ -10,11 +10,12 @@
 use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::position::{PositionAccountSnapshot, SimulationReceipt};
 use uniclaviger_data::shapes::Slot;
-use uniclaviger_data::write::{MessageDigest, SimulationOutcome, UnsignedMessage};
+use uniclaviger_data::write::{MessageDigest, SignatureBytes, SimulationOutcome, SignedTransaction, UnsignedMessage};
 use uniclaviger_kernel::machine;
 
 use crate::{
-    Blockhash, FeeQuote, RentExemption, SolanaRpcTransport, TxSubmitConfig, TxSubmitError,
+    Blockhash, FeeQuote, RentExemption, SendOutcome, SignatureStatuses, SolanaRpcTransport,
+    TxSubmitConfig, TxSubmitError,
 };
 
 machine! {
@@ -107,6 +108,62 @@ machine! {
                 DecodeFailed, HttpRateLimited, HttpServerFailed, HttpRefused,
                 TransportTimeout, TransportFailed, TransportReset
             }
+        }
+    }
+}
+
+machine! {
+    /// SendFrozen operation: one mainnet sendTransaction exchange of the exact
+    /// frozen signed transaction. It never retries, resends, rebuilds bytes or
+    /// decides Host resend budgets. Every other cell is an explicit reject
+    /// returning `None`.
+    pub send_frozen_flow {
+        initial: Requested;
+        states { Requested, Sending }
+        terminal { Accepted, DuplicateAccepted, Rejected, ChainFailed }
+        events { Begin, Accepted, DuplicateAccepted, Rejected, Failed }
+        open {}
+        transitions {
+            Requested {
+                Begin => Sending,
+            }
+            Sending {
+                Accepted => Accepted,
+                DuplicateAccepted => DuplicateAccepted,
+                Rejected => Rejected,
+                Failed => ChainFailed,
+            }
+        }
+        reject {
+            Requested { Accepted, DuplicateAccepted, Rejected, Failed }
+            Sending { Begin }
+        }
+    }
+}
+
+machine! {
+    /// QuerySignature operation: one mainnet getSignatureStatuses exchange for
+    /// the supplied signatures preserving answer order. It never retries,
+    /// polls, backs off or classifies delivery scheduling. Every other cell is
+    /// an explicit reject returning `None`.
+    pub query_signature_flow {
+        initial: Requested;
+        states { Requested, Querying }
+        terminal { Queried, ChainFailed }
+        events { Begin, Queried, Failed }
+        open {}
+        transitions {
+            Requested {
+                Begin => Querying,
+            }
+            Querying {
+                Queried => Queried,
+                Failed => ChainFailed,
+            }
+        }
+        reject {
+            Requested { Queried, Failed }
+            Querying { Begin }
         }
     }
 }
@@ -250,6 +307,160 @@ impl<'a> ReadBlockhashTask<'a> {
     /// Execute one ReadBlockhash operation through its declared state machine.
     pub fn run(&self, request: &ReadBlockhashRequest) -> ReadBlockhashOutcome {
         crate::rpc::read_blockhash(self.transport, self.config, request.min_context_slot)
+    }
+}
+
+/// Outcome of one SendFrozen operation with unchanged result classification
+/// and bounded raw diagnostic for the Host projection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SendFrozenOutcome {
+    pub terminal: send_frozen_flow::State,
+    pub result_class: TxSubmitResultClass,
+    pub result: Option<SendOutcome>,
+    pub error: Option<TxSubmitError>,
+    pub diagnostic: Option<SimulationDiagnostic>,
+}
+
+impl SendFrozenOutcome {
+    pub fn into_result(self) -> Result<SendOutcome, TxSubmitError> {
+        match (self.result, self.error) {
+            (Some(result), _) => Ok(result),
+            (None, Some(error)) => Err(error),
+            (None, None) => Err(TxSubmitError::MalformedResponse),
+        }
+    }
+}
+
+/// The single public SendFrozen operation handle: one closed machine sends the
+/// exact frozen signed transaction once.
+pub struct SendFrozenTask<'a> {
+    transport: &'a dyn SolanaRpcTransport,
+    config: &'a TxSubmitConfig,
+}
+
+impl<'a> SendFrozenTask<'a> {
+    pub fn new(transport: &'a dyn SolanaRpcTransport, config: &'a TxSubmitConfig) -> Self {
+        Self { transport, config }
+    }
+
+    pub fn run(&self, signed: &SignedTransaction) -> SendFrozenOutcome {
+        let state = send_frozen_flow::State::Requested
+            .step(send_frozen_flow::Event::Begin)
+            .expect("send_frozen_flow accepts Begin from Requested");
+        let commitment = self.config.commitment();
+        let signed_for_build = signed.clone();
+        let signed_for_parse = signed.clone();
+        let outcome = crate::rpc::call_send(
+            self.transport,
+            self.config,
+            move || {
+                Ok((
+                    "sendTransaction",
+                    crate::rpc::send_params(&signed_for_build, commitment),
+                ))
+            },
+            move |root| crate::rpc::parse_send(root, &signed_for_parse),
+        );
+        let (event, terminal) = match outcome.result {
+            Some(SendOutcome::Accepted { .. }) => (
+                send_frozen_flow::Event::Accepted,
+                send_frozen_flow::State::Accepted,
+            ),
+            Some(SendOutcome::DuplicateAccepted { .. }) => (
+                send_frozen_flow::Event::DuplicateAccepted,
+                send_frozen_flow::State::DuplicateAccepted,
+            ),
+            Some(SendOutcome::Rejected { .. }) => (
+                send_frozen_flow::Event::Rejected,
+                send_frozen_flow::State::Rejected,
+            ),
+            None => (
+                send_frozen_flow::Event::Failed,
+                send_frozen_flow::State::ChainFailed,
+            ),
+        };
+        let terminal_state = state
+            .step(event)
+            .expect("send_frozen_flow declares the classified terminal");
+        debug_assert_eq!(terminal_state, terminal);
+        SendFrozenOutcome {
+            terminal,
+            result_class: outcome.result_class,
+            result: outcome.result,
+            error: outcome.error,
+            diagnostic: outcome.diagnostic,
+        }
+    }
+}
+
+/// Outcome of one QuerySignature operation with unchanged result
+/// classification and bounded raw diagnostic for the Host projection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuerySignatureOutcome {
+    pub terminal: query_signature_flow::State,
+    pub result_class: TxSubmitResultClass,
+    pub result: Option<SignatureStatuses>,
+    pub error: Option<TxSubmitError>,
+    pub diagnostic: Option<SimulationDiagnostic>,
+}
+
+impl QuerySignatureOutcome {
+    pub fn into_result(self) -> Result<SignatureStatuses, TxSubmitError> {
+        match (self.result, self.error) {
+            (Some(result), _) => Ok(result),
+            (None, Some(error)) => Err(error),
+            (None, None) => Err(TxSubmitError::MalformedResponse),
+        }
+    }
+}
+
+/// The single public QuerySignature operation handle: one closed machine reads
+/// signature statuses for the supplied signatures once.
+pub struct QuerySignatureTask<'a> {
+    transport: &'a dyn SolanaRpcTransport,
+    config: &'a TxSubmitConfig,
+}
+
+impl<'a> QuerySignatureTask<'a> {
+    pub fn new(transport: &'a dyn SolanaRpcTransport, config: &'a TxSubmitConfig) -> Self {
+        Self { transport, config }
+    }
+
+    pub fn run(&self, signatures: &[SignatureBytes]) -> QuerySignatureOutcome {
+        let state = query_signature_flow::State::Requested
+            .step(query_signature_flow::Event::Begin)
+            .expect("query_signature_flow accepts Begin from Requested");
+        let expected = signatures.len();
+        let outcome = crate::rpc::call(
+            self.transport,
+            self.config,
+            move || {
+                if signatures.is_empty() || signatures.len() > 256 {
+                    return Err(TxSubmitError::InvalidRequest);
+                }
+                Ok((
+                    "getSignatureStatuses",
+                    crate::rpc::signature_statuses_params(signatures),
+                ))
+            },
+            move |root| crate::rpc::parse_signature_statuses(root, expected),
+        );
+        let (event, terminal) = if outcome.result.is_some() {
+            (query_signature_flow::Event::Queried, query_signature_flow::State::Queried)
+        } else {
+            (query_signature_flow::Event::Failed, query_signature_flow::State::ChainFailed)
+        };
+        let terminal_state = state
+            .step(event)
+            .expect("query_signature_flow declares the classified terminal");
+        debug_assert_eq!(terminal_state, terminal);
+        QuerySignatureOutcome {
+            terminal,
+            result_class: outcome.result_class,
+            result: outcome.result,
+            error: outcome.error,
+            diagnostic: outcome.diagnostic,
+        }
     }
 }
 

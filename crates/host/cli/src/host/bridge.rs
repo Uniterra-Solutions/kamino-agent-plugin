@@ -27,12 +27,13 @@ use uniclaviger_data::signer::{
 };
 use uniclaviger_evm::{
     EstimateGasOutcome, EvmError, EvmErrorDetail, EvmOutcome, EvmResultClass, ReadAllowanceOutcome,
-    ReadFeeQuoteOutcome, ReadNonceOutcome, ReadReceiptOutcome, VerifyNetworkOutcome,
+    ReadFeeQuoteOutcome, ReadNonceOutcome, ReadReceiptOutcome, SubmitRawOutcome, SubmitRawTask,
+    VerifyNetworkOutcome,
 };
 use uniclaviger_signer_client::{SignerClient, SignerClientError};
 use uniclaviger_store::{LegacyCleanupPermission, LocalStore};
 use uniclaviger_tx_submit::{
-    SendOutcome, SimulationDiagnostic, TxSubmitError, TxSubmitOutcome, TxSubmitResultClass,
+    SendFrozenOutcome, SendOutcome, SimulationDiagnostic, TxSubmitError, TxSubmitResultClass,
 };
 
 #[path = "bridge_read.rs"]
@@ -376,6 +377,7 @@ evm_outcome_info_impl!(ReadFeeQuoteOutcome, uniclaviger_evm::EvmFeeQuote);
 evm_outcome_info_impl!(EstimateGasOutcome, u64);
 evm_outcome_info_impl!(ReadAllowanceOutcome, uniclaviger_evm::AllowanceObservation);
 evm_outcome_info_impl!(ReadReceiptOutcome, uniclaviger_evm::EvmReceipt);
+evm_outcome_info_impl!(SubmitRawOutcome, uniclaviger_data::bridge::EvmTransactionHash);
 
 pub(crate) fn retry_evm_outcome(result_class: EvmResultClass) -> HostEvmRetry {
     match result_class {
@@ -456,6 +458,31 @@ pub struct BridgeDependencies<'a> {
     pub signer: &'a mut dyn BridgeSignerPort,
     pub config: BridgeRunConfig,
     pub solana_rpc_url: String,
+}
+
+/// Build the single profile-bound SubmitRaw operation over the selected
+/// EVM endpoint and transport; endpoint/profile binding stays in the adapter.
+pub(crate) fn submit_raw_task<'a>(
+    deps: &'a BridgeDependencies<'_>,
+    chain: BridgeChain,
+) -> Result<SubmitRawTask<'a>, BridgeError> {
+    let profile =
+        uniclaviger_evm::EvmProfile::select(chain).map_err(|error| evm_error(error, BridgeStage::Resolve))?;
+    let endpoint = deps.endpoints.evm(chain)?.clone();
+    let transport: &'a dyn uniclaviger_evm::EvmRpcTransport = match chain {
+        BridgeChain::EthereumMainnet => deps.ethereum_transport,
+        BridgeChain::ArbitrumOne => deps.arbitrum_transport,
+        BridgeChain::SolanaMainnetBeta => {
+            return Err(bridge_error(
+                BridgeErrorCode::UnsupportedRoute,
+                BridgeStage::Resolve,
+                false,
+                "select an approved EVM profile",
+            ));
+        }
+    };
+    SubmitRawTask::new(transport, profile, endpoint)
+        .map_err(|error| evm_error(error, BridgeStage::Resolve))
 }
 
 /// One Iris attestation read through the single Host runtime entry point.
@@ -901,7 +928,7 @@ pub(crate) fn bridge_evm_diagnostics<O: EvmOutcomeInfo + ?Sized>(
 }
 
 pub(crate) fn bridge_submit_solana_diagnostics(
-    outcome: &TxSubmitOutcome<SendOutcome>,
+    outcome: &SendFrozenOutcome,
 ) -> Option<BridgeSimulationDiagnostics> {
     use BridgeSimulationDiagnosticCategory as C;
     let raw = outcome.diagnostic.as_ref();
