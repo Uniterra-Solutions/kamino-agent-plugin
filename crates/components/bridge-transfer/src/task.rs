@@ -15,7 +15,10 @@ use uniclaviger_data::bridge::*;
 use uniclaviger_data::shapes::{Revision, Timestamp};
 use uniclaviger_data::signer::{SignatureScheme, SignerKeySlot};
 
-use crate::digest::{BridgeStepBinding, BridgeStepPreview, verify_record_payload};
+use crate::digest::{
+    BridgeStepBinding, BridgeStepPreview, StepDigestInput, StepDigestOutcome, StepDigestTask,
+    slot_and_scheme, step_chain,
+};
 use crate::policy::{
     BridgeExecutionAuthority, BridgeRequestMode, bridge_error, contract_violation,
 };
@@ -437,22 +440,6 @@ struct ReportParts {
     observed_at: Timestamp,
 }
 
-fn step_chain(route: BridgeRoute, step: BridgeWriteStep) -> BridgeChain {
-    match step {
-        BridgeWriteStep::Approve | BridgeWriteStep::Burn => route.source(),
-        BridgeWriteStep::Receive => route.destination(),
-    }
-}
-
-fn slot_and_scheme(chain: BridgeChain) -> (SignerKeySlot, SignatureScheme) {
-    let slot = if chain.evm_chain_id().is_some() {
-        SignerKeySlot::EvmEcdsa
-    } else {
-        SignerKeySlot::SolanaEd25519
-    };
-    (slot, slot.scheme())
-}
-
 fn command_for_step(step: BridgeWriteStep) -> BridgeCommand {
     match step {
         BridgeWriteStep::Approve => BridgeCommand::Approve,
@@ -724,6 +711,11 @@ impl BridgeTransferTask {
         self.step
     }
 
+    /// Step digest recorded on the current step record.
+    pub fn step_digest(&self) -> Option<BridgeDigest> {
+        self.current_step_record().step_digest()
+    }
+
     pub fn step_account(&self) -> &ChainAccountAddress {
         &self.step_account
     }
@@ -826,77 +818,25 @@ impl BridgeTransferTask {
         &self,
         message_id: Option<MessageId>,
     ) -> Result<BridgeStepBinding, BridgeError> {
-        let chain = step_chain(self.record.route(), self.step);
-        let (slot, scheme) = slot_and_scheme(chain);
-        BridgeStepBinding::new(
-            self.record.transfer_id().clone(),
-            self.record.source_request_id().clone(),
-            self.step,
-            self.record.route(),
-            self.record.payer().clone(),
-            self.step_account.clone(),
-            self.record.recipient().clone(),
-            self.record.amount(),
-            self.record.mode(),
-            self.record.fee_bound(),
-            message_id,
-            slot,
-            scheme,
-        )
+        StepDigestTask::new()
+            .run(StepDigestInput::BindRecord {
+                record: &self.record,
+                step: self.step,
+                step_account: &self.step_account,
+                message_id,
+            })
+            .into_binding()
     }
 
     fn validate_message_binding(&self, message_id: Option<MessageId>) -> Result<(), BridgeError> {
-        match self.step {
-            BridgeWriteStep::Approve => {
-                if message_id.is_some() {
-                    return Err(bridge_error(
-                        BridgeErrorCode::InvalidInput,
-                        BridgeStage::Preview,
-                        false,
-                        "approval previews must not bind a message identity",
-                    ));
-                }
-            }
-            BridgeWriteStep::Burn => {
-                if message_id.is_none() {
-                    return Err(bridge_error(
-                        BridgeErrorCode::MessageMismatch,
-                        BridgeStage::Preview,
-                        false,
-                        "burn previews require the simulated message identity",
-                    ));
-                }
-                if let Some(record_message) = self.record.message_id() {
-                    if message_id != Some(record_message) {
-                        return Err(bridge_error(
-                            BridgeErrorCode::MessageMismatch,
-                            BridgeStage::Confirm,
-                            false,
-                            "burn message identity differs from the recorded transfer message",
-                        ));
-                    }
-                }
-            }
-            BridgeWriteStep::Receive => {
-                let recorded = self.effective_message_id().ok_or_else(|| {
-                    bridge_error(
-                        BridgeErrorCode::MessageMismatch,
-                        BridgeStage::Receive,
-                        false,
-                        "receive requires the effective recorded message identity",
-                    )
-                })?;
-                if message_id != Some(recorded) {
-                    return Err(bridge_error(
-                        BridgeErrorCode::MessageMismatch,
-                        BridgeStage::Receive,
-                        false,
-                        "receive message identity must match the effective recorded message",
-                    ));
-                }
-            }
-        }
-        Ok(())
+        StepDigestTask::new()
+            .run(StepDigestInput::CheckMessageBinding {
+                step: self.step,
+                message_id,
+                recorded_message_id: self.record.message_id(),
+                effective_message_id: self.effective_message_id(),
+            })
+            .into_verified()
     }
 
     /// Binding for the current record, account and step chain. The signer slot
@@ -918,12 +858,14 @@ impl BridgeTransferTask {
         issued_at: Timestamp,
     ) -> Result<BridgeStepPreview, BridgeError> {
         let binding = self.preview_binding(message_id)?;
-        let expires_at = issued_at
-            .as_millis()
-            .checked_add(BRIDGE_PREVIEW_TTL_MILLIS)
-            .map(Timestamp::from_millis)
-            .ok_or_else(contract_violation)?;
-        BridgeStepPreview::build(binding, nonce, issued_at, expires_at)
+        StepDigestTask::new()
+            .run(StepDigestInput::BuildPreview {
+                binding,
+                nonce: nonce.to_string(),
+                issued_at,
+                expires_at: None,
+            })
+            .into_preview()
     }
 
     /// Attach one public, secret-free last-known fact (for example the
@@ -1182,15 +1124,15 @@ impl BridgeTransferTask {
         issued_at: Timestamp,
         now: Timestamp,
     ) -> bridge_step_execution_flow::Event {
-        if let Some(last) = self.last_clock {
-            if now.as_millis() < last.as_millis() {
-                return bridge_step_execution_flow::Event::ClockRegressed;
-            }
+        match StepDigestTask::new().run(StepDigestInput::ClassifyPreviewWindow {
+            issued_at,
+            now,
+            last_observed: self.last_clock,
+        }) {
+            StepDigestOutcome::ClockRegressed => bridge_step_execution_flow::Event::ClockRegressed,
+            StepDigestOutcome::Expired => bridge_step_execution_flow::Event::PreviewExpired,
+            _ => bridge_step_execution_flow::Event::PreviewExpired,
         }
-        if now.as_millis() < issued_at.as_millis() {
-            return bridge_step_execution_flow::Event::ClockRegressed;
-        }
-        bridge_step_execution_flow::Event::PreviewExpired
     }
 
     fn check_window(
@@ -1200,7 +1142,14 @@ impl BridgeTransferTask {
         now: Timestamp,
     ) -> Result<(), BridgeError> {
         let previous = self.previous_clock(now)?;
-        validate_preview_time(issued_at, expires_at, now, previous)?;
+        StepDigestTask::new()
+            .run(StepDigestInput::ValidatePreviewWindow {
+                issued_at,
+                expires_at,
+                now,
+                last_observed: previous,
+            })
+            .into_verified()?;
         self.set_clock(now);
         Ok(())
     }
@@ -1458,7 +1407,13 @@ impl BridgeTransferTask {
         self.advance_simulation(bridge_step_simulation_flow::Event::SimulationPassed)?;
         let (status, next_step) = simulated_status(self.step);
         self.update_simulated_pointer(preview.digest(), status, next_step, now)?;
-        let record = preview.record(Revision::INITIAL, BridgePreviewState::Available)?;
+        let record = StepDigestTask::new()
+            .run(StepDigestInput::RecordPreview {
+                preview: &preview,
+                revision: Revision::INITIAL,
+                state: BridgePreviewState::Available,
+            })
+            .into_record()?;
         self.preview_record = Some(record.clone());
         self.preview = Some(preview);
         self.usable_digest = None;
@@ -1513,18 +1468,7 @@ impl BridgeTransferTask {
         let Some(preview) = self.preview.clone() else {
             return Err(self.record_contract_error());
         };
-        if stored.digest() != preview.digest()
-            || stored.canonical_payload() != preview.canonical_payload()
-            || stored.step() != self.step
-            || stored.transfer_id() != self.record.transfer_id()
-            || stored.route() != self.record.route()
-            || stored.amount() != self.record.amount()
-            || stored.mode() != self.record.mode()
-            || stored.fee_bound() != self.record.fee_bound()
-            || stored.recipient() != self.record.recipient()
-            || stored.message_id() != preview.binding().message_id()
-            || *stored.state() != BridgePreviewState::Available
-        {
+        if *stored.state() != BridgePreviewState::Available {
             let error = bridge_error(
                 BridgeErrorCode::PreviewUnavailable,
                 BridgeStage::Store,
@@ -1533,7 +1477,15 @@ impl BridgeTransferTask {
             );
             return self.contract_error_with_finish(error, now);
         }
-        if let Err(error) = verify_record_payload(&stored) {
+        if let Err(error) = StepDigestTask::new()
+            .run(StepDigestInput::VerifyStoredPreview {
+                record: &stored,
+                expected: preview.binding(),
+                expected_digest: preview.digest(),
+                expected_payload: preview.canonical_payload(),
+            })
+            .into_verified()
+        {
             return self.contract_error_with_finish(error, now);
         }
         if let Err(error) = verify_preview_time(self, &preview, now) {
@@ -1740,6 +1692,38 @@ impl BridgeTransferTask {
         ))
     }
 
+    /// Reject a preview load when the durable preview record could not be
+    /// read. No synthetic preview record is fabricated; the execution flow
+    /// refuses with the digest owner's malformed-preview answer.
+    pub fn preview_load_failed(&mut self, now: Timestamp) -> Result<BridgeTaskStep, BridgeError> {
+        self.ensure_active()?;
+        if self.execution != bridge_step_execution_flow::State::LoadPreview
+            || self.requested_digest.is_none()
+        {
+            return Err(self.record_contract_error());
+        }
+        let _ = self.previous_clock(now)?;
+        let error = StepDigestTask::new()
+            .run(StepDigestInput::PreviewLoadUnavailable)
+            .into_verified()
+            .expect_err("preview load failure is always refused");
+        self.advance_execution(bridge_step_execution_flow::Event::PreviewRejected)?;
+        self.finish(ReportParts {
+            status: self.record.status(),
+            step_result: BridgeStepResult::NeedsPreview,
+            submitted: SubmittedState::False,
+            source_tx: None,
+            destination_tx: None,
+            message_id: self.effective_message_id(),
+            confirmation_digest: None,
+            expires_at: None,
+            next_step: self.record.next_step(),
+            error: Some(error),
+            warnings: Vec::new(),
+            observed_at: now,
+        })
+    }
+
     /// Load the original single-step preview record and validate its digest,
     /// payload, state, exact field binding and 300-second window. Any field
     /// change relative to the stored payload invalidates the old confirmation.
@@ -1805,28 +1789,6 @@ impl BridgeTransferTask {
                 observed_at: now,
             });
         }
-        if let Err(error) = verify_record_payload(&record) {
-            let event = if error.code() == BridgeErrorCode::ConfirmationExpired {
-                bridge_step_execution_flow::Event::PreviewExpired
-            } else {
-                bridge_step_execution_flow::Event::PreviewRejected
-            };
-            self.advance_execution(event)?;
-            return self.finish(ReportParts {
-                status: self.record.status(),
-                step_result: BridgeStepResult::NeedsPreview,
-                submitted: SubmittedState::False,
-                source_tx: None,
-                destination_tx: None,
-                message_id: self.effective_message_id(),
-                confirmation_digest: None,
-                expires_at: None,
-                next_step: self.record.next_step(),
-                error: Some(error),
-                warnings: Vec::new(),
-                observed_at: now,
-            });
-        }
         let message_id = match self.step {
             BridgeWriteStep::Approve => None,
             BridgeWriteStep::Burn => record.message_id(),
@@ -1879,25 +1841,19 @@ impl BridgeTransferTask {
                 });
             }
         };
-        let recomputed = crate::digest::canonical_payload(
-            &expected,
-            record.nonce(),
-            record.issued_at(),
-            record.expires_at(),
-        );
-        let payload_matches = match recomputed {
-            Ok(payload) => payload == record.canonical_payload(),
-            Err(_) => false,
-        };
-        if !payload_matches
-            || record.route() != self.record.route()
-            || record.amount() != self.record.amount()
-            || record.mode() != self.record.mode()
-            || record.fee_bound() != self.record.fee_bound()
-            || record.recipient() != self.record.recipient()
-            || record.source_request_id() != self.record.source_request_id()
+        if let Err(error) = StepDigestTask::new()
+            .run(StepDigestInput::VerifyPreview {
+                record: &record,
+                expected: &expected,
+            })
+            .into_verified()
         {
-            self.advance_execution(bridge_step_execution_flow::Event::PreviewRejected)?;
+            let event = if error.code() == BridgeErrorCode::ConfirmationExpired {
+                bridge_step_execution_flow::Event::PreviewExpired
+            } else {
+                bridge_step_execution_flow::Event::PreviewRejected
+            };
+            self.advance_execution(event)?;
             return self.finish(ReportParts {
                 status: self.record.status(),
                 step_result: BridgeStepResult::NeedsPreview,
@@ -1908,18 +1864,19 @@ impl BridgeTransferTask {
                 confirmation_digest: None,
                 expires_at: None,
                 next_step: self.record.next_step(),
-                error: Some(bridge_error(
-                    BridgeErrorCode::ConfirmationDigestMismatch,
-                    BridgeStage::Confirm,
-                    false,
-                    "a bound field changed after preview; the old confirmation is invalid, re-simulate",
-                )),
+                error: Some(error),
                 warnings: Vec::new(),
                 observed_at: now,
             });
         }
-        if let Err(error) =
-            validate_preview_time(record.issued_at(), record.expires_at(), now, previous)
+        if let Err(error) = StepDigestTask::new()
+            .run(StepDigestInput::ValidatePreviewWindow {
+                issued_at: record.issued_at(),
+                expires_at: record.expires_at(),
+                now,
+                last_observed: previous,
+            })
+            .into_verified()
         {
             let event = if error.code() == BridgeErrorCode::ConfirmationExpired {
                 self.window_event(record.issued_at(), now)
@@ -2822,12 +2779,14 @@ fn verify_preview_time(
     if now.as_millis() <= 0 {
         return Err(contract_violation());
     }
-    validate_preview_time(
-        preview.issued_at(),
-        preview.expires_at(),
-        now,
-        task.last_clock,
-    )
+    StepDigestTask::new()
+        .run(StepDigestInput::ValidatePreviewWindow {
+            issued_at: preview.issued_at(),
+            expires_at: preview.expires_at(),
+            now,
+            last_observed: task.last_clock,
+        })
+        .into_verified()
 }
 
 /// Private inclusive measured-fee check owned by the bridge write-step task.
@@ -2838,71 +2797,6 @@ fn check_measured_fee(fee_bound: UsdcFee, measured: UsdcFee) -> Result<(), Bridg
             BridgeStage::Execute,
             false,
             "re-quote and reconfirm because the measured fee exceeds the confirmed fee bound",
-        ));
-    }
-    Ok(())
-}
-
-/// Private fixed 300000 ms preview window check owned by the bridge write-step
-/// task. The exact TTL is accepted; clock regression and `now >= expires_at`
-/// are refused.
-fn validate_preview_time(
-    issued_at: Timestamp,
-    expires_at: Timestamp,
-    now: Timestamp,
-    last_observed: Option<Timestamp>,
-) -> Result<(), BridgeError> {
-    if issued_at.as_millis() < 0 {
-        return Err(bridge_error(
-            BridgeErrorCode::PreviewUnavailable,
-            BridgeStage::Preview,
-            false,
-            "re-simulate with a positive issue timestamp",
-        ));
-    }
-    let expected = issued_at
-        .as_millis()
-        .checked_add(BRIDGE_PREVIEW_TTL_MILLIS)
-        .ok_or_else(|| {
-            bridge_error(
-                BridgeErrorCode::ConfirmationExpired,
-                BridgeStage::Confirm,
-                false,
-                "re-simulate because the preview expiry overflows",
-            )
-        })?;
-    if expires_at.as_millis() != expected {
-        return Err(bridge_error(
-            BridgeErrorCode::ConfirmationExpired,
-            BridgeStage::Confirm,
-            false,
-            "re-simulate because preview validity must be exactly 300000 ms",
-        ));
-    }
-    if let Some(last) = last_observed {
-        if now.as_millis() < last.as_millis() {
-            return Err(bridge_error(
-                BridgeErrorCode::ConfirmationExpired,
-                BridgeStage::Confirm,
-                false,
-                "clock moved backwards; reject the confirmation and re-simulate",
-            ));
-        }
-    }
-    if now.as_millis() < issued_at.as_millis() {
-        return Err(bridge_error(
-            BridgeErrorCode::ConfirmationExpired,
-            BridgeStage::Confirm,
-            false,
-            "clock is earlier than the preview issue time; re-simulate",
-        ));
-    }
-    if now.as_millis() >= expires_at.as_millis() {
-        return Err(bridge_error(
-            BridgeErrorCode::ConfirmationExpired,
-            BridgeStage::Confirm,
-            false,
-            "the 300000 ms preview window expired; re-simulate and reconfirm",
         ));
     }
     Ok(())
