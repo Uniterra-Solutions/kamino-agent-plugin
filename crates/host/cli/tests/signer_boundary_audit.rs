@@ -557,6 +557,8 @@ fn cli_binary_symbols_contain_no_key_parsing_control_or_signer_host_symbols() {
         "generate_event_account_key",
         "unlock_evm_key",
         "sign_evm_digest",
+        "DestroyKeyTask",
+        "destroy_key_flow",
     ] {
         assert!(
             !contains(forbidden),
@@ -588,7 +590,12 @@ fn signer_host_source_owns_both_slots_and_event_account_capability_while_cli_doe
         "with_evm_slot",
         "UnlockTask",
         "unlock_flow",
-        "lock_slot",
+        "LockTask",
+        "lock_flow",
+        "LockInput",
+        "LockOutcome",
+        "LockTarget",
+        "DestroyKeyTask",
         "slot_identity",
         "allocate_event_account",
         "sign_event_account",
@@ -599,6 +606,12 @@ fn signer_host_source_owns_both_slots_and_event_account_capability_while_cli_doe
         assert!(
             signer_engine.contains(token) || signer_server.contains(token),
             "Signer Host source missing dual-slot/event-account capability {token}"
+        );
+    }
+    for removed in ["lock_slot", "fn lock_runtime", "fn tick_runtime"] {
+        assert!(
+            !signer_engine.contains(removed),
+            "Signer Host engine must not keep the duplicate lock entry {removed}"
         );
     }
     let mut files = Vec::new();

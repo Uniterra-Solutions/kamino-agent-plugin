@@ -33,9 +33,9 @@ use uniclaviger_data::write::{
 };
 use uniclaviger_kernel::machine;
 use uniclaviger_openssl_signer::{
-    ControlResponse, EphemeralEventKey, InspectKeyTask, KeyFileSnapshot, OpenSslCapabilities,
-    PassphraseBytes, ProbeInput, ProbeTask, UnlockPrimaryOutcome, UnlockPrimaryTask,
-    UnlockSecondaryOutcome, UnlockSecondaryTask, UnlockedEvmKey, UnlockedKey,
+    DestroyKeyInput, DestroyKeyTask, EphemeralEventKey, InspectKeyTask, KeyFileSnapshot,
+    OpenSslCapabilities, PassphraseBytes, ProbeInput, ProbeTask, UnlockPrimaryOutcome,
+    UnlockPrimaryTask, UnlockSecondaryOutcome, UnlockSecondaryTask, UnlockedEvmKey, UnlockedKey,
     generate_event_account_key, sign_event_account_message, sign_evm_digest, sign_message,
     verify_message,
 };
@@ -437,6 +437,27 @@ impl<K> SlotRuntime<K> {
         self.failed_unlock_attempts = 0;
         self.cooldown_until_ms = None;
     }
+
+    fn due_lock_reason(
+        &self,
+        key_path: &std::path::Path,
+        now_ms: u64,
+    ) -> Option<LockReason> {
+        if !self.is_unlocked() {
+            return None;
+        }
+        match InspectKeyTask::new().inspect(key_path).into_result() {
+            Ok(current) if current == self.key_snapshot => {}
+            _ => return Some(LockReason::KeyFileChanged),
+        }
+        if self
+            .idle_deadline_ms
+            .is_some_and(|deadline| elapsed_deadline_reached(now_ms, deadline))
+        {
+            return Some(LockReason::IdleTimeout);
+        }
+        None
+    }
 }
 
 fn signer_state(state: signer_unlock_flow::State) -> SignerState {
@@ -487,56 +508,38 @@ fn before_elapsed_deadline(now_ms: u64, deadline_ms: u64) -> bool {
     now_ms < deadline_ms
 }
 
-fn lock_runtime<K>(
+fn lock_state_event(reason: LockReason) -> signer_unlock_flow::Event {
+    match reason {
+        LockReason::Explicit => signer_unlock_flow::Event::Lock,
+        LockReason::IdleTimeout => signer_unlock_flow::Event::IdleTimeout,
+        LockReason::ProcessEnd => signer_unlock_flow::Event::ProcessEnd,
+        LockReason::KeyFileChanged => signer_unlock_flow::Event::KeyFileChanged,
+    }
+}
+
+fn clear_slot_runtime<K>(runtime: &mut SlotRuntime<K>, destroy: impl FnOnce(K)) -> bool {
+    let was_unlocked = runtime.is_unlocked();
+    if let Some(key) = runtime.unlocked.take() {
+        destroy(key);
+    }
+    runtime.unlocked_at_ms = None;
+    runtime.last_successful_sign_ms = None;
+    runtime.idle_deadline_ms = None;
+    was_unlocked
+}
+
+fn apply_locked_state<K>(
     runtime: &mut SlotRuntime<K>,
     now_ms: u64,
     reason: LockReason,
     slot: SignerKeySlot,
     audit: &mut Vec<AuditEvent>,
+    was_unlocked: bool,
 ) {
-    let was_unlocked = runtime.is_unlocked();
-    // Dropping the cached key calls EVP_PKEY_free / clears all references.
-    runtime.unlocked = None;
-    runtime.unlocked_at_ms = None;
-    runtime.last_successful_sign_ms = None;
-    runtime.idle_deadline_ms = None;
-    let event = match reason {
-        LockReason::Explicit => signer_unlock_flow::Event::Lock,
-        LockReason::IdleTimeout => signer_unlock_flow::Event::IdleTimeout,
-        LockReason::ProcessEnd => signer_unlock_flow::Event::ProcessEnd,
-        LockReason::KeyFileChanged => signer_unlock_flow::Event::KeyFileChanged,
-    };
-    runtime.apply_event(event);
+    runtime.apply_event(lock_state_event(reason));
     if was_unlocked || reason == LockReason::Explicit {
         audit.push(AuditEvent::new(now_ms, slot, "locked", reason.as_str()));
     }
-}
-
-fn tick_runtime<K>(
-    runtime: &mut SlotRuntime<K>,
-    key_path: &std::path::Path,
-    now_ms: u64,
-    slot: SignerKeySlot,
-    audit: &mut Vec<AuditEvent>,
-) -> bool {
-    if !runtime.is_unlocked() {
-        return false;
-    }
-    match InspectKeyTask::new().inspect(key_path).into_result() {
-        Ok(current) if current == runtime.key_snapshot => {}
-        _ => {
-            lock_runtime(runtime, now_ms, LockReason::KeyFileChanged, slot, audit);
-            return true;
-        }
-    }
-    if runtime
-        .idle_deadline_ms
-        .is_some_and(|deadline| elapsed_deadline_reached(now_ms, deadline))
-    {
-        lock_runtime(runtime, now_ms, LockReason::IdleTimeout, slot, audit);
-        return true;
-    }
-    false
 }
 
 machine! {
@@ -808,6 +811,181 @@ impl UnlockTask {
                 ));
                 UnlockOutcome::Rejected(code)
             }
+        }
+    }
+}
+
+machine! {
+    /// Lock operation: clear the selected slot keys through the openssl-signer
+    /// DestroyKey operation, update the declared slot lock state and audit,
+    /// and wipe event-account keys on process end. A missing slot rejects as
+    /// Unavailable. Every other cell is an explicit reject returning `None`.
+    pub lock_flow {
+        initial: Requested;
+        states { Requested, Clearing, Updating }
+        terminal { Locked, Unavailable }
+        events { Start, SlotUnavailable, KeysDestroyed, StatesUpdated }
+        open {}
+        transitions {
+            Requested {
+                Start => Clearing,
+                SlotUnavailable => Unavailable,
+            }
+            Clearing { KeysDestroyed => Updating }
+            Updating { StatesUpdated => Locked }
+        }
+        reject {
+            Requested { KeysDestroyed, StatesUpdated }
+            Clearing { Start, SlotUnavailable, StatesUpdated }
+            Updating { Start, SlotUnavailable, KeysDestroyed }
+        }
+    }
+}
+
+/// Target of the single `Lock` operation: one explicit slot or every
+/// configured slot at process end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockTarget {
+    Slot(SignerKeySlot),
+    AllConfigured,
+}
+
+/// Input to the single `Lock` operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LockInput {
+    pub target: LockTarget,
+    pub now_ms: u64,
+    pub reason: LockReason,
+}
+
+/// Typed answer of the single `Lock` operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LockOutcome {
+    Locked(SignerSlotIdentity),
+    AllLocked,
+    Unavailable,
+}
+
+impl LockOutcome {
+    pub fn terminal_state(&self) -> lock_flow::State {
+        match self {
+            Self::Locked(_) | Self::AllLocked => lock_flow::State::Locked,
+            Self::Unavailable => lock_flow::State::Unavailable,
+        }
+    }
+}
+
+/// The single public `Lock` operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct LockTask;
+
+impl LockTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn lock(&self, engine: &mut SignerEngine, input: LockInput) -> LockOutcome {
+        let LockInput {
+            target,
+            now_ms,
+            reason,
+        } = input;
+        let mut state = lock_flow::State::Requested;
+        if target == LockTarget::Slot(SignerKeySlot::EvmEcdsa) && engine.evm.is_none() {
+            let terminal = state
+                .step(lock_flow::Event::SlotUnavailable)
+                .expect("lock_flow declares SlotUnavailable");
+            debug_assert_eq!(terminal, lock_flow::State::Unavailable);
+            return LockOutcome::Unavailable;
+        }
+        state = state
+            .step(lock_flow::Event::Start)
+            .expect("lock_flow accepts Start from Requested");
+        let (solana_was_unlocked, evm_was_unlocked) = match target {
+            LockTarget::Slot(SignerKeySlot::SolanaEd25519) => (
+                clear_slot_runtime(&mut engine.solana, |key| {
+                    let _ = DestroyKeyTask::new().destroy(DestroyKeyInput::Primary(key));
+                }),
+                false,
+            ),
+            LockTarget::Slot(SignerKeySlot::EvmEcdsa) => {
+                let runtime = engine.evm.as_mut().expect("checked EVM slot");
+                (
+                    false,
+                    clear_slot_runtime(runtime, |key| {
+                        let _ = DestroyKeyTask::new().destroy(DestroyKeyInput::Secondary(key));
+                    }),
+                )
+            }
+            LockTarget::AllConfigured => {
+                let solana = clear_slot_runtime(&mut engine.solana, |key| {
+                    let _ = DestroyKeyTask::new().destroy(DestroyKeyInput::Primary(key));
+                });
+                let evm = engine.evm.as_mut().is_some_and(|runtime| {
+                    clear_slot_runtime(runtime, |key| {
+                        let _ = DestroyKeyTask::new().destroy(DestroyKeyInput::Secondary(key));
+                    })
+                });
+                (solana, evm)
+            }
+        };
+        state = state
+            .step(lock_flow::Event::KeysDestroyed)
+            .expect("lock_flow accepts KeysDestroyed");
+        match target {
+            LockTarget::Slot(SignerKeySlot::SolanaEd25519) => {
+                apply_locked_state(
+                    &mut engine.solana,
+                    now_ms,
+                    reason,
+                    SignerKeySlot::SolanaEd25519,
+                    &mut engine.audit,
+                    solana_was_unlocked,
+                );
+            }
+            LockTarget::Slot(SignerKeySlot::EvmEcdsa) => {
+                let runtime = engine.evm.as_mut().expect("checked EVM slot");
+                apply_locked_state(
+                    runtime,
+                    now_ms,
+                    reason,
+                    SignerKeySlot::EvmEcdsa,
+                    &mut engine.audit,
+                    evm_was_unlocked,
+                );
+            }
+            LockTarget::AllConfigured => {
+                apply_locked_state(
+                    &mut engine.solana,
+                    now_ms,
+                    reason,
+                    SignerKeySlot::SolanaEd25519,
+                    &mut engine.audit,
+                    solana_was_unlocked,
+                );
+                if let Some(runtime) = engine.evm.as_mut() {
+                    apply_locked_state(
+                        runtime,
+                        now_ms,
+                        reason,
+                        SignerKeySlot::EvmEcdsa,
+                        &mut engine.audit,
+                        evm_was_unlocked,
+                    );
+                }
+                engine.wipe_event_accounts_for_process_end(now_ms);
+            }
+        }
+        let terminal = state
+            .step(lock_flow::Event::StatesUpdated)
+            .expect("lock_flow declares Locked");
+        debug_assert_eq!(terminal, lock_flow::State::Locked);
+        match target {
+            LockTarget::Slot(slot) => LockOutcome::Locked(
+                configured_public_identity(&engine.config, slot, SignerState::Locked)
+                    .expect("configured slot identity"),
+            ),
+            LockTarget::AllConfigured => LockOutcome::AllLocked,
         }
     }
 }
@@ -1099,74 +1277,7 @@ impl SignerEngine {
         self.slot_identity(request.slot())
     }
 
-    /// Explicit lock request; always clears the legacy Solana slot cache and
-    /// returns `Locked`.
-    pub fn lock(&mut self, now_ms: u64, reason: LockReason) -> ControlResponse {
-        lock_runtime(
-            &mut self.solana,
-            now_ms,
-            reason,
-            SignerKeySlot::SolanaEd25519,
-            &mut self.audit,
-        );
-        ControlResponse::Locked
-    }
-
-    /// Explicit lock request for one configured slot. The other slot keeps its
-    /// own unlock state.
-    pub fn lock_slot(
-        &mut self,
-        slot: SignerKeySlot,
-        now_ms: u64,
-        reason: LockReason,
-    ) -> Result<ControlResponse, SignerProtocolError> {
-        match slot {
-            SignerKeySlot::SolanaEd25519 => {
-                lock_runtime(
-                    &mut self.solana,
-                    now_ms,
-                    reason,
-                    SignerKeySlot::SolanaEd25519,
-                    &mut self.audit,
-                );
-                Ok(ControlResponse::Locked)
-            }
-            SignerKeySlot::EvmEcdsa => {
-                let runtime = self
-                    .evm
-                    .as_mut()
-                    .ok_or(SignerProtocolError::UnsupportedCapability)?;
-                lock_runtime(
-                    runtime,
-                    now_ms,
-                    reason,
-                    SignerKeySlot::EvmEcdsa,
-                    &mut self.audit,
-                );
-                Ok(ControlResponse::Locked)
-            }
-        }
-    }
-
-    /// Lock every configured slot (used at process end) and wipe any
-    /// unspent ephemeral event-account capability key.
-    pub fn lock_all(&mut self, now_ms: u64, reason: LockReason) {
-        lock_runtime(
-            &mut self.solana,
-            now_ms,
-            reason,
-            SignerKeySlot::SolanaEd25519,
-            &mut self.audit,
-        );
-        if let Some(runtime) = self.evm.as_mut() {
-            lock_runtime(
-                runtime,
-                now_ms,
-                reason,
-                SignerKeySlot::EvmEcdsa,
-                &mut self.audit,
-            );
-        }
+    fn wipe_event_accounts_for_process_end(&mut self, now_ms: u64) {
         let mut audits = Vec::new();
         for entry in self.event_accounts.values_mut() {
             if let Some(key) = entry.key.take() {
@@ -1194,23 +1305,36 @@ impl SignerEngine {
     /// independently. Returns true if this tick locked any unlocked cache.
     pub fn tick(&mut self, now_ms: u64) -> bool {
         let solana_path = self.config.key_path().clone();
-        let mut locked = tick_runtime(
-            &mut self.solana,
-            &solana_path,
-            now_ms,
-            SignerKeySlot::SolanaEd25519,
-            &mut self.audit,
-        );
-        if let Some(evm_path) = self.config.evm_key_path().cloned()
-            && let Some(runtime) = self.evm.as_mut()
-        {
-            locked = tick_runtime(
-                runtime,
-                &evm_path,
-                now_ms,
-                SignerKeySlot::EvmEcdsa,
-                &mut self.audit,
-            ) || locked;
+        let solana_lock = self.solana.due_lock_reason(&solana_path, now_ms);
+        let mut locked = false;
+        if let Some(reason) = solana_lock {
+            let _ = LockTask::new().lock(
+                self,
+                LockInput {
+                    target: LockTarget::Slot(SignerKeySlot::SolanaEd25519),
+                    now_ms,
+                    reason,
+                },
+            );
+            locked = true;
+        }
+        let evm_lock = match self.config.evm_key_path() {
+            Some(evm_path) => self
+                .evm
+                .as_ref()
+                .and_then(|runtime| runtime.due_lock_reason(evm_path, now_ms)),
+            None => None,
+        };
+        if let Some(reason) = evm_lock {
+            let _ = LockTask::new().lock(
+                self,
+                LockInput {
+                    target: LockTarget::Slot(SignerKeySlot::EvmEcdsa),
+                    now_ms,
+                    reason,
+                },
+            );
+            locked = true;
         }
         self.tick_event_accounts(now_ms);
         locked
@@ -1366,7 +1490,14 @@ impl SignerEngine {
             return SignerResponse::Error(WriteErrorCode::ContractViolation);
         }
         let Some(key) = self.solana.unlocked.as_ref() else {
-            self.solana.apply_event(signer_unlock_flow::Event::Lock);
+            let _ = LockTask::new().lock(
+                self,
+                LockInput {
+                    target: LockTarget::Slot(SignerKeySlot::SolanaEd25519),
+                    now_ms,
+                    reason: LockReason::Explicit,
+                },
+            );
             self.audit_sign_failed(
                 now_ms,
                 SignerKeySlot::SolanaEd25519,
@@ -1451,7 +1582,14 @@ impl SignerEngine {
                     Some(key) => sign_message(key, request.message_bytes())
                         .map(|signature| (signature, key.public_key().clone())),
                     None => {
-                        self.solana.apply_event(signer_unlock_flow::Event::Lock);
+                        let _ = LockTask::new().lock(
+                            self,
+                            LockInput {
+                                target: LockTarget::Slot(SignerKeySlot::SolanaEd25519),
+                                now_ms,
+                                reason: LockReason::Explicit,
+                            },
+                        );
                         Err(WriteErrorCode::SignerLocked)
                     }
                 };
@@ -1484,9 +1622,14 @@ impl SignerEngine {
                         (signature, key.public_key().clone(), key.address().clone())
                     }),
                     None => {
-                        if let Some(runtime) = self.evm.as_mut() {
-                            runtime.apply_event(signer_unlock_flow::Event::Lock);
-                        }
+                        let _ = LockTask::new().lock(
+                            self,
+                            LockInput {
+                                target: LockTarget::Slot(SignerKeySlot::EvmEcdsa),
+                                now_ms,
+                                reason: LockReason::Explicit,
+                            },
+                        );
                         Err(WriteErrorCode::SignerLocked)
                     }
                 };

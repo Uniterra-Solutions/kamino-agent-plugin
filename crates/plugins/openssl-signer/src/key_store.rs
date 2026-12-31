@@ -293,6 +293,11 @@ impl UnlockedKey {
             .map_err(|_| WriteErrorCode::SignerDenied)?;
         Ok(SignatureBytes::from_bytes(bytes))
     }
+
+    /// Consume and drop the cached key so OpenSSL frees its private material.
+    pub fn wipe(self) {
+        drop(self);
+    }
 }
 
 impl fmt::Debug for UnlockedKey {
@@ -893,6 +898,11 @@ impl UnlockedEvmKey {
     /// canonical low-S `r||s||v` with `v` in {27, 28}.
     pub fn sign_digest(&self, digest: &MessageDigest) -> Result<EvmSignature, WriteErrorCode> {
         sign_secp256k1_digest(&self.key, &self.public_key, &digest.bytes())
+    }
+
+    /// Consume and drop the cached key so OpenSSL frees its private material.
+    pub fn wipe(self) {
+        drop(self);
     }
 }
 

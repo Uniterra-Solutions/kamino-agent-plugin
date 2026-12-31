@@ -34,7 +34,8 @@ use zeroize::Zeroizing;
 pub use uniclaviger_signer_client::{SIGN_FRAME_VERSION, SIGN_FRAME_VERSION_V2};
 
 use crate::engine::{
-    LockReason, SignerEngine, SignerHostConfig, UnlockInput, UnlockOutcome, UnlockTask,
+    LockInput, LockOutcome, LockReason, LockTarget, LockTask, SignerEngine, SignerHostConfig,
+    UnlockInput, UnlockOutcome, UnlockTask,
 };
 use crate::host_internal::{
     PollSet, bind_private_socket, effective_uid, ensure_private_dir, install_signal_handlers,
@@ -408,7 +409,20 @@ fn handle_control_connection_v1(
                 let _ = write_control_error(&mut stream, WriteErrorCode::ContractViolation);
                 return;
             }
-            engine.lock(now_ms, LockReason::Explicit)
+            match LockTask::new().lock(
+                engine,
+                LockInput {
+                    target: LockTarget::Slot(SignerKeySlot::SolanaEd25519),
+                    now_ms,
+                    reason: LockReason::Explicit,
+                },
+            ) {
+                LockOutcome::Locked(_) => ControlResponse::Locked,
+                LockOutcome::AllLocked => ControlResponse::Locked,
+                LockOutcome::Unavailable => {
+                    ControlResponse::Error(WriteErrorCode::ContractViolation)
+                }
+            }
         }
         CONTROL_KIND_STATUS => {
             if !body.is_empty() {
@@ -533,25 +547,29 @@ fn handle_control_connection_v2(
                 );
                 return;
             };
-            match engine.lock_slot(slot, now_ms, LockReason::Explicit) {
-                Ok(ControlResponse::Locked) => match engine.slot_identity(slot) {
-                    Ok(identity) => {
-                        let _ =
-                            write_control_identity_v2(&mut stream, CONTROL_KIND_LOCKED, &identity);
-                    }
-                    Err(error) => {
-                        let _ =
-                            write_control_error_v2(&mut stream, SlotControlError::Protocol(error));
-                    }
+            match LockTask::new().lock(
+                engine,
+                LockInput {
+                    target: LockTarget::Slot(slot),
+                    now_ms,
+                    reason: LockReason::Explicit,
                 },
-                Ok(_) => {
+            ) {
+                LockOutcome::Locked(identity) => {
+                    let _ =
+                        write_control_identity_v2(&mut stream, CONTROL_KIND_LOCKED, &identity);
+                }
+                LockOutcome::Unavailable => {
+                    let _ = write_control_error_v2(
+                        &mut stream,
+                        SlotControlError::Protocol(SignerProtocolError::UnsupportedCapability),
+                    );
+                }
+                LockOutcome::AllLocked => {
                     let _ = write_control_error_v2(
                         &mut stream,
                         SlotControlError::Write(WriteErrorCode::ContractViolation),
                     );
-                }
-                Err(error) => {
-                    let _ = write_control_error_v2(&mut stream, SlotControlError::Protocol(error));
                 }
             }
         }
@@ -931,7 +949,14 @@ impl SignerServeSession {
 
     fn lock_all(&mut self, now_ms: u64) {
         if let Some(engine) = self.engine.as_mut() {
-            engine.lock_all(now_ms, LockReason::ProcessEnd);
+            let _ = LockTask::new().lock(
+                engine,
+                LockInput {
+                    target: LockTarget::AllConfigured,
+                    now_ms,
+                    reason: LockReason::ProcessEnd,
+                },
+            );
         }
     }
 
@@ -1224,10 +1249,59 @@ pub fn unlock_command(
     }
 }
 
-/// Send one legacy v1 `Lock` frame to the control socket (Solana slot only).
-pub fn lock_command(control_socket: &SignerSocketPath) -> Result<ControlResponse, WriteErrorCode> {
-    let (kind, body) = control_roundtrip(control_socket, CONTROL_KIND_LOCK, &[])?;
-    decode_control_response(kind, &body)
+/// Typed result of the single CLI `lock` control-request entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LockCommandOutcome {
+    Locked {
+        slot: SignerKeySlot,
+        identity: Option<SignerSlotIdentity>,
+    },
+    Error(SlotControlError),
+}
+
+/// Send one `Lock` control request. Omitted `--slot` keeps legacy v1
+/// single-slot control (Solana), explicit slot selects the v2 slot-tagged
+/// frame. The reply carries only public slot identity and locked state.
+pub fn lock_command(
+    control_socket: &SignerSocketPath,
+    slot: Option<SignerKeySlot>,
+) -> Result<LockCommandOutcome, WriteErrorCode> {
+    match slot {
+        None => {
+            let (kind, body) = control_roundtrip(control_socket, CONTROL_KIND_LOCK, &[])?;
+            match decode_control_response(kind, &body)? {
+                ControlResponse::Locked => Ok(LockCommandOutcome::Locked {
+                    slot: SignerKeySlot::SolanaEd25519,
+                    identity: None,
+                }),
+                ControlResponse::Error(code) => {
+                    Ok(LockCommandOutcome::Error(SlotControlError::Write(code)))
+                }
+                ControlResponse::Unlocked | ControlResponse::Status { .. } => {
+                    Err(WriteErrorCode::ContractViolation)
+                }
+            }
+        }
+        Some(slot) => {
+            let body = [slot_tag(slot)];
+            match control_roundtrip_v2(control_socket, CONTROL_KIND_LOCK, &body)? {
+                V2ControlReply::Error(error) => Ok(LockCommandOutcome::Error(error)),
+                V2ControlReply::Reply(kind, response_body) => {
+                    if kind != CONTROL_KIND_LOCKED {
+                        return Err(WriteErrorCode::ContractViolation);
+                    }
+                    let identity = decode_slot_identity(&response_body)?;
+                    if identity.slot() != slot || identity.unlock_state() != SignerState::Locked {
+                        return Err(WriteErrorCode::ContractViolation);
+                    }
+                    Ok(LockCommandOutcome::Locked {
+                        slot,
+                        identity: Some(identity),
+                    })
+                }
+            }
+        }
+    }
 }
 
 /// Send one legacy v1 `Status` frame to the control socket (Solana slot only).
@@ -1278,27 +1352,6 @@ fn control_roundtrip_v2(
 
 fn decode_slot_identity(body: &Zeroizing<Vec<u8>>) -> Result<SignerSlotIdentity, WriteErrorCode> {
     serde_json::from_slice(body).map_err(|_| WriteErrorCode::ContractViolation)
-}
-
-/// Send one v2 slot-tagged `Lock` frame for the explicit `slot`.
-pub fn lock_slot_command(
-    control_socket: &SignerSocketPath,
-    slot: SignerKeySlot,
-) -> Result<SlotControlResponse, WriteErrorCode> {
-    let body = [slot_tag(slot)];
-    match control_roundtrip_v2(control_socket, CONTROL_KIND_LOCK, &body)? {
-        V2ControlReply::Error(error) => Ok(SlotControlResponse::Error(error)),
-        V2ControlReply::Reply(kind, response_body) => {
-            if kind != CONTROL_KIND_LOCKED {
-                return Err(WriteErrorCode::ContractViolation);
-            }
-            let identity = decode_slot_identity(&response_body)?;
-            if identity.slot() != slot || identity.unlock_state() != SignerState::Locked {
-                return Err(WriteErrorCode::ContractViolation);
-            }
-            Ok(SlotControlResponse::Locked(identity))
-        }
-    }
 }
 
 /// Send one v2 slot-tagged `Status` frame for the explicit `slot`. The reply

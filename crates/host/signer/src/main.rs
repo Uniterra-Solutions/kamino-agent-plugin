@@ -6,9 +6,9 @@ use std::path::PathBuf;
 use uniclaviger_data::signer::{EvmAddress, EvmPublicKey, SignerKeySlot, SignerProvider};
 use uniclaviger_data::write::{SignerPublicKey, SignerSocketPath, WriteErrorCode};
 use uniclaviger_host_signer::{
-    SignerHostConfig, SlotControlError, SlotControlResponse, UnlockCommandOutcome, lock_command,
-    lock_slot_command, serve, signer_unlock_flow, status_command, status_slot_command,
-    unlock_command,
+    LockCommandOutcome, SignerHostConfig, SlotControlError, SlotControlResponse,
+    UnlockCommandOutcome, lock_command, serve, signer_unlock_flow, status_command,
+    status_slot_command, unlock_command,
 };
 use uniclaviger_openssl_signer::ControlResponse;
 
@@ -343,25 +343,13 @@ fn run_unlock(args: &[String]) -> Result<(), WriteErrorCode> {
 
 fn run_lock(args: &[String]) -> Result<(), WriteErrorCode> {
     let (socket, slot) = parse_control_socket_and_slot(args)?;
-    if let Some(slot) = slot {
-        match lock_slot_command(&socket, slot)? {
-            SlotControlResponse::Locked(_) => {
-                println!("locked");
-                Ok(())
-            }
-            SlotControlResponse::Error(SlotControlError::Write(code)) => Err(code),
-            SlotControlResponse::Error(error) => exit_slot_error(error),
-            _ => Err(WriteErrorCode::ContractViolation),
+    match lock_command(&socket, slot)? {
+        LockCommandOutcome::Locked { .. } => {
+            println!("locked");
+            Ok(())
         }
-    } else {
-        match lock_command(&socket)? {
-            ControlResponse::Locked => {
-                println!("locked");
-                Ok(())
-            }
-            ControlResponse::Error(code) => Err(code),
-            _ => Err(WriteErrorCode::ContractViolation),
-        }
+        LockCommandOutcome::Error(SlotControlError::Write(code)) => Err(code),
+        LockCommandOutcome::Error(error) => exit_slot_error(error),
     }
 }
 

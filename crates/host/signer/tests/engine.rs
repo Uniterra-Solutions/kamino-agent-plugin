@@ -14,8 +14,8 @@ use uniclaviger_data::signer::{
 };
 use uniclaviger_data::write::{MessageDigest, WriteErrorCode};
 use uniclaviger_host_signer::{
-    LockReason, SignerEngine, SignerHostConfig, UnlockInput, UnlockOutcome, UnlockTask, serve_flow,
-    signer_unlock_flow, unlock_flow,
+    LockInput, LockOutcome, LockReason, LockTarget, LockTask, SignerEngine, SignerHostConfig,
+    UnlockInput, UnlockOutcome, UnlockTask, lock_flow, serve_flow, signer_unlock_flow, unlock_flow,
 };
 use uniclaviger_kernel::validate_machine;
 use uniclaviger_openssl_signer::{PassphraseBytes, verify_evm_digest, verify_message};
@@ -84,6 +84,35 @@ fn unlock_for_slot(
             Ok(uniclaviger_openssl_signer::ControlResponse::Error(code))
         }
         UnlockOutcome::Unavailable => Err(SignerProtocolError::UnsupportedCapability),
+    }
+}
+
+fn lock_legacy(
+    engine: &mut SignerEngine,
+    now_ms: u64,
+    reason: LockReason,
+) -> uniclaviger_openssl_signer::ControlResponse {
+    lock_for_slot(engine, SignerKeySlot::SolanaEd25519, now_ms, reason)
+        .expect("legacy Solana slot is always available")
+}
+
+fn lock_for_slot(
+    engine: &mut SignerEngine,
+    slot: SignerKeySlot,
+    now_ms: u64,
+    reason: LockReason,
+) -> Result<uniclaviger_openssl_signer::ControlResponse, SignerProtocolError> {
+    match LockTask::new().lock(
+        engine,
+        LockInput {
+            target: LockTarget::Slot(slot),
+            now_ms,
+            reason,
+        },
+    ) {
+        LockOutcome::Locked(_) => Ok(uniclaviger_openssl_signer::ControlResponse::Locked),
+        LockOutcome::AllLocked => Ok(uniclaviger_openssl_signer::ControlResponse::Locked),
+        LockOutcome::Unavailable => Err(SignerProtocolError::UnsupportedCapability),
     }
 }
 
@@ -171,6 +200,36 @@ fn unlock_machine_declares_every_cell() {
     );
     assert_eq!(
         unlock_flow::State::Unlocked.step(unlock_flow::Event::Installed),
+        None
+    );
+    assert_eq!(validate_machine(&lock_flow::SPEC), Ok(()));
+    assert!(lock_flow::SPEC.open.is_empty());
+    assert_eq!(
+        lock_flow::State::Requested.step(lock_flow::Event::Start),
+        Some(lock_flow::State::Clearing)
+    );
+    assert_eq!(
+        lock_flow::State::Requested.step(lock_flow::Event::SlotUnavailable),
+        Some(lock_flow::State::Unavailable)
+    );
+    assert_eq!(
+        lock_flow::State::Requested.step(lock_flow::Event::KeysDestroyed),
+        None
+    );
+    assert_eq!(
+        lock_flow::State::Clearing.step(lock_flow::Event::KeysDestroyed),
+        Some(lock_flow::State::Updating)
+    );
+    assert_eq!(
+        lock_flow::State::Clearing.step(lock_flow::Event::Start),
+        None
+    );
+    assert_eq!(
+        lock_flow::State::Updating.step(lock_flow::Event::StatesUpdated),
+        Some(lock_flow::State::Locked)
+    );
+    assert_eq!(
+        lock_flow::State::Locked.step(lock_flow::Event::StatesUpdated),
         None
     );
 }
@@ -279,7 +338,7 @@ fn unlock_sign_idle_timeout_and_explicit_lock() {
         uniclaviger_openssl_signer::ControlResponse::Unlocked
     );
     assert_eq!(
-        engine.lock(901_000, LockReason::Explicit),
+        lock_legacy(&mut engine, 901_000, LockReason::Explicit),
         uniclaviger_openssl_signer::ControlResponse::Locked
     );
     assert!(engine.is_locked());
@@ -710,7 +769,12 @@ fn dual_slot_separation_unlock_signing_binding_and_audit() {
 
     // Explicit lock is per slot: locking EVM keeps Solana unlocked and vice versa.
     assert_eq!(
-        engine.lock_slot(SignerKeySlot::EvmEcdsa, 80_000, LockReason::Explicit),
+        lock_for_slot(
+            &mut engine,
+            SignerKeySlot::EvmEcdsa,
+            80_000,
+            LockReason::Explicit
+        ),
         Ok(uniclaviger_openssl_signer::ControlResponse::Locked)
     );
     assert_eq!(
@@ -739,7 +803,7 @@ fn dual_slot_separation_unlock_signing_binding_and_audit() {
         engine.sign_v2(&sol_request, 82_000),
         SignerResponseV2::Signed(_)
     ));
-    engine.lock(83_000, LockReason::Explicit);
+    let _ = lock_legacy(&mut engine, 83_000, LockReason::Explicit);
     assert!(engine.is_locked());
 
     let audit_text = format!("{:?}", engine.audit_events());
@@ -943,7 +1007,12 @@ fn dual_slot_independent_timeout_keychange_cooldown_and_missing_slot() {
         Err(SignerProtocolError::UnsupportedCapability)
     );
     assert_eq!(
-        legacy_engine.lock_slot(SignerKeySlot::EvmEcdsa, 0, LockReason::Explicit),
+        lock_for_slot(
+            &mut legacy_engine,
+            SignerKeySlot::EvmEcdsa,
+            0,
+            LockReason::Explicit
+        ),
         Err(SignerProtocolError::UnsupportedCapability)
     );
     assert_eq!(
@@ -1034,6 +1103,13 @@ fn signer_runtime_now_has_a_single_monotonic_entry() {
     assert!(!server.contains("pub fn unlock_slot_command("));
     assert!(!server.contains("fn unlock_slot_command("));
     assert!(!server.contains("engine.unlock("));
+    assert!(server.contains("pub fn lock_command("));
+    assert!(!server.contains("pub fn lock_slot_command("));
+    assert!(!server.contains("fn lock_slot_command("));
+    assert!(!server.contains("engine.lock("));
+    assert!(!server.contains("engine.lock_slot("));
+    assert!(!server.contains("engine.lock_all("));
+    assert!(server.contains("LockTask::new().lock("));
     assert!(!server.contains("read_passphrase_from_fd"));
     let engine = files
         .iter()
@@ -1046,6 +1122,14 @@ fn signer_runtime_now_has_a_single_monotonic_entry() {
     assert!(engine.contains("pub struct UnlockTask;"));
     assert!(!engine.contains("pub fn unlock(&mut self"));
     assert!(!engine.contains("pub fn unlock_slot("));
+    assert!(engine.contains("pub lock_flow {"));
+    assert!(engine.contains("pub struct LockTask;"));
+    assert!(!engine.contains("pub fn lock(&mut self"));
+    assert!(!engine.contains("pub fn lock_slot("));
+    assert!(!engine.contains("pub fn lock_all("));
+    assert!(!engine.contains("fn lock_runtime"));
+    assert!(!engine.contains("fn tick_runtime"));
+    assert!(engine.contains("DestroyKeyTask::new().destroy("));
     let host_internal = files
         .iter()
         .find(|(name, _)| name == "host_internal.rs")
@@ -1069,6 +1153,8 @@ fn signer_runtime_now_has_a_single_monotonic_entry() {
     assert!(openssl_task.contains("pub unlock_secondary_flow {"));
     assert!(openssl_task.contains("pub struct UnlockPrimaryTask;"));
     assert!(openssl_task.contains("pub struct UnlockSecondaryTask;"));
+    assert!(openssl_task.contains("pub destroy_key_flow {"));
+    assert!(openssl_task.contains("pub struct DestroyKeyTask;"));
     assert!(!openssl_task.contains("unlock_key_task"));
     assert!(!openssl_task.contains("unlock_evm_key_task"));
     let openssl_control = std::fs::read_to_string(openssl_src.join("control.rs")).unwrap();

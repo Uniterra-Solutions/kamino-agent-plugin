@@ -42,6 +42,9 @@
 //! ```compile_fail
 //! use uniclaviger_openssl_signer::unlock_evm_key;
 //! ```
+//!
+//! Cached key destruction is the closed `destroy_key_flow`/`DestroyKeyTask`
+//! operation.
 use uniclaviger_data::signer::{EvmAddress, EvmPublicKey, EvmSignature};
 use uniclaviger_data::write::{MessageDigest, SignatureBytes, SignerPublicKey, WriteErrorCode};
 
@@ -57,10 +60,11 @@ pub use control::{
 };
 pub use key_store::{EphemeralEventKey, KeyFileSnapshot, UnlockedEvmKey, UnlockedKey};
 pub use task::{
-    HardenOutcome, HardenTask, InspectKeyOutcome, InspectKeyTask, MIN_OPENSSL_NUMBER,
-    OpenSslCapabilities, ProbeInput, ProbeOutcome, ProbeTask, UnlockPrimaryOutcome,
-    UnlockPrimaryTask, UnlockSecondaryOutcome, UnlockSecondaryTask, harden_flow, inspect_key_flow,
-    probe_flow, unlock_primary_flow, unlock_secondary_flow,
+    DestroyKeyInput, DestroyKeyOutcome, DestroyKeyTask, HardenOutcome, HardenTask,
+    InspectKeyOutcome, InspectKeyTask, MIN_OPENSSL_NUMBER, OpenSslCapabilities, ProbeInput,
+    ProbeOutcome, ProbeTask, UnlockPrimaryOutcome, UnlockPrimaryTask, UnlockSecondaryOutcome,
+    UnlockSecondaryTask, destroy_key_flow, harden_flow, inspect_key_flow, probe_flow,
+    unlock_primary_flow, unlock_secondary_flow,
 };
 
 /// Sign the complete unsigned message bytes with a cached unlocked key.
