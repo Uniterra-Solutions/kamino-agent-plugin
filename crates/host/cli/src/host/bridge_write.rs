@@ -8,8 +8,7 @@
 //! only performs injected I/O and passes typed answers back.
 
 use uniclaviger_cctp::{
-    BurnMessageExpectation, CctpErrorCode, CctpMessageTask, IrisAttestationRequest,
-    IrisAttestationResultClass, IrisAttestationTask, IrisConfig,
+    BurnMessageExpectation, CctpMessageTask, IrisAttestationRequest, IrisAttestationResultClass,
 };
 use uniclaviger_component_bridge_transfer::{
     BridgeExecutionAuthority, BridgeRequestMode, BridgeResumePlan, BridgeTaskRequirement,
@@ -65,7 +64,7 @@ use super::{
     BridgeDependencies, EvmOutcomeInfo, EvmResultOutcome, ReportParts, RuntimeNow, bridge_error,
     bridge_evm_diagnostics, bridge_simulation_diagnostics_from_tx_error,
     bridge_simulation_diagnostics_from_write_error, bridge_submit_solana_diagnostics, evm_error,
-    from_safe_result, parts_from_record, seal_report, tx_error,
+    from_safe_result, parts_from_record, query_iris_attestation_with_wait, seal_report, tx_error,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -997,74 +996,36 @@ fn receive_proof_payload(
         BridgeTransactionKind::EvmHash(hash) => hash.as_str().to_string(),
         BridgeTransactionKind::SolanaSignature(signature) => signature.to_base58(),
     };
-    let config: IrisConfig = deps.endpoints.iris().clone();
     let request = IrisAttestationRequest {
         source_domain: record.route().source_domain(),
         transaction_hash: tx_text,
         expected_message_id: Some(canonical_message_id),
     };
-    let runtime = RuntimeNow::new(deps.clock);
-    let mut observed_now = runtime.now().max(now);
-    let mut outcome = None;
-    loop {
-        let task = IrisAttestationTask::new(deps.iris_transport, config.clone());
-        let mut queried = task.query_attestation(&request, observed_now, Some(observed_block));
-        if allow_template_fallback
-            && queried.result_class == IrisAttestationResultClass::Refused
-            && queried.error_code == Some(CctpErrorCode::MessageMismatch)
-        {
-            let fallback = IrisAttestationRequest {
-                source_domain: request.source_domain,
-                transaction_hash: request.transaction_hash.clone(),
-                expected_message_id: None,
-            };
-            let candidate = task.query_attestation(&fallback, observed_now, Some(observed_block));
-            let accepted = match candidate.result_class {
-                IrisAttestationResultClass::Pending => true,
-                IrisAttestationResultClass::Ready
-                | IrisAttestationResultClass::Expired
-                | IrisAttestationResultClass::FastExpired => {
-                    match (candidate.message_id, candidate.raw_message.as_deref()) {
-                        (Some(id), Some(raw)) => {
-                            verify_receive_message_template(record, &source_template, id, raw)
-                                .is_ok()
-                        }
-                        _ => false,
+    let query = query_iris_attestation_with_wait(
+        deps,
+        request,
+        Some(observed_block),
+        now,
+        allow_template_fallback,
+        |candidate| match candidate.result_class {
+            IrisAttestationResultClass::Pending => true,
+            IrisAttestationResultClass::Ready
+            | IrisAttestationResultClass::Expired
+            | IrisAttestationResultClass::FastExpired => {
+                match (candidate.message_id, candidate.raw_message.as_deref()) {
+                    (Some(id), Some(raw)) => {
+                        verify_receive_message_template(record, &source_template, id, raw).is_ok()
                     }
+                    _ => false,
                 }
-                _ => false,
-            };
-            if accepted {
-                if matches!(
-                    candidate.result_class,
-                    IrisAttestationResultClass::Ready
-                        | IrisAttestationResultClass::Expired
-                        | IrisAttestationResultClass::FastExpired
-                ) && let Some(id) = candidate.message_id
-                {
-                    canonical_message_id = id;
-                }
-                queried = candidate;
             }
-        }
-        let class = queried.result_class;
-        outcome = Some(queried);
-        let pending = matches!(
-            class,
-            IrisAttestationResultClass::Pending | IrisAttestationResultClass::RateLimited
-        );
-        let waited = observed_now.as_millis().saturating_sub(now.as_millis());
-        if !pending || waited >= deps.config.iris_max_wait_ms || deps.config.iris_max_wait_ms <= 0 {
-            break;
-        }
-        deps.sleeper.sleep(deps.config.iris_poll_interval);
-        let after = runtime.now();
-        if after.as_millis() <= observed_now.as_millis() {
-            break;
-        }
-        observed_now = after.max(now);
+            _ => false,
+        },
+    );
+    if let Some(id) = query.rebound_message_id {
+        canonical_message_id = id;
     }
-    let outcome = outcome.ok_or_else(|| unsupported_stage(BridgeStage::Receive))?;
+    let outcome = query.outcome;
     let iris_diagnostics = outcome
         .diagnostic
         .as_ref()

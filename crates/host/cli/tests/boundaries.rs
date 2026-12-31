@@ -1821,6 +1821,58 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
     assert!(host_bridge.contains("AssembleReceiveTask::new("));
     assert!(host_bridge.contains("ParseMessageTask::new("));
     assert!(host_bridge.contains("VerifySignatureTask::new("));
+    assert!(host_bridge.contains("ReadFeesTask::new("));
+    assert!(host_bridge.contains("ReadFastAllowanceTask::new("));
+    assert!(host_bridge.contains("ReadAttestationTask::new("));
+    let host_endpoint =
+        fs::read_to_string(root.join("crates/host/cli/src/host/endpoint.rs")).unwrap();
+    assert!(host_endpoint.contains("ResolveEndpointTask::new("));
+    assert!(!host_endpoint.contains("IrisConfig::new("));
+    for (path, text) in sources("crates/host/cli/src/host") {
+        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
+        if name != "bridge_read.rs" && name != "bridge_write.rs" {
+            continue;
+        }
+        for forbidden in [
+            "ReadFeesTask::new(",
+            "ReadFastAllowanceTask::new(",
+            "ReadAttestationTask::new(",
+            "iris_max_wait_ms",
+            "iris_poll_interval",
+        ] {
+            assert!(
+                !text.contains(forbidden),
+                "{} must use the single Host Iris runtime entry, not {forbidden:?}",
+                path.display()
+            );
+        }
+    }
+    let cctp_task =
+        fs::read_to_string(root.join("crates/plugins/cctp/src/task.rs")).unwrap();
+    for required in [
+        "pub resolve_endpoint_flow {",
+        "pub read_fees_flow {",
+        "pub read_fast_allowance_flow {",
+        "pub read_attestation_flow {",
+    ] {
+        assert!(
+            cctp_task.contains(required),
+            "cctp task must declare {required}"
+        );
+    }
+    for forbidden in [
+        "pub iris_attestation_flow {",
+        "pub struct IrisAttestationTask",
+        "pub fn query_fees(",
+        "pub fn query_fast_allowance(",
+        "pub fn query_attestation(",
+        "pub fn new(base_url: impl Into<String>) -> Result<Self, SafeError> {",
+    ] {
+        assert!(
+            !cctp_task.contains(forbidden),
+            "cctp task must withdraw old Iris entry {forbidden:?}"
+        );
+    }
     for forbidden in [
         "StoreWriteTask::new(",
         "StoreReadTask::new(",
@@ -1879,6 +1931,12 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
         ".verify_frozen_signed_bytes(",
         "SolanaCctpTask::new().parse_message",
         "SolanaCctpTask::new()\n                .verify_signature",
+        "IrisAttestationTask",
+        "iris_attestation_flow",
+        "IrisConfig::new(",
+        ".query_fees(",
+        ".query_fast_allowance(",
+        ".query_attestation(",
     ] {
         assert!(
             !host_bridge.contains(forbidden),

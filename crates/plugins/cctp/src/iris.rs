@@ -13,10 +13,9 @@ use uniclaviger_data::shapes::{SafeError, SafeErrorCode, Timestamp};
 
 use crate::message;
 use crate::task::{
-    CctpErrorCode, CctpFeeBps, CctpUsdcAllowance, IrisAllowanceOutcome,
-    IrisAttestationOutcomeFields, IrisAttestationRequest, IrisAttestationResultClass, IrisConfig,
-    IrisDiagnostic, IrisFailureCategory, IrisFeeOutcome, IrisFeeSchedule, IrisHttpRequest,
-    IrisHttpResponse, IrisHttpTransport, IrisTransportError,
+    CctpErrorCode, CctpFeeBps, CctpUsdcAllowance, IrisAttestationRequest,
+    IrisAttestationResultClass, IrisConfig, IrisDiagnostic, IrisFailureCategory, IrisFeeSchedule,
+    IrisHttpRequest, IrisHttpResponse, IrisHttpTransport, IrisTransportError,
 };
 
 fn reason(code: UnknownReasonCode, message: &str) -> UnknownReason {
@@ -112,6 +111,61 @@ enum ParsedBody<T> {
     Valid(T),
     NonJson,
     ShapeMismatch,
+}
+
+/// Private answer classes for the four Iris adapter operations. The task
+/// machines in `task.rs` map these to their declared terminal states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FeesClass {
+    Schedule,
+    RateLimited,
+    HttpError,
+    NonJson,
+    ShapeMismatch,
+    TransportError,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AllowanceClass {
+    Allowance,
+    RateLimited,
+    HttpError,
+    NonJson,
+    ShapeMismatch,
+    TransportError,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AttestationClass {
+    Evidence,
+    Pending,
+    Expired,
+    FastExpired,
+    RateLimited,
+    HttpError,
+    NonJson,
+    ShapeMismatch,
+    TransportError,
+    Unavailable,
+    Refused,
+}
+
+pub(crate) struct FeesDraft {
+    pub(crate) class: FeesClass,
+    pub(crate) schedule: Option<IrisFeeSchedule>,
+    pub(crate) error_code: Option<CctpErrorCode>,
+    pub(crate) reason: Option<UnknownReason>,
+    pub(crate) retry_after_seconds: Option<u64>,
+    pub(crate) diagnostic: Option<IrisDiagnostic>,
+}
+
+pub(crate) struct AllowanceDraft {
+    pub(crate) class: AllowanceClass,
+    pub(crate) allowance: Option<CctpUsdcAllowance>,
+    pub(crate) error_code: Option<CctpErrorCode>,
+    pub(crate) reason: Option<UnknownReason>,
+    pub(crate) retry_after_seconds: Option<u64>,
+    pub(crate) diagnostic: Option<IrisDiagnostic>,
 }
 
 fn transport_diagnostic(error: IrisTransportError) -> IrisDiagnostic {
@@ -289,12 +343,13 @@ pub(crate) fn query_fees(
     transport: &dyn IrisHttpTransport,
     config: &IrisConfig,
     route: BridgeRoute,
-) -> IrisFeeOutcome {
+) -> FeesDraft {
     let response = match get(transport, fee_url(config, route)) {
         Ok(response) => response,
         Err(error) => {
             let diagnostic = transport_diagnostic(error);
-            return IrisFeeOutcome {
+            return FeesDraft {
+                class: FeesClass::TransportError,
                 schedule: None,
                 error_code: Some(CctpErrorCode::QuoteUnavailable),
                 reason: Some(if error == IrisTransportError::Timeout {
@@ -311,7 +366,8 @@ pub(crate) fn query_fees(
         }
     };
     if response.status == 429 {
-        return IrisFeeOutcome {
+        return FeesDraft {
+            class: FeesClass::RateLimited,
             schedule: None,
             error_code: Some(CctpErrorCode::QuoteUnavailable),
             reason: Some(reason(
@@ -324,7 +380,8 @@ pub(crate) fn query_fees(
     }
     if !(200..=299).contains(&response.status) {
         let message = http_error_message(response.status, &response.body);
-        return IrisFeeOutcome {
+        return FeesDraft {
+            class: FeesClass::HttpError,
             schedule: None,
             error_code: Some(CctpErrorCode::QuoteUnavailable),
             reason: Some(reason(UnknownReasonCode::SourceUnavailable, &message)),
@@ -333,14 +390,16 @@ pub(crate) fn query_fees(
         };
     }
     match parse_fee_schedule(&response.body) {
-        ParsedBody::Valid(schedule) => IrisFeeOutcome {
+        ParsedBody::Valid(schedule) => FeesDraft {
+            class: FeesClass::Schedule,
             schedule: Some(schedule),
             error_code: None,
             reason: None,
             retry_after_seconds: None,
             diagnostic: None,
         },
-        ParsedBody::NonJson => IrisFeeOutcome {
+        ParsedBody::NonJson => FeesDraft {
+            class: FeesClass::NonJson,
             schedule: None,
             error_code: Some(CctpErrorCode::QuoteUnavailable),
             reason: Some(reason(
@@ -350,7 +409,8 @@ pub(crate) fn query_fees(
             retry_after_seconds: None,
             diagnostic: Some(non_json_diagnostic(response.status, &response)),
         },
-        ParsedBody::ShapeMismatch => IrisFeeOutcome {
+        ParsedBody::ShapeMismatch => FeesDraft {
+            class: FeesClass::ShapeMismatch,
             schedule: None,
             error_code: Some(CctpErrorCode::QuoteUnavailable),
             reason: Some(reason(
@@ -367,12 +427,13 @@ pub(crate) fn query_fees(
 pub(crate) fn query_fast_allowance(
     transport: &dyn IrisHttpTransport,
     config: &IrisConfig,
-) -> IrisAllowanceOutcome {
+) -> AllowanceDraft {
     let response = match get(transport, allowance_url(config)) {
         Ok(response) => response,
         Err(error) => {
             let diagnostic = transport_diagnostic(error);
-            return IrisAllowanceOutcome {
+            return AllowanceDraft {
+                class: AllowanceClass::TransportError,
                 allowance: None,
                 error_code: Some(CctpErrorCode::QuoteUnavailable),
                 reason: Some(if error == IrisTransportError::Timeout {
@@ -392,7 +453,8 @@ pub(crate) fn query_fast_allowance(
         }
     };
     if response.status == 429 {
-        return IrisAllowanceOutcome {
+        return AllowanceDraft {
+            class: AllowanceClass::RateLimited,
             allowance: None,
             error_code: Some(CctpErrorCode::QuoteUnavailable),
             reason: Some(reason(
@@ -405,7 +467,8 @@ pub(crate) fn query_fast_allowance(
     }
     if !(200..=299).contains(&response.status) {
         let message = http_error_message(response.status, &response.body);
-        return IrisAllowanceOutcome {
+        return AllowanceDraft {
+            class: AllowanceClass::HttpError,
             allowance: None,
             error_code: Some(CctpErrorCode::QuoteUnavailable),
             reason: Some(reason(UnknownReasonCode::SourceUnavailable, &message)),
@@ -414,14 +477,16 @@ pub(crate) fn query_fast_allowance(
         };
     }
     match parse_allowance(&response.body) {
-        ParsedBody::Valid(allowance) => IrisAllowanceOutcome {
+        ParsedBody::Valid(allowance) => AllowanceDraft {
+            class: AllowanceClass::Allowance,
             allowance: Some(allowance),
             error_code: None,
             reason: None,
             retry_after_seconds: None,
             diagnostic: None,
         },
-        ParsedBody::NonJson => IrisAllowanceOutcome {
+        ParsedBody::NonJson => AllowanceDraft {
+            class: AllowanceClass::NonJson,
             allowance: None,
             error_code: Some(CctpErrorCode::QuoteUnavailable),
             reason: Some(reason(
@@ -431,7 +496,8 @@ pub(crate) fn query_fast_allowance(
             retry_after_seconds: None,
             diagnostic: Some(non_json_diagnostic(response.status, &response)),
         },
-        ParsedBody::ShapeMismatch => IrisAllowanceOutcome {
+        ParsedBody::ShapeMismatch => AllowanceDraft {
+            class: AllowanceClass::ShapeMismatch,
             allowance: None,
             error_code: Some(CctpErrorCode::QuoteUnavailable),
             reason: Some(reason(
@@ -447,6 +513,7 @@ pub(crate) fn query_fast_allowance(
 /// Draft of an attestation query response before the task flow assigns a
 /// terminal state.
 pub(crate) struct AttestationDraft {
+    pub(crate) class: AttestationClass,
     pub(crate) result_class: IrisAttestationResultClass,
     pub(crate) attestation: Option<IrisAttestation>,
     pub(crate) error_code: Option<CctpErrorCode>,
@@ -458,13 +525,13 @@ pub(crate) struct AttestationDraft {
     pub(crate) no_reburn: bool,
     pub(crate) preserve_progress: bool,
     pub(crate) next_action: Option<String>,
-    pub(crate) request_invalid: bool,
     pub(crate) diagnostic: Option<IrisDiagnostic>,
 }
 
 impl AttestationDraft {
-    fn refused(error_code: CctpErrorCode, request_invalid: bool) -> Self {
+    fn refused(error_code: CctpErrorCode) -> Self {
         Self {
+            class: AttestationClass::Refused,
             result_class: IrisAttestationResultClass::Refused,
             attestation: None,
             error_code: Some(error_code),
@@ -476,7 +543,6 @@ impl AttestationDraft {
             no_reburn: false,
             preserve_progress: true,
             next_action: Some("fix_input".to_string()),
-            request_invalid,
             diagnostic: None,
         }
     }
@@ -487,6 +553,7 @@ impl AttestationDraft {
     }
 
     fn unavailable(
+        class: AttestationClass,
         message_id: Option<MessageId>,
         reason: UnknownReason,
         error_code: CctpErrorCode,
@@ -504,6 +571,7 @@ impl AttestationDraft {
             .ok()
         });
         Self {
+            class,
             result_class: IrisAttestationResultClass::Unavailable,
             attestation,
             error_code: Some(error_code),
@@ -515,7 +583,6 @@ impl AttestationDraft {
             no_reburn: false,
             preserve_progress: true,
             next_action: Some("wait_and_retry".to_string()),
-            request_invalid: false,
             diagnostic: None,
         }
     }
@@ -616,7 +683,7 @@ pub(crate) fn query_attestation(
     observed_block: Option<u64>,
 ) -> AttestationDraft {
     if observed_at.as_millis() <= 0 || !valid_transaction_reference(&request.transaction_hash) {
-        return AttestationDraft::refused(CctpErrorCode::InvalidInput, true);
+        return AttestationDraft::refused(CctpErrorCode::InvalidInput);
     }
     let expected_id = request.expected_message_id;
     let response = match get(transport, messages_url(config, request)) {
@@ -627,6 +694,7 @@ pub(crate) fn query_attestation(
                 "Iris attestation request timed out",
             );
             return AttestationDraft::unavailable(
+                AttestationClass::TransportError,
                 expected_id,
                 unknown,
                 CctpErrorCode::TimedOut,
@@ -641,6 +709,7 @@ pub(crate) fn query_attestation(
                 "Iris attestation endpoint unavailable",
             );
             return AttestationDraft::unavailable(
+                AttestationClass::TransportError,
                 expected_id,
                 unknown,
                 CctpErrorCode::SourceUnavailable,
@@ -666,6 +735,7 @@ pub(crate) fn query_attestation(
             .ok()
         });
         return AttestationDraft {
+            class: AttestationClass::Pending,
             result_class: IrisAttestationResultClass::Pending,
             attestation,
             error_code: None,
@@ -677,7 +747,6 @@ pub(crate) fn query_attestation(
             no_reburn: false,
             preserve_progress: true,
             next_action: Some("wait_and_poll".to_string()),
-            request_invalid: false,
             diagnostic: None,
         };
     }
@@ -697,6 +766,7 @@ pub(crate) fn query_attestation(
             .ok()
         });
         return AttestationDraft {
+            class: AttestationClass::RateLimited,
             result_class: IrisAttestationResultClass::RateLimited,
             attestation,
             error_code: Some(CctpErrorCode::RateLimited),
@@ -708,7 +778,6 @@ pub(crate) fn query_attestation(
             no_reburn: false,
             preserve_progress: true,
             next_action: Some("wait_and_retry".to_string()),
-            request_invalid: false,
             diagnostic: None,
         };
     }
@@ -716,6 +785,7 @@ pub(crate) fn query_attestation(
         let message = http_error_message(response.status, &response.body);
         let unknown = reason(UnknownReasonCode::SourceUnavailable, &message);
         return AttestationDraft::unavailable(
+            AttestationClass::HttpError,
             expected_id,
             unknown,
             CctpErrorCode::SourceUnavailable,
@@ -732,6 +802,7 @@ pub(crate) fn query_attestation(
                 "Iris returned a non-JSON response",
             );
             return AttestationDraft::unavailable(
+                AttestationClass::NonJson,
                 expected_id,
                 unknown,
                 CctpErrorCode::InvalidAttestation,
@@ -746,6 +817,7 @@ pub(crate) fn query_attestation(
                 "Iris response JSON shape is invalid",
             );
             return AttestationDraft::unavailable(
+                AttestationClass::ShapeMismatch,
                 expected_id,
                 unknown,
                 CctpErrorCode::InvalidAttestation,
@@ -771,6 +843,7 @@ pub(crate) fn query_attestation(
             .ok()
         });
         return AttestationDraft {
+            class: AttestationClass::Pending,
             result_class: IrisAttestationResultClass::Pending,
             attestation,
             error_code: None,
@@ -782,7 +855,6 @@ pub(crate) fn query_attestation(
             no_reburn: false,
             preserve_progress: true,
             next_action: Some("wait_and_poll".to_string()),
-            request_invalid: false,
             diagnostic: None,
         };
     }
@@ -812,6 +884,7 @@ pub(crate) fn query_attestation(
                 }
                 0 => {
                     return AttestationDraft {
+                        class: AttestationClass::Refused,
                         result_class: IrisAttestationResultClass::Refused,
                         attestation: None,
                         error_code: Some(CctpErrorCode::MessageMismatch),
@@ -823,17 +896,16 @@ pub(crate) fn query_attestation(
                         no_reburn: false,
                         preserve_progress: true,
                         next_action: Some("refetch_proof_for_claimed_message".to_string()),
-                        request_invalid: false,
                         diagnostic: None,
                     };
                 }
                 1 => matches[0],
-                _ => return AttestationDraft::refused(CctpErrorCode::MultipleCandidates, false),
+                _ => return AttestationDraft::refused(CctpErrorCode::MultipleCandidates),
             }
         }
         None => {
             if entries.len() > 1 {
-                return AttestationDraft::refused(CctpErrorCode::MultipleCandidates, false);
+                return AttestationDraft::refused(CctpErrorCode::MultipleCandidates);
             }
             0
         }
@@ -868,6 +940,7 @@ pub(crate) fn query_attestation(
                 .ok()
             });
             AttestationDraft {
+                class: AttestationClass::Pending,
                 result_class: IrisAttestationResultClass::Pending,
                 attestation,
                 error_code: None,
@@ -879,16 +952,16 @@ pub(crate) fn query_attestation(
                 no_reburn: false,
                 preserve_progress: true,
                 next_action: Some("wait_and_poll".to_string()),
-                request_invalid: false,
                 diagnostic: None,
             }
         }
         "complete" => {
             let Some(message_id) = message_id else {
-                return AttestationDraft::refused(CctpErrorCode::InvalidAttestation, false);
+                return AttestationDraft::refused(CctpErrorCode::InvalidAttestation);
             };
             let Some(proof_hex) = entry.attestation_hex else {
                 return AttestationDraft {
+                    class: AttestationClass::Refused,
                     result_class: IrisAttestationResultClass::Refused,
                     attestation: None,
                     error_code: Some(CctpErrorCode::InvalidAttestation),
@@ -900,12 +973,12 @@ pub(crate) fn query_attestation(
                     no_reburn: false,
                     preserve_progress: true,
                     next_action: Some("refetch_proof".to_string()),
-                    request_invalid: false,
                     diagnostic: None,
                 };
             };
             let Some(proof) = parse_proof_hex(&proof_hex) else {
                 return AttestationDraft {
+                    class: AttestationClass::Refused,
                     result_class: IrisAttestationResultClass::Refused,
                     attestation: None,
                     error_code: Some(CctpErrorCode::InvalidAttestationLength),
@@ -917,7 +990,6 @@ pub(crate) fn query_attestation(
                     no_reburn: false,
                     preserve_progress: true,
                     next_action: Some("refetch_proof".to_string()),
-                    request_invalid: false,
                     diagnostic: None,
                 };
             };
@@ -926,6 +998,7 @@ pub(crate) fn query_attestation(
                 || proof.len() % 65 != 0
             {
                 return AttestationDraft {
+                    class: AttestationClass::Refused,
                     result_class: IrisAttestationResultClass::Refused,
                     attestation: None,
                     error_code: Some(CctpErrorCode::InvalidAttestationLength),
@@ -937,7 +1010,6 @@ pub(crate) fn query_attestation(
                     no_reburn: false,
                     preserve_progress: true,
                     next_action: Some("refetch_proof".to_string()),
-                    request_invalid: false,
                     diagnostic: None,
                 };
             }
@@ -947,6 +1019,7 @@ pub(crate) fn query_attestation(
                     "observed block unavailable; cannot verify expiration",
                 );
                 return AttestationDraft::unavailable(
+                    AttestationClass::Unavailable,
                     Some(message_id),
                     unknown,
                     CctpErrorCode::InvalidAttestation,
@@ -981,6 +1054,11 @@ pub(crate) fn query_attestation(
                 )
                 .ok();
                 AttestationDraft {
+                    class: if fast {
+                        AttestationClass::FastExpired
+                    } else {
+                        AttestationClass::Expired
+                    },
                     result_class: if fast {
                         IrisAttestationResultClass::FastExpired
                     } else {
@@ -996,7 +1074,6 @@ pub(crate) fn query_attestation(
                     no_reburn: true,
                     preserve_progress: true,
                     next_action: Some("reattest".to_string()),
-                    request_invalid: false,
                     diagnostic: None,
                 }
             } else {
@@ -1008,6 +1085,7 @@ pub(crate) fn query_attestation(
                     None,
                 ) {
                     Ok(attestation) => AttestationDraft {
+                        class: AttestationClass::Evidence,
                         result_class: IrisAttestationResultClass::Ready,
                         attestation: Some(attestation),
                         error_code: None,
@@ -1019,33 +1097,14 @@ pub(crate) fn query_attestation(
                         no_reburn: false,
                         preserve_progress: true,
                         next_action: Some("simulate_receive".to_string()),
-                        request_invalid: false,
                         diagnostic: None,
                     },
                     Err(_) => {
-                        AttestationDraft::refused(CctpErrorCode::InvalidAttestationLength, false)
+                        AttestationDraft::refused(CctpErrorCode::InvalidAttestationLength)
                     }
                 }
             }
         }
-        _ => AttestationDraft::refused(CctpErrorCode::InvalidAttestation, false),
-    }
-}
-
-pub(crate) fn draft_to_fields(draft: AttestationDraft) -> IrisAttestationOutcomeFields {
-    IrisAttestationOutcomeFields {
-        result_class: draft.result_class,
-        attestation: draft.attestation,
-        error_code: draft.error_code,
-        reason: draft.reason,
-        retry_after_seconds: draft.retry_after_seconds,
-        message_id: draft.message_id,
-        raw_message: draft.raw_message,
-        reattest_allowed: draft.reattest_allowed,
-        no_reburn: draft.no_reburn,
-        preserve_progress: draft.preserve_progress,
-        next_action: draft.next_action,
-        request_invalid: draft.request_invalid,
-        diagnostic: draft.diagnostic,
+        _ => AttestationDraft::refused(CctpErrorCode::InvalidAttestation),
     }
 }

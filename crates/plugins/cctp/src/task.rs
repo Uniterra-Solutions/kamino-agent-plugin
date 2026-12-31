@@ -1,8 +1,9 @@
 //! CCTP V2 plugin task machines and declared public input/answer types.
 //!
-//! The plugin exposes four small task handles: protocol constants, protocol
-//! fee terms calculation, burn-message binding/proof checks and Iris
-//! attestation queries over an injected HTTP transport. Amount/fee-bound policy
+//! The plugin exposes small task handles: protocol constants, protocol fee
+//! terms calculation, burn-message binding/proof checks and the closed Iris
+//! ResolveEndpoint/ReadFees/ReadFastAllowance/ReadAttestation operations over
+//! an injected HTTP transport. Amount/fee-bound policy
 //! belongs to the bridge-transfer CheckProtocolAmount operation and quote mode,
 //! Fast capacity, bounds and unknown-cost policy to QuoteTransfer. It never
 //! builds or signs transactions, never broadcasts, never reads a clock directly
@@ -75,7 +76,7 @@ machine! {
             BodyFailed, BindingOk, BindingFailed, Finalize, ReachDecoded,
             ReachRejected
         }
-        open { Accepted, Decoding, CheckingHeader, CheckingBody, Binding, Finalizing }
+        open {}
         transitions {
             Accepted {
                 Begin => Decoding,
@@ -102,46 +103,197 @@ machine! {
                 ReachRejected => Rejected,
             }
         }
+        reject {
+            Accepted {
+                DecodeOk, DecodeFailed, HeaderOk, HeaderFailed, BodyOk, BodyFailed,
+                BindingOk, BindingFailed, Finalize, ReachDecoded, ReachRejected
+            }
+            Decoding {
+                Begin, HeaderOk, HeaderFailed, BodyOk, BodyFailed, BindingOk,
+                BindingFailed, Finalize, ReachDecoded, ReachRejected
+            }
+            CheckingHeader {
+                Begin, DecodeOk, DecodeFailed, BodyOk, BodyFailed, BindingOk,
+                BindingFailed, Finalize, ReachDecoded, ReachRejected
+            }
+            CheckingBody {
+                Begin, DecodeOk, DecodeFailed, HeaderOk, HeaderFailed, BindingOk,
+                BindingFailed, Finalize, ReachDecoded, ReachRejected
+            }
+            Binding {
+                Begin, DecodeOk, DecodeFailed, HeaderOk, HeaderFailed, BodyOk,
+                BodyFailed, Finalize, ReachDecoded, ReachRejected
+            }
+            Finalizing {
+                Begin, DecodeOk, DecodeFailed, HeaderOk, HeaderFailed, BodyOk,
+                BodyFailed, BindingOk, BindingFailed
+            }
+        }
     }
 }
 
 machine! {
-    /// Iris attestation query and classification state machine.
-    pub iris_attestation_flow {
-        initial: Accepted;
-        states { Accepted, Requesting, DecodingResponse, Classifying, Finalizing }
-        terminal {
-            Pending, Ready, Expired, FastExpired, RateLimited, Unavailable, Refused
-        }
-        events {
-            Begin, RequestInvalid, RequestSent, ResponseReceived, Classified,
-            Finalize, ReachPending, ReachReady, ReachExpired, ReachFastExpired,
-            ReachRateLimited, ReachUnavailable, ReachRefused
-        }
-        open { Accepted, Requesting, DecodingResponse, Classifying, Finalizing }
+    /// Iris ResolveEndpoint operation: validate one Host-selected Iris base
+    /// endpoint and normalize its trailing slash without any fallback or
+    /// alternate source. Every other cell is an explicit reject returning
+    /// `None` with no self-loop.
+    pub resolve_endpoint_flow {
+        initial: Requested;
+        states { Requested, Validating, Finalizing }
+        terminal { Endpoint, Rejected }
+        events { Begin, Valid, Invalid, ReachEndpoint, ReachRejected }
+        open {}
         transitions {
-            Accepted {
-                Begin => Requesting,
-                RequestInvalid => Finalizing,
-            }
-            Requesting {
-                RequestSent => DecodingResponse,
-            }
-            DecodingResponse {
-                ResponseReceived => Classifying,
-            }
-            Classifying {
-                Classified => Finalizing,
+            Requested { Begin => Validating }
+            Validating {
+                Valid => Finalizing,
+                Invalid => Finalizing,
             }
             Finalizing {
-                Finalize => Finalizing,
+                ReachEndpoint => Endpoint,
+                ReachRejected => Rejected,
+            }
+        }
+        reject {
+            Requested { Valid, Invalid, ReachEndpoint, ReachRejected }
+            Validating { Begin, ReachEndpoint, ReachRejected }
+            Finalizing { Begin, Valid, Invalid }
+        }
+    }
+}
+
+machine! {
+    /// Iris ReadFees operation: one fee-schedule GET and held classification of
+    /// the response into Schedule, RateLimited, HttpError, NonJson,
+    /// ShapeMismatch or TransportError. Every other cell is an explicit reject
+    /// returning `None` with no self-loop.
+    pub read_fees_flow {
+        initial: Requested;
+        states { Requested, Reading, Finalizing }
+        terminal { Schedule, RateLimited, HttpError, NonJson, ShapeMismatch, TransportError }
+        events {
+            Begin, ReadDone, ReachSchedule, ReachRateLimited, ReachHttpError,
+            ReachNonJson, ReachShapeMismatch, ReachTransportError
+        }
+        open {}
+        transitions {
+            Requested { Begin => Reading }
+            Reading { ReadDone => Finalizing }
+            Finalizing {
+                ReachSchedule => Schedule,
+                ReachRateLimited => RateLimited,
+                ReachHttpError => HttpError,
+                ReachNonJson => NonJson,
+                ReachShapeMismatch => ShapeMismatch,
+                ReachTransportError => TransportError,
+            }
+        }
+        reject {
+            Requested {
+                ReadDone, ReachSchedule, ReachRateLimited, ReachHttpError,
+                ReachNonJson, ReachShapeMismatch, ReachTransportError
+            }
+            Reading {
+                Begin, ReachSchedule, ReachRateLimited, ReachHttpError,
+                ReachNonJson, ReachShapeMismatch, ReachTransportError
+            }
+            Finalizing {
+                Begin, ReadDone
+            }
+        }
+    }
+}
+
+machine! {
+    /// Iris ReadFastAllowance operation: one Fast-allowance GET and held
+    /// classification of the response into Allowance, RateLimited, HttpError,
+    /// NonJson, ShapeMismatch or TransportError. Every other cell is an explicit
+    /// reject returning `None` with no self-loop.
+    pub read_fast_allowance_flow {
+        initial: Requested;
+        states { Requested, Reading, Finalizing }
+        terminal { Allowance, RateLimited, HttpError, NonJson, ShapeMismatch, TransportError }
+        events {
+            Begin, ReadDone, ReachAllowance, ReachRateLimited, ReachHttpError,
+            ReachNonJson, ReachShapeMismatch, ReachTransportError
+        }
+        open {}
+        transitions {
+            Requested { Begin => Reading }
+            Reading { ReadDone => Finalizing }
+            Finalizing {
+                ReachAllowance => Allowance,
+                ReachRateLimited => RateLimited,
+                ReachHttpError => HttpError,
+                ReachNonJson => NonJson,
+                ReachShapeMismatch => ShapeMismatch,
+                ReachTransportError => TransportError,
+            }
+        }
+        reject {
+            Requested {
+                ReadDone, ReachAllowance, ReachRateLimited, ReachHttpError,
+                ReachNonJson, ReachShapeMismatch, ReachTransportError
+            }
+            Reading {
+                Begin, ReachAllowance, ReachRateLimited, ReachHttpError,
+                ReachNonJson, ReachShapeMismatch, ReachTransportError
+            }
+            Finalizing {
+                Begin, ReadDone
+            }
+        }
+    }
+}
+
+machine! {
+    /// Iris ReadAttestation operation: one attestation GET and held
+    /// classification of pending, ready evidence, expired, fast-expired,
+    /// rate-limited, HTTP/non-JSON/shape/transport failure or refusal. Every
+    /// other cell is an explicit reject returning `None` with no self-loop.
+    pub read_attestation_flow {
+        initial: Requested;
+        states { Requested, Reading, Finalizing }
+        terminal {
+            Evidence, Pending, Expired, FastExpired, RateLimited, HttpError,
+            NonJson, ShapeMismatch, TransportError, Unavailable, Refused
+        }
+        events {
+            Begin, ReadDone, ReachEvidence, ReachPending, ReachExpired,
+            ReachFastExpired, ReachRateLimited, ReachHttpError, ReachNonJson,
+            ReachShapeMismatch, ReachTransportError, ReachUnavailable, ReachRefused
+        }
+        open {}
+        transitions {
+            Requested { Begin => Reading }
+            Reading { ReadDone => Finalizing }
+            Finalizing {
+                ReachEvidence => Evidence,
                 ReachPending => Pending,
-                ReachReady => Ready,
                 ReachExpired => Expired,
                 ReachFastExpired => FastExpired,
                 ReachRateLimited => RateLimited,
+                ReachHttpError => HttpError,
+                ReachNonJson => NonJson,
+                ReachShapeMismatch => ShapeMismatch,
+                ReachTransportError => TransportError,
                 ReachUnavailable => Unavailable,
                 ReachRefused => Refused,
+            }
+        }
+        reject {
+            Requested {
+                ReadDone, ReachEvidence, ReachPending, ReachExpired, ReachFastExpired,
+                ReachRateLimited, ReachHttpError, ReachNonJson, ReachShapeMismatch,
+                ReachTransportError, ReachUnavailable, ReachRefused
+            }
+            Reading {
+                Begin, ReachEvidence, ReachPending, ReachExpired, ReachFastExpired,
+                ReachRateLimited, ReachHttpError, ReachNonJson, ReachShapeMismatch,
+                ReachTransportError, ReachUnavailable, ReachRefused
+            }
+            Finalizing {
+                Begin, ReadDone
             }
         }
     }
@@ -636,12 +788,6 @@ pub struct IrisConfig {
 }
 
 impl IrisConfig {
-    pub fn new(base_url: impl Into<String>) -> Result<Self, SafeError> {
-        Ok(Self {
-            base_url: iris::normalize_base_url(base_url.into())?,
-        })
-    }
-
     pub fn base_url(&self) -> &str {
         &self.base_url
     }
@@ -665,6 +811,7 @@ pub struct IrisFeeSchedule {
 /// Iris fee query outcome.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IrisFeeOutcome {
+    pub terminal: read_fees_flow::State,
     pub schedule: Option<IrisFeeSchedule>,
     pub error_code: Option<CctpErrorCode>,
     pub reason: Option<UnknownReason>,
@@ -675,6 +822,7 @@ pub struct IrisFeeOutcome {
 /// Iris Fast allowance query outcome.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IrisAllowanceOutcome {
+    pub terminal: read_fast_allowance_flow::State,
     pub allowance: Option<CctpUsdcAllowance>,
     pub error_code: Option<CctpErrorCode>,
     pub reason: Option<UnknownReason>,
@@ -694,54 +842,10 @@ pub enum IrisAttestationResultClass {
     Refused,
 }
 
-impl IrisAttestationResultClass {
-    pub fn terminal_state(self) -> iris_attestation_flow::State {
-        match self {
-            Self::Pending => iris_attestation_flow::State::Pending,
-            Self::Ready => iris_attestation_flow::State::Ready,
-            Self::Expired => iris_attestation_flow::State::Expired,
-            Self::FastExpired => iris_attestation_flow::State::FastExpired,
-            Self::RateLimited => iris_attestation_flow::State::RateLimited,
-            Self::Unavailable => iris_attestation_flow::State::Unavailable,
-            Self::Refused => iris_attestation_flow::State::Refused,
-        }
-    }
-
-    pub fn from_terminal(state: iris_attestation_flow::State) -> Option<Self> {
-        match state {
-            iris_attestation_flow::State::Pending => Some(Self::Pending),
-            iris_attestation_flow::State::Ready => Some(Self::Ready),
-            iris_attestation_flow::State::Expired => Some(Self::Expired),
-            iris_attestation_flow::State::FastExpired => Some(Self::FastExpired),
-            iris_attestation_flow::State::RateLimited => Some(Self::RateLimited),
-            iris_attestation_flow::State::Unavailable => Some(Self::Unavailable),
-            iris_attestation_flow::State::Refused => Some(Self::Refused),
-            _ => None,
-        }
-    }
-}
-
-/// Internal transfer shape from Iris query to public outcome.
-pub(crate) struct IrisAttestationOutcomeFields {
-    pub(crate) result_class: IrisAttestationResultClass,
-    pub(crate) attestation: Option<IrisAttestation>,
-    pub(crate) error_code: Option<CctpErrorCode>,
-    pub(crate) reason: Option<UnknownReason>,
-    pub(crate) retry_after_seconds: Option<u64>,
-    pub(crate) message_id: Option<MessageId>,
-    pub(crate) raw_message: Option<Vec<u8>>,
-    pub(crate) reattest_allowed: bool,
-    pub(crate) no_reburn: bool,
-    pub(crate) preserve_progress: bool,
-    pub(crate) next_action: Option<String>,
-    pub(crate) request_invalid: bool,
-    pub(crate) diagnostic: Option<IrisDiagnostic>,
-}
-
 /// Iris attestation query outcome preserving last-known progress.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IrisAttestationOutcome {
-    pub terminal: iris_attestation_flow::State,
+    pub terminal: read_attestation_flow::State,
     pub result_class: IrisAttestationResultClass,
     pub attestation: Option<IrisAttestation>,
     pub error_code: Option<CctpErrorCode>,
@@ -882,53 +986,149 @@ impl CctpMessageTask {
     }
 }
 
-/// Iris attestation/fee/allowance query task over an injected HTTP transport.
-pub struct IrisAttestationTask<'a> {
+/// Declared input for the Iris ResolveEndpoint operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolveEndpointInput {
+    pub base_url: String,
+}
+
+/// Iris ResolveEndpoint answer: the validated normalized base config or the
+/// original safe invalid-input refusal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolveEndpointOutcome {
+    Endpoint(IrisConfig),
+    Rejected(SafeError),
+}
+
+impl ResolveEndpointOutcome {
+    pub fn terminal_state(&self) -> resolve_endpoint_flow::State {
+        match self {
+            Self::Endpoint(_) => resolve_endpoint_flow::State::Endpoint,
+            Self::Rejected(_) => resolve_endpoint_flow::State::Rejected,
+        }
+    }
+}
+
+/// The single public Iris ResolveEndpoint operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ResolveEndpointTask;
+
+impl ResolveEndpointTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn run(&self, input: ResolveEndpointInput) -> ResolveEndpointOutcome {
+        let mut state = advance_resolve(
+            resolve_endpoint_flow::State::Requested,
+            resolve_endpoint_flow::Event::Begin,
+        );
+        match iris::normalize_base_url(input.base_url) {
+            Ok(base_url) => {
+                state = advance_resolve(state, resolve_endpoint_flow::Event::Valid);
+                let terminal = advance_resolve(state, resolve_endpoint_flow::Event::ReachEndpoint);
+                debug_assert_eq!(terminal, resolve_endpoint_flow::State::Endpoint);
+                ResolveEndpointOutcome::Endpoint(IrisConfig { base_url })
+            }
+            Err(error) => {
+                state = advance_resolve(state, resolve_endpoint_flow::Event::Invalid);
+                let terminal = advance_resolve(state, resolve_endpoint_flow::Event::ReachRejected);
+                debug_assert_eq!(terminal, resolve_endpoint_flow::State::Rejected);
+                ResolveEndpointOutcome::Rejected(error)
+            }
+        }
+    }
+}
+
+/// The single public Iris ReadFees operation handle.
+pub struct ReadFeesTask<'a> {
     transport: &'a dyn IrisHttpTransport,
     config: IrisConfig,
 }
 
-impl<'a> IrisAttestationTask<'a> {
+impl<'a> ReadFeesTask<'a> {
     pub fn new(transport: &'a dyn IrisHttpTransport, config: IrisConfig) -> Self {
         Self { transport, config }
     }
 
-    pub fn query_fees(&self, route: BridgeRoute) -> IrisFeeOutcome {
-        iris::query_fees(self.transport, &self.config, route)
+    pub fn run(&self, route: BridgeRoute) -> IrisFeeOutcome {
+        let draft = iris::query_fees(self.transport, &self.config, route);
+        let terminal = drive_read_fees(draft.class);
+        IrisFeeOutcome {
+            terminal,
+            schedule: draft.schedule,
+            error_code: draft.error_code,
+            reason: draft.reason,
+            retry_after_seconds: draft.retry_after_seconds,
+            diagnostic: draft.diagnostic,
+        }
+    }
+}
+
+/// The single public Iris ReadFastAllowance operation handle.
+pub struct ReadFastAllowanceTask<'a> {
+    transport: &'a dyn IrisHttpTransport,
+    config: IrisConfig,
+}
+
+impl<'a> ReadFastAllowanceTask<'a> {
+    pub fn new(transport: &'a dyn IrisHttpTransport, config: IrisConfig) -> Self {
+        Self { transport, config }
     }
 
-    pub fn query_fast_allowance(&self) -> IrisAllowanceOutcome {
-        iris::query_fast_allowance(self.transport, &self.config)
+    pub fn run(&self) -> IrisAllowanceOutcome {
+        let draft = iris::query_fast_allowance(self.transport, &self.config);
+        let terminal = drive_read_fast_allowance(draft.class);
+        IrisAllowanceOutcome {
+            terminal,
+            allowance: draft.allowance,
+            error_code: draft.error_code,
+            reason: draft.reason,
+            retry_after_seconds: draft.retry_after_seconds,
+            diagnostic: draft.diagnostic,
+        }
+    }
+}
+
+/// The single public Iris ReadAttestation operation handle.
+pub struct ReadAttestationTask<'a> {
+    transport: &'a dyn IrisHttpTransport,
+    config: IrisConfig,
+}
+
+impl<'a> ReadAttestationTask<'a> {
+    pub fn new(transport: &'a dyn IrisHttpTransport, config: IrisConfig) -> Self {
+        Self { transport, config }
     }
 
-    pub fn query_attestation(
+    pub fn run(
         &self,
         request: &IrisAttestationRequest,
         observed_at: Timestamp,
         observed_block: Option<u64>,
     ) -> IrisAttestationOutcome {
-        let fields = iris::draft_to_fields(iris::query_attestation(
+        let draft = iris::query_attestation(
             self.transport,
             &self.config,
             request,
             observed_at,
             observed_block,
-        ));
-        let terminal = drive_iris_flow(fields.result_class, fields.request_invalid);
+        );
+        let terminal = drive_read_attestation(draft.class);
         IrisAttestationOutcome {
             terminal,
-            result_class: fields.result_class,
-            attestation: fields.attestation,
-            error_code: fields.error_code,
-            reason: fields.reason,
-            retry_after_seconds: fields.retry_after_seconds,
-            message_id: fields.message_id,
-            raw_message: fields.raw_message,
-            reattest_allowed: fields.reattest_allowed,
-            no_reburn: fields.no_reburn,
-            preserve_progress: fields.preserve_progress,
-            next_action: fields.next_action,
-            diagnostic: fields.diagnostic,
+            result_class: draft.result_class,
+            attestation: draft.attestation,
+            error_code: draft.error_code,
+            reason: draft.reason,
+            retry_after_seconds: draft.retry_after_seconds,
+            message_id: draft.message_id,
+            raw_message: draft.raw_message,
+            reattest_allowed: draft.reattest_allowed,
+            no_reburn: draft.no_reburn,
+            preserve_progress: draft.preserve_progress,
+            next_action: draft.next_action,
+            diagnostic: draft.diagnostic,
         }
     }
 }
@@ -970,35 +1170,88 @@ fn advance_message(
         .unwrap_or_else(|| panic!("cctp_message_flow has no cell from {state:?} on {event:?}"))
 }
 
-fn drive_iris_flow(
-    result_class: IrisAttestationResultClass,
-    request_invalid: bool,
-) -> iris_attestation_flow::State {
-    let advance = |state: iris_attestation_flow::State, event: iris_attestation_flow::Event| {
-        state.step(event).unwrap_or_else(|| {
-            panic!("iris_attestation_flow has no cell from {state:?} on {event:?}")
-        })
+fn advance_resolve(
+    state: resolve_endpoint_flow::State,
+    event: resolve_endpoint_flow::Event,
+) -> resolve_endpoint_flow::State {
+    state.step(event).unwrap_or_else(|| {
+        panic!("resolve_endpoint_flow has no cell from {state:?} on {event:?}")
+    })
+}
+
+fn drive_read_fees(class: iris::FeesClass) -> read_fees_flow::State {
+    use iris::FeesClass as C;
+    use read_fees_flow::{Event, State};
+    let state = State::Requested
+        .step(Event::Begin)
+        .expect("read_fees_flow accepts Begin from Requested");
+    let state = state
+        .step(Event::ReadDone)
+        .expect("read_fees_flow accepts ReadDone while Reading");
+    let (reach, expected) = match class {
+        C::Schedule => (Event::ReachSchedule, State::Schedule),
+        C::RateLimited => (Event::ReachRateLimited, State::RateLimited),
+        C::HttpError => (Event::ReachHttpError, State::HttpError),
+        C::NonJson => (Event::ReachNonJson, State::NonJson),
+        C::ShapeMismatch => (Event::ReachShapeMismatch, State::ShapeMismatch),
+        C::TransportError => (Event::ReachTransportError, State::TransportError),
     };
-    let mut state = iris_attestation_flow::State::Accepted;
-    if request_invalid {
-        state = advance(state, iris_attestation_flow::Event::RequestInvalid);
-    } else {
-        state = advance(state, iris_attestation_flow::Event::Begin);
-        state = advance(state, iris_attestation_flow::Event::RequestSent);
-        state = advance(state, iris_attestation_flow::Event::ResponseReceived);
-        state = advance(state, iris_attestation_flow::Event::Classified);
-    }
-    state = advance(state, iris_attestation_flow::Event::Finalize);
-    let reach = match result_class {
-        IrisAttestationResultClass::Pending => iris_attestation_flow::Event::ReachPending,
-        IrisAttestationResultClass::Ready => iris_attestation_flow::Event::ReachReady,
-        IrisAttestationResultClass::Expired => iris_attestation_flow::Event::ReachExpired,
-        IrisAttestationResultClass::FastExpired => iris_attestation_flow::Event::ReachFastExpired,
-        IrisAttestationResultClass::RateLimited => iris_attestation_flow::Event::ReachRateLimited,
-        IrisAttestationResultClass::Unavailable => iris_attestation_flow::Event::ReachUnavailable,
-        IrisAttestationResultClass::Refused => iris_attestation_flow::Event::ReachRefused,
+    let terminal = state
+        .step(reach)
+        .unwrap_or_else(|| panic!("read_fees_flow has no cell from {state:?} on {reach:?}"));
+    debug_assert_eq!(terminal, expected);
+    terminal
+}
+
+fn drive_read_fast_allowance(class: iris::AllowanceClass) -> read_fast_allowance_flow::State {
+    use iris::AllowanceClass as C;
+    use read_fast_allowance_flow::{Event, State};
+    let state = State::Requested
+        .step(Event::Begin)
+        .expect("read_fast_allowance_flow accepts Begin from Requested");
+    let state = state
+        .step(Event::ReadDone)
+        .expect("read_fast_allowance_flow accepts ReadDone while Reading");
+    let (reach, expected) = match class {
+        C::Allowance => (Event::ReachAllowance, State::Allowance),
+        C::RateLimited => (Event::ReachRateLimited, State::RateLimited),
+        C::HttpError => (Event::ReachHttpError, State::HttpError),
+        C::NonJson => (Event::ReachNonJson, State::NonJson),
+        C::ShapeMismatch => (Event::ReachShapeMismatch, State::ShapeMismatch),
+        C::TransportError => (Event::ReachTransportError, State::TransportError),
     };
-    let terminal = advance(state, reach);
-    debug_assert_eq!(terminal, result_class.terminal_state());
+    let terminal = state.step(reach).unwrap_or_else(|| {
+        panic!("read_fast_allowance_flow has no cell from {state:?} on {reach:?}")
+    });
+    debug_assert_eq!(terminal, expected);
+    terminal
+}
+
+fn drive_read_attestation(class: iris::AttestationClass) -> read_attestation_flow::State {
+    use iris::AttestationClass as C;
+    use read_attestation_flow::{Event, State};
+    let state = State::Requested
+        .step(Event::Begin)
+        .expect("read_attestation_flow accepts Begin from Requested");
+    let state = state
+        .step(Event::ReadDone)
+        .expect("read_attestation_flow accepts ReadDone while Reading");
+    let (reach, expected) = match class {
+        C::Evidence => (Event::ReachEvidence, State::Evidence),
+        C::Pending => (Event::ReachPending, State::Pending),
+        C::Expired => (Event::ReachExpired, State::Expired),
+        C::FastExpired => (Event::ReachFastExpired, State::FastExpired),
+        C::RateLimited => (Event::ReachRateLimited, State::RateLimited),
+        C::HttpError => (Event::ReachHttpError, State::HttpError),
+        C::NonJson => (Event::ReachNonJson, State::NonJson),
+        C::ShapeMismatch => (Event::ReachShapeMismatch, State::ShapeMismatch),
+        C::TransportError => (Event::ReachTransportError, State::TransportError),
+        C::Unavailable => (Event::ReachUnavailable, State::Unavailable),
+        C::Refused => (Event::ReachRefused, State::Refused),
+    };
+    let terminal = state.step(reach).unwrap_or_else(|| {
+        panic!("read_attestation_flow has no cell from {state:?} on {reach:?}")
+    });
+    debug_assert_eq!(terminal, expected);
     terminal
 }
