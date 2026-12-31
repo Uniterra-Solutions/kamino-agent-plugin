@@ -516,4 +516,57 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
             file.display()
         );
     }
+    // I20d removed the legacy v1 HostTasks/RealTaskRunner pass-through
+    // entries while keeping the separated Host binding/preview/record/signer/
+    // broadcast capability surface.
+    let tasks_source = fs::read_to_string(source_root.join("host/tasks.rs")).unwrap();
+    for forbidden in [
+        "fn signer_identity(",
+        "fn sign_message(",
+        "fn assemble_signed_transaction(",
+        "fn submit_transaction(",
+        "fn resend_transaction(",
+        "fn signature_status(",
+        "fn freeze_target(",
+        "UnsupportedOperation",
+    ] {
+        assert!(
+            !tasks_source.contains(forbidden),
+            "RealTaskRunner must not keep legacy empty/pass-through entry {forbidden}"
+        );
+    }
+    let host_mod = fs::read_to_string(source_root.join("host/mod.rs")).unwrap();
+    for forbidden in [
+        "fn signer_identity(",
+        "fn sign_message(",
+        "fn assemble_signed_transaction(",
+        "fn submit_transaction(",
+        "fn resend_transaction(",
+        "fn signature_status(",
+    ] {
+        assert!(
+            !host_mod.contains(forbidden),
+            "HostTasks must not keep legacy v1 pass-through entry {forbidden}"
+        );
+    }
+    for required in [
+        "fn binding_task(&mut self, input: BindingTaskInput) -> BindingTaskOutcome;",
+        "fn view_binding(&mut self, input: ViewBindingInput) -> ViewBindingOutcome;",
+        "fn unbind_binding(&mut self, input: UnbindBindingInput) -> UnbindBindingOutcome;",
+        "fn position_execution_authority(&self) -> PositionExecutionAuthority",
+        "fn position_load_preview(",
+        "fn position_claim_preview(",
+        "fn position_signer_identity(",
+        "fn position_signer_request(",
+        "fn position_sign_message(",
+        "fn position_assemble_signed(",
+        "fn position_record_signature(",
+        "fn position_broadcast(",
+        "fn position_delivery(",
+    ] {
+        assert!(
+            host_mod.contains(required),
+            "HostTasks must keep separated Host capability {required}"
+        );
+    }
 }

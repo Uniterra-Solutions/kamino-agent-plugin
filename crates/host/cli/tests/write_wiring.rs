@@ -16,7 +16,6 @@ use uniclaviger_component_wallet_binding::{ValidateAddressInput, ValidateAddress
 use uniclaviger_data::contracts::*;
 use uniclaviger_data::positions::{JSON_SCHEMA_VERSION, PAGE_VERSION};
 use uniclaviger_data::shapes::*;
-use uniclaviger_data::signer::{SignedMessage, SignerIdentity};
 use uniclaviger_data::write::*;
 use uniclaviger_host::{
     FixedClock, Host, HostCommand, HostConfig, HostIo, HostRequest, HostRetryPolicy, HostSleeper,
@@ -25,7 +24,6 @@ use uniclaviger_host::{
 use uniclaviger_store::{
     CommitBindingOutcome, ReadBindingOutcome, StoreReadOutcome, StoreTaskOutcome,
 };
-use uniclaviger_tx_submit::{SendOutcome, SignatureStatus};
 
 const WALLET: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
 const NOW: i64 = 1_700_000_000_000;
@@ -135,59 +133,7 @@ impl HostTasks for ScriptedWriteTasks {
         })
     }
 
-    fn signer_identity(
-        &mut self,
-        _socket: &SignerSocketPath,
-    ) -> Result<SignerIdentity, WriteErrorCode> {
-        self.record("signer_identity");
-        Err(WriteErrorCode::UnsupportedOperation)
-    }
 
-    fn sign_message(
-        &mut self,
-        _task: TaskDescriptor,
-        _request_id: RequestId,
-        _message: &UnsignedMessage,
-        _context: &str,
-        _expected_signer: &SignerPublicKey,
-    ) -> Result<SignedMessage, WriteErrorCode> {
-        self.record("sign_message");
-        Err(WriteErrorCode::UnsupportedOperation)
-    }
-
-    fn assemble_signed_transaction(
-        &mut self,
-        _request: uniclaviger_solana_tx::AssembleRequest,
-    ) -> Result<SignedTransaction, WriteErrorCode> {
-        self.record("assemble_signed_transaction");
-        Err(WriteErrorCode::UnsupportedOperation)
-    }
-
-    fn submit_transaction(
-        &mut self,
-        _task: TaskDescriptor,
-        _signed: &SignedTransaction,
-    ) -> Result<SendOutcome, WriteErrorCode> {
-        self.record("submit_transaction");
-        Err(WriteErrorCode::UnsupportedOperation)
-    }
-
-    fn resend_transaction(
-        &mut self,
-        _signed: &SignedTransaction,
-    ) -> Result<SendOutcome, WriteErrorCode> {
-        self.record("resend_transaction");
-        Err(WriteErrorCode::UnsupportedOperation)
-    }
-
-    fn signature_status(
-        &mut self,
-        _task: TaskDescriptor,
-        _signature: &SignatureBytes,
-    ) -> Result<SignatureStatus, WriteErrorCode> {
-        self.record("signature_status");
-        Err(WriteErrorCode::UnsupportedOperation)
-    }
 }
 
 struct ScriptedIo {

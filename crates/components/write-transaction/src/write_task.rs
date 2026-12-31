@@ -8,16 +8,192 @@
 
 #[cfg(test)]
 pub(crate) mod historical {
-    #![allow(dead_code)]
     use uniclaviger_data::shapes::Slot;
     use uniclaviger_data::write::*;
     use crate::digest::compute_confirmation_digest;
-    use crate::execute::{historical_write_execution_flow, valid_self_transition};
     use crate::intent::historical_write_intent_flow;
     use crate::intent::{instruction_summary, preview_warnings, validate_intent, validate_quote};
 
+    uniclaviger_kernel::machine! {
+        /// Independent historical execution input machine: compile -> simulate -> sign -> submit -> confirm; non-executable validation only.
+        pub(crate) historical_write_execution_flow {
+            initial: Ready;
+            states {
+                Ready, Simulating, AwaitingSignature, Signed, Submitted,
+                SubmittedUnknown
+            }
+            terminal {
+                Confirmed, Failed, FailedBeforeSignature, FailedBeforeBroadcast,
+                NotConfirmed, NeedsPreview
+            }
+            events {
+                PlanCompiled, CompileFailed, SimulationPassed, SimulationRejected,
+                SimulationChangedOutsideBounds, IdentityMismatch, SignatureReceived,
+                SignerRejected, SignerUnavailable, SubmitAccepted, SubmitRejected,
+                SubmitAmbiguous, ExpiredBeforeBroadcast, StatusConfirmed,
+                StatusFailed, StatusAbsent, PollTimeout, DuplicateAccepted,
+                ResendSameBytes, ExpiredWithoutStatus
+            }
+            open {}
+            transitions {
+                Ready {
+                    PlanCompiled => Simulating,
+                    CompileFailed => FailedBeforeSignature,
+                    SimulationPassed => Ready,
+                    SimulationRejected => Ready,
+                    SimulationChangedOutsideBounds => Ready,
+                    IdentityMismatch => Ready,
+                    SignatureReceived => Ready,
+                    SignerRejected => Ready,
+                    SignerUnavailable => Ready,
+                    SubmitAccepted => Ready,
+                    SubmitRejected => Ready,
+                    SubmitAmbiguous => Ready,
+                    ExpiredBeforeBroadcast => Ready,
+                    StatusConfirmed => Ready,
+                    StatusFailed => Ready,
+                    StatusAbsent => Ready,
+                    PollTimeout => Ready,
+                    DuplicateAccepted => Ready,
+                    ResendSameBytes => Ready,
+                    ExpiredWithoutStatus => Ready,
+                }
+                Simulating {
+                    PlanCompiled => Simulating,
+                    CompileFailed => Simulating,
+                    SimulationPassed => AwaitingSignature,
+                    SimulationRejected => FailedBeforeSignature,
+                    SimulationChangedOutsideBounds => NeedsPreview,
+                    IdentityMismatch => Simulating,
+                    SignatureReceived => Simulating,
+                    SignerRejected => Simulating,
+                    SignerUnavailable => Simulating,
+                    SubmitAccepted => Simulating,
+                    SubmitRejected => Simulating,
+                    SubmitAmbiguous => Simulating,
+                    ExpiredBeforeBroadcast => Simulating,
+                    StatusConfirmed => Simulating,
+                    StatusFailed => Simulating,
+                    StatusAbsent => Simulating,
+                    PollTimeout => Simulating,
+                    DuplicateAccepted => Simulating,
+                    ResendSameBytes => Simulating,
+                    ExpiredWithoutStatus => Simulating,
+                }
+                AwaitingSignature {
+                    PlanCompiled => AwaitingSignature,
+                    CompileFailed => AwaitingSignature,
+                    SimulationPassed => AwaitingSignature,
+                    SimulationRejected => AwaitingSignature,
+                    SimulationChangedOutsideBounds => AwaitingSignature,
+                    IdentityMismatch => FailedBeforeSignature,
+                    SignatureReceived => Signed,
+                    SignerRejected => FailedBeforeSignature,
+                    SignerUnavailable => FailedBeforeSignature,
+                    SubmitAccepted => AwaitingSignature,
+                    SubmitRejected => AwaitingSignature,
+                    SubmitAmbiguous => AwaitingSignature,
+                    ExpiredBeforeBroadcast => AwaitingSignature,
+                    StatusConfirmed => AwaitingSignature,
+                    StatusFailed => AwaitingSignature,
+                    StatusAbsent => AwaitingSignature,
+                    PollTimeout => AwaitingSignature,
+                    DuplicateAccepted => AwaitingSignature,
+                    ResendSameBytes => AwaitingSignature,
+                    ExpiredWithoutStatus => AwaitingSignature,
+                }
+                Signed {
+                    PlanCompiled => Signed,
+                    CompileFailed => Signed,
+                    SimulationPassed => Signed,
+                    SimulationRejected => Signed,
+                    SimulationChangedOutsideBounds => Signed,
+                    IdentityMismatch => Signed,
+                    SignatureReceived => Signed,
+                    SignerRejected => Signed,
+                    SignerUnavailable => Signed,
+                    SubmitAccepted => Submitted,
+                    SubmitRejected => FailedBeforeBroadcast,
+                    SubmitAmbiguous => SubmittedUnknown,
+                    ExpiredBeforeBroadcast => NotConfirmed,
+                    StatusConfirmed => Signed,
+                    StatusFailed => Signed,
+                    StatusAbsent => Signed,
+                    PollTimeout => Signed,
+                    DuplicateAccepted => Signed,
+                    ResendSameBytes => Signed,
+                    ExpiredWithoutStatus => Signed,
+                }
+                Submitted {
+                    PlanCompiled => Submitted,
+                    CompileFailed => Submitted,
+                    SimulationPassed => Submitted,
+                    SimulationRejected => Submitted,
+                    SimulationChangedOutsideBounds => Submitted,
+                    IdentityMismatch => Submitted,
+                    SignatureReceived => Submitted,
+                    SignerRejected => Submitted,
+                    SignerUnavailable => Submitted,
+                    SubmitAccepted => Submitted,
+                    SubmitRejected => Submitted,
+                    SubmitAmbiguous => Submitted,
+                    ExpiredBeforeBroadcast => Submitted,
+                    StatusConfirmed => Confirmed,
+                    StatusFailed => Failed,
+                    StatusAbsent => SubmittedUnknown,
+                    PollTimeout => SubmittedUnknown,
+                    DuplicateAccepted => Submitted,
+                    ResendSameBytes => Submitted,
+                    ExpiredWithoutStatus => Submitted,
+                }
+                SubmittedUnknown {
+                    PlanCompiled => SubmittedUnknown,
+                    CompileFailed => SubmittedUnknown,
+                    SimulationPassed => SubmittedUnknown,
+                    SimulationRejected => SubmittedUnknown,
+                    SimulationChangedOutsideBounds => SubmittedUnknown,
+                    IdentityMismatch => SubmittedUnknown,
+                    SignatureReceived => SubmittedUnknown,
+                    SignerRejected => SubmittedUnknown,
+                    SignerUnavailable => SubmittedUnknown,
+                    SubmitAccepted => SubmittedUnknown,
+                    SubmitRejected => SubmittedUnknown,
+                    SubmitAmbiguous => SubmittedUnknown,
+                    ExpiredBeforeBroadcast => SubmittedUnknown,
+                    StatusConfirmed => Confirmed,
+                    StatusFailed => Failed,
+                    StatusAbsent => SubmittedUnknown,
+                    PollTimeout => SubmittedUnknown,
+                    DuplicateAccepted => SubmittedUnknown,
+                    ResendSameBytes => Submitted,
+                    ExpiredWithoutStatus => NotConfirmed,
+                }
+            }
+        }
+    }
+
+    /// True when an event holds the same state as a legitimate self-loop rather
+    /// than an out-of-stage no-op. Used by the session to distinguish accepted
+    /// duplicate-submission status refresh from contract violations.
+    pub(crate) fn valid_self_transition(
+        state: historical_write_execution_flow::State,
+        event: historical_write_execution_flow::Event,
+    ) -> bool {
+        matches!(
+            (state, event),
+            (
+                historical_write_execution_flow::State::Submitted,
+                historical_write_execution_flow::Event::DuplicateAccepted
+            ) | (
+                historical_write_execution_flow::State::SubmittedUnknown,
+                historical_write_execution_flow::Event::StatusAbsent
+            )
+        )
+    }
+
     /// Events accepted by the confirmation session. Payloads carry only safe error
     /// codes or confirmation digests, never raw input.
+    #[allow(dead_code)]
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub(crate) enum HistoricalConfirmationEvent {
         IntentValid,
@@ -66,21 +242,8 @@ pub(crate) mod historical {
             }
         }
 
-        /// Alias for [`HistoricalConfirmationInput::new`].
-        pub fn begin(intent: WriteIntent) -> Self {
-            Self::new(intent)
-        }
-
         pub fn state(&self) -> historical_write_intent_flow::State {
             self.state
-        }
-
-        pub fn intent(&self) -> Option<&WriteIntent> {
-            self.intent.as_ref()
-        }
-
-        pub fn confirmation_digest(&self) -> Option<ConfirmationDigest> {
-            self.confirmation_digest
         }
 
         pub fn contract_errors(&self) -> &[WriteErrorCode] {
@@ -174,18 +337,6 @@ pub(crate) mod historical {
             self.advance(HistoricalConfirmationEvent::Expired)
         }
 
-        pub fn target_mismatch(&mut self) -> historical_write_intent_flow::State {
-            self.advance(HistoricalConfirmationEvent::TargetMismatch)
-        }
-
-        pub fn state_changed(&mut self) -> historical_write_intent_flow::State {
-            self.advance(HistoricalConfirmationEvent::StateChanged)
-        }
-
-        pub fn bounds_exceeded(&mut self) -> historical_write_intent_flow::State {
-            self.advance(HistoricalConfirmationEvent::BoundsExceeded)
-        }
-
         pub fn plan_changed_within_bounds(&mut self) -> historical_write_intent_flow::State {
             self.advance(HistoricalConfirmationEvent::PlanChangedWithinBounds)
         }
@@ -259,6 +410,7 @@ pub(crate) mod historical {
     }
 
     /// Events accepted by the execution session.
+    #[allow(dead_code)]
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub(crate) enum HistoricalExecutionEvent {
         PlanCompiled,
@@ -336,16 +488,8 @@ pub(crate) mod historical {
             }
         }
 
-        pub fn state(&self) -> historical_write_execution_flow::State {
-            self.state
-        }
-
         pub fn signature(&self) -> Option<SignatureBytes> {
             self.signature
-        }
-
-        pub fn submitted_signature(&self) -> Option<SignatureBytes> {
-            self.submitted_signature
         }
 
         pub fn slot(&self) -> Option<Slot> {
@@ -354,10 +498,6 @@ pub(crate) mod historical {
 
         pub fn contract_errors(&self) -> &[WriteErrorCode] {
             &self.contract_errors
-        }
-
-        pub fn last_error(&self) -> Option<WriteErrorCode> {
-            self.last_error
         }
 
         fn contract_violation(&mut self) -> HistoricalExecutionOutcome {

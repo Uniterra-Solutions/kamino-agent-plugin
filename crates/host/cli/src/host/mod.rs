@@ -57,9 +57,8 @@ use uniclaviger_data::contracts::*;
 use uniclaviger_data::position::{PositionError, PositionStatus, PreviewRecord};
 use uniclaviger_data::positions::{ContractVersions, FieldCatalog, MintDecimalsCatalog, SourceMap};
 use uniclaviger_data::shapes::*;
-use uniclaviger_data::signer::{SignMessageRequest, SignedMessage, SignerIdentity};
+use uniclaviger_data::signer::{SignMessageRequest, SignedMessage};
 use uniclaviger_data::write::*;
-use uniclaviger_solana_tx::AssembleRequest;
 use uniclaviger_store::{
     LoadDecimalsOutcome, LoadDecimalsTask, LoadFieldCatalogOutcome, LoadFieldCatalogTask,
     LoadSourcesOutcome, LoadSourcesTask, LoadVersionsOutcome, LoadVersionsTask,
@@ -67,7 +66,7 @@ use uniclaviger_store::{
 };
 use uniclaviger_terminal as terminal;
 use uniclaviger_terminal::TerminalIo;
-use uniclaviger_tx_submit::{SendOutcome, SignatureStatus};
+use uniclaviger_tx_submit::SendOutcome;
 
 /// Canonical KLend program id used for direct obligation scans.
 pub const KLEND_PROGRAM_ID: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
@@ -727,58 +726,6 @@ pub trait HostTasks {
         input: OutputRequest,
     ) -> ProcessResult<RenderedOutput>;
 
-    /// Read the public signer identity through the sign socket.
-    fn signer_identity(
-        &mut self,
-        _socket: &SignerSocketPath,
-    ) -> Result<SignerIdentity, WriteErrorCode> {
-        Err(WriteErrorCode::SignerUnavailable)
-    }
-    /// Sign one exact unsigned message through the signer socket.
-    fn sign_message(
-        &mut self,
-        _task: TaskDescriptor,
-        _request_id: RequestId,
-        _message: &UnsignedMessage,
-        _context: &str,
-        _expected_signer: &SignerPublicKey,
-    ) -> Result<SignedMessage, WriteErrorCode> {
-        Err(WriteErrorCode::SignerUnavailable)
-    }
-
-    /// Assemble and locally verify the signed transaction bytes.
-    fn assemble_signed_transaction(
-        &mut self,
-        _request: AssembleRequest,
-    ) -> Result<SignedTransaction, WriteErrorCode> {
-        Err(WriteErrorCode::SignerIdentityMismatch)
-    }
-
-    /// Broadcast the frozen signed transaction once.
-    fn submit_transaction(
-        &mut self,
-        _task: TaskDescriptor,
-        _signed: &SignedTransaction,
-    ) -> Result<SendOutcome, WriteErrorCode> {
-        Err(WriteErrorCode::SubmitUnknown)
-    }
-
-    /// Resend the exact same frozen signed transaction bytes.
-    fn resend_transaction(
-        &mut self,
-        _signed: &SignedTransaction,
-    ) -> Result<SendOutcome, WriteErrorCode> {
-        Err(WriteErrorCode::SubmitUnknown)
-    }
-
-    /// Query the current signature status without re-signing.
-    fn signature_status(
-        &mut self,
-        _task: TaskDescriptor,
-        _signature: &SignatureBytes,
-    ) -> Result<SignatureStatus, WriteErrorCode> {
-        Err(WriteErrorCode::SubmitUnknown)
-    }
     /// External results that arrived outside a Host dispatch. The default is
     /// empty; a double can inject late, duplicate or wrong-typed results.
     fn take_intruding_replies(&mut self) -> Vec<QueryReply> {
