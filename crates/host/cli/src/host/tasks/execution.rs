@@ -31,7 +31,8 @@ use uniclaviger_solana_tx::{TransactionError, VerifyFrozenInput, VerifyFrozenTas
 use uniclaviger_store::{
     ClaimPositionPreviewOutcome, ClaimPositionPreviewTask, LoadPositionPreviewOutcome,
     LoadPositionPreviewReason, LoadPositionPreviewTask, LocalStore, PreviewOutcome,
-    PreviewSignatureStage, PreviewStoreTask,
+    PreviewSignatureStage, PreviewStoreTask, RecordPositionSignatureOutcome,
+    RecordPositionSignatureTask,
 };
 use uniclaviger_tx_submit::{
     Commitment, SendOutcome, SignatureStatus, SolanaRpcTransport, TxSubmitConfig, TxSubmitError,
@@ -186,14 +187,14 @@ fn update_record_submitted(
         return;
     }
     let now = state.last_time.unwrap_or_else(|| record.issued_at());
-    let result = PreviewStoreTask::new(store).record_signature(
+    let result = RecordPositionSignatureTask::new(store).record(
         record.digest(),
         record.revision(),
         signature,
         PreviewSignatureStage::Submitted,
         now,
     );
-    if let ProcessResult::Completed(updated) = result {
+    if let RecordPositionSignatureOutcome::Recorded(updated) = result {
         state.record = Some(updated);
     }
 }
@@ -409,20 +410,21 @@ pub(super) fn record_signature(
     {
         return Err(PositionError::InvalidSignature);
     }
-    match PreviewStoreTask::new(store).record_signature(
+    match RecordPositionSignatureTask::new(store).record(
         digest,
         expected_revision,
         signature,
         stage,
         now,
     ) {
-        ProcessResult::Completed(record) => {
+        RecordPositionSignatureOutcome::Recorded(record) => {
             state.adopt_record(record.clone(), now);
             Ok(record)
         }
-        ProcessResult::Refused(error)
-        | ProcessResult::Unavailable(error)
-        | ProcessResult::Failed(error) => Err(map_store_mutation_error(error)),
+        RecordPositionSignatureOutcome::RevisionConflict(error)
+        | RecordPositionSignatureOutcome::IllegalTransition(error) => {
+            Err(map_store_mutation_error(error))
+        }
     }
 }
 
