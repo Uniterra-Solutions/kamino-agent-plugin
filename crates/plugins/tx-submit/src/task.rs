@@ -114,14 +114,22 @@ machine! {
 
 machine! {
     /// SendFrozen operation: one mainnet sendTransaction exchange of the exact
-    /// frozen signed transaction. It never retries, resends, rebuilds bytes or
-    /// decides Host resend budgets. Every other cell is an explicit reject
-    /// returning `None`.
+    /// frozen signed transaction. It is the single owner of the broadcast
+    /// response classification: accepted, duplicate, possibly-sent,
+    /// rejected (known preflight write code), chain-failed (local refusal) or
+    /// known-reject (provider JSON-RPC error response). It never retries,
+    /// resends, rebuilds bytes or decides Host resend budgets. Every other cell
+    /// is an explicit reject returning `None`.
     pub send_frozen_flow {
         initial: Requested;
         states { Requested, Sending }
-        terminal { Accepted, DuplicateAccepted, Rejected, ChainFailed }
-        events { Begin, Accepted, DuplicateAccepted, Rejected, Failed }
+        terminal {
+            Accepted, Duplicate, PossiblySent, Rejected, ChainFailed, KnownReject
+        }
+        events {
+            Begin, Accepted, Duplicate, PossiblySent, Rejected, ChainFailed,
+            KnownReject
+        }
         open {}
         transitions {
             Requested {
@@ -129,13 +137,18 @@ machine! {
             }
             Sending {
                 Accepted => Accepted,
-                DuplicateAccepted => DuplicateAccepted,
+                Duplicate => Duplicate,
+                PossiblySent => PossiblySent,
                 Rejected => Rejected,
-                Failed => ChainFailed,
+                ChainFailed => ChainFailed,
+                KnownReject => KnownReject,
             }
         }
         reject {
-            Requested { Accepted, DuplicateAccepted, Rejected, Failed }
+            Requested {
+                Accepted, Duplicate, PossiblySent, Rejected, ChainFailed,
+                KnownReject
+            }
             Sending { Begin }
         }
     }
@@ -361,24 +374,7 @@ impl<'a> SendFrozenTask<'a> {
             },
             move |root| crate::rpc::parse_send(root, &signed_for_parse),
         );
-        let (event, terminal) = match outcome.result {
-            Some(SendOutcome::Accepted { .. }) => (
-                send_frozen_flow::Event::Accepted,
-                send_frozen_flow::State::Accepted,
-            ),
-            Some(SendOutcome::DuplicateAccepted { .. }) => (
-                send_frozen_flow::Event::DuplicateAccepted,
-                send_frozen_flow::State::DuplicateAccepted,
-            ),
-            Some(SendOutcome::Rejected { .. }) => (
-                send_frozen_flow::Event::Rejected,
-                send_frozen_flow::State::Rejected,
-            ),
-            None => (
-                send_frozen_flow::Event::Failed,
-                send_frozen_flow::State::ChainFailed,
-            ),
-        };
+        let (event, terminal) = classify_send_frozen(&outcome);
         let terminal_state = state
             .step(event)
             .expect("send_frozen_flow declares the classified terminal");
@@ -390,6 +386,48 @@ impl<'a> SendFrozenTask<'a> {
             error: outcome.error,
             diagnostic: outcome.diagnostic,
         }
+    }
+}
+
+fn classify_send_frozen(
+    outcome: &TxSubmitOutcome<SendOutcome>,
+) -> (send_frozen_flow::Event, send_frozen_flow::State) {
+    match &outcome.result {
+        Some(SendOutcome::Accepted { .. }) => (
+            send_frozen_flow::Event::Accepted,
+            send_frozen_flow::State::Accepted,
+        ),
+        Some(SendOutcome::DuplicateAccepted { .. }) => (
+            send_frozen_flow::Event::Duplicate,
+            send_frozen_flow::State::Duplicate,
+        ),
+        Some(SendOutcome::Rejected { .. }) => (
+            send_frozen_flow::Event::Rejected,
+            send_frozen_flow::State::Rejected,
+        ),
+        None => match outcome.error {
+            Some(TxSubmitError::JsonRpcError { .. }) => (
+                send_frozen_flow::Event::KnownReject,
+                send_frozen_flow::State::KnownReject,
+            ),
+            Some(
+                TxSubmitError::Timeout
+                | TxSubmitError::ConnectionFailed
+                | TxSubmitError::ConnectionReset
+                | TxSubmitError::RateLimited
+                | TxSubmitError::ServerError
+                | TxSubmitError::HttpRejected { .. }
+                | TxSubmitError::MalformedResponse
+                | TxSubmitError::SignatureMismatch,
+            ) => (
+                send_frozen_flow::Event::PossiblySent,
+                send_frozen_flow::State::PossiblySent,
+            ),
+            _ => (
+                send_frozen_flow::Event::ChainFailed,
+                send_frozen_flow::State::ChainFailed,
+            ),
+        },
     }
 }
 

@@ -1153,14 +1153,6 @@ pub(crate) fn bridge_simulation_diagnostics_from_write_error(
 }
 
 pub(crate) fn tx_error(error: TxSubmitError, stage: BridgeStage) -> BridgeError {
-    if stage == BridgeStage::Submit && matches!(error, TxSubmitError::JsonRpcError { .. }) {
-        return bridge_error(
-            BridgeErrorCode::SubmitRejected,
-            stage,
-            false,
-            "fix the rejected Solana broadcast before retrying",
-        );
-    }
     let (code, retryable, action) = match error {
         TxSubmitError::UnsupportedNetwork => (
             BridgeErrorCode::UnsupportedNetwork,

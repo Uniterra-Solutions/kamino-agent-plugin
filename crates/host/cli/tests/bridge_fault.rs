@@ -965,6 +965,42 @@ fn approve_write_step_and_broadcast_operations_own_host_boundaries() {
     assert!(write.contains("SendFrozenTask::new("));
     assert!(write.contains("QuerySignatureTask::new("));
     assert!(write.contains("task.resimulation_failed("));
+    let broadcast_start = write.find("fn broadcast_artifact(").unwrap();
+    let broadcast_end = write[broadcast_start..]
+        .find("\nfn bridge_error_owned_code(")
+        .map(|offset| broadcast_start + offset)
+        .unwrap();
+    let broadcast = &write[broadcast_start..broadcast_end];
+    for required in [
+        "send_frozen_flow::State::Accepted",
+        "send_frozen_flow::State::Duplicate",
+        "send_frozen_flow::State::PossiblySent",
+        "send_frozen_flow::State::Rejected",
+        "send_frozen_flow::State::ChainFailed",
+        "send_frozen_flow::State::KnownReject",
+        "submit_raw_flow::State::Accepted",
+        "submit_raw_flow::State::Rejected",
+        "submit_raw_flow::State::PossiblySent",
+    ] {
+        assert!(
+            broadcast.contains(required),
+            "broadcast_artifact must consume only the plugin single-operation classification: {required}"
+        );
+    }
+    for removed in [
+        "EvmResultClass",
+        "outcome.result_class",
+        "TxSubmitError",
+    ] {
+        assert!(
+            !broadcast.contains(removed),
+            "broadcast_artifact must not infer provider disposition from result/error types: {removed}"
+        );
+    }
+    assert!(
+        !bridge.contains("matches!(error, TxSubmitError::JsonRpcError { .. })"),
+        "Host tx_error must not infer a Solana broadcast rejection from the provider error variant"
+    );
     for removed in [
         "fn reverted_receipt(",
         "fn reissued_preview_report(",
@@ -1072,13 +1108,22 @@ fn receive_write_step_operation_owns_intent_gate_and_no_auto_receive() {
         "the shared cross-step execute gate wrapper must be removed"
     );
     assert!(!write.contains("BridgeTransferTask::reissued_preview_report("));
-    // The original PossiblySent broadcast classification stays owned by the
-    // evm SubmitRaw operation.
+    // The typed broadcast classification stays owned by the EVM SubmitRaw
+    // operation (accepted, rejected, possibly-sent).
     let evm = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../plugins/evm/src/task.rs"),
     );
     if let Ok(evm) = evm {
-        assert!(evm.contains("submit_raw_flow::State::PossiblySent"));
+        for required in [
+            "submit_raw_flow::State::Accepted",
+            "submit_raw_flow::State::Rejected",
+            "submit_raw_flow::State::PossiblySent",
+        ] {
+            assert!(
+                evm.contains(required),
+                "evm SubmitRaw must keep the typed broadcast classification: {required}"
+            );
+        }
     }
 }
