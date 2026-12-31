@@ -5,7 +5,8 @@ use uniclaviger_data::shapes::{AccountFilter, AccountId, ChainAccount, Slot};
 use uniclaviger_kernel::{MachineSpec, validate_machine};
 use uniclaviger_rpc::{
     DataSlice, RpcCallOutcome, RpcCallRequest, RpcHttpRequest, RpcHttpResponse, RpcQuery,
-    RpcResultClass, RpcTaskOutcome, RpcTransport, RpcTransportError, rpc_exchange_flow,
+    RpcResultClass, RpcTaskOutcome, RpcTransport, RpcTransportError, ScanAccountsRequest,
+    rpc_exchange_flow, scan_accounts_flow,
 };
 
 fn assert_machine(name: &str, spec: &MachineSpec, path: &[&str], expected: &[&str]) {
@@ -81,6 +82,60 @@ fn rpc_exchange_machine_has_declared_paths_and_no_waiting_states() {
 }
 
 #[test]
+fn scan_accounts_machine_has_declared_paths_and_closed_open() {
+    assert!(
+        scan_accounts_flow::SPEC.open.is_empty(),
+        "scan_accounts_flow must close open states with explicit reject cells"
+    );
+    validate_machine(&scan_accounts_flow::SPEC).unwrap();
+    assert_machine(
+        "scan_accounts_flow",
+        &scan_accounts_flow::SPEC,
+        &["Start", "Send", "Receive", "Decode", "ReachComplete"],
+        &[
+            "Requested",
+            "Sending",
+            "Receiving",
+            "Decoding",
+            "Finalizing",
+            "Complete",
+        ],
+    );
+    assert_machine(
+        "scan_accounts_flow",
+        &scan_accounts_flow::SPEC,
+        &[
+            "Start",
+            "TransportTimedOut",
+            "Receive",
+            "DecodeFailed",
+            "ReachTimeout",
+        ],
+        &[
+            "Requested",
+            "Sending",
+            "Receiving",
+            "Decoding",
+            "Finalizing",
+            "UnavailableTimeout",
+        ],
+    );
+    for state in scan_accounts_flow::SPEC
+        .states
+        .iter()
+        .chain(scan_accounts_flow::SPEC.events.iter())
+    {
+        let lower = state.to_ascii_lowercase();
+        for forbidden in ["wait", "retry", "backoff", "sleep", "poll"] {
+            assert!(
+                !lower.contains(forbidden),
+                "scan machine must not contain scheduling state or event {state}"
+            );
+        }
+    }
+}
+
+#[test]
 fn every_result_class_maps_to_its_terminal_state() {
     let classes = [
         RpcResultClass::Complete,
@@ -118,23 +173,23 @@ impl RpcTransport for RecordingTransport {
 
 #[test]
 fn declared_query_outcome_and_transport_types_are_importable_and_round_trip() {
-    let program_accounts = RpcCallRequest {
+    let program_accounts = ScanAccountsRequest {
         url: "https://example.invalid/rpc".to_string(),
-        query: RpcQuery::ProgramAccounts {
-            program_id: AccountId::new("KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD"),
-            filters: vec![AccountFilter {
-                offset: 64,
-                value: vec![1, 2, 3],
-            }],
-            data_slice: Some(DataSlice {
-                offset: 8,
-                length: 32,
-            }),
-            cursor: Some("cursor-1".to_string()),
-        },
+        program_id: AccountId::new("KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD"),
+        filters: vec![AccountFilter {
+            offset: 64,
+            value: vec![1, 2, 3],
+        }],
+        data_slice: Some(DataSlice {
+            offset: 8,
+            length: 32,
+        }),
+        cursor: Some("cursor-1".to_string()),
+        min_context_slot: Some(Slot(77)),
+        confirmed: true,
     };
     let encoded = serde_json::to_string(&program_accounts).unwrap();
-    let decoded: RpcCallRequest = serde_json::from_str(&encoded).unwrap();
+    let decoded: ScanAccountsRequest = serde_json::from_str(&encoded).unwrap();
     assert_eq!(decoded, program_accounts);
 
     let account_info = RpcCallRequest {
@@ -143,9 +198,9 @@ fn declared_query_outcome_and_transport_types_are_importable_and_round_trip() {
             address: AccountId::new("g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT"),
         },
     };
-    let encoded = serde_json::to_string(&account_info).unwrap();
+    let account_encoded = serde_json::to_string(&account_info).unwrap();
     assert_eq!(
-        serde_json::from_str::<RpcCallRequest>(&encoded).unwrap(),
+        serde_json::from_str::<RpcCallRequest>(&account_encoded).unwrap(),
         account_info
     );
 

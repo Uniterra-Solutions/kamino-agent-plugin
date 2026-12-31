@@ -60,7 +60,19 @@ fn run_klend(page: ScanPage) -> ExternalEvidence {
     let mut source = ScriptedSource {
         pages: VecDeque::from([page]),
     };
-    KlendTask::new(&mut source).run(&klend_request())
+    run_task(&klend_request(), &mut source)
+}
+
+fn run_task(request: &KlendReadRequest, source: &mut dyn KlendAccountSource) -> ExternalEvidence {
+    let mut task = KlendTask::new();
+    let mut query = task.start(request);
+    loop {
+        let page = source.scan_program_accounts(&query);
+        match task.accept_scan_page(page) {
+            Some(next) => query = next,
+            None => return task.finish(source),
+        }
+    }
 }
 
 #[test]

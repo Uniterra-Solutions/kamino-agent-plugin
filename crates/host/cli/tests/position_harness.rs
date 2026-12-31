@@ -26,7 +26,10 @@ use uniclaviger_host::{HostClock, HostSleeper};
 use uniclaviger_klend::{KlendAccountSource, ScanPage};
 use uniclaviger_metrics::{HttpRequest as MetricsRequest, HttpTransport as _, MetricsSource as _};
 use uniclaviger_portfolio::{HttpRequest as PortfolioRequest, HttpTransport as _};
-use uniclaviger_rpc::{RpcCallRequest, RpcQuery, RpcResultClass, RpcTask, RpcTransport};
+use uniclaviger_rpc::{
+    RpcCallRequest, RpcQuery, RpcResultClass, RpcTask, RpcTransport, ScanAccountsRequest,
+    ScanAccountsResultClass, ScanAccountsTask,
+};
 use uniclaviger_solana_tx::{
     AssembleRequest, CompileRequest, LookupTable, TransactionAssembler, TransactionCompiler,
 };
@@ -1137,18 +1140,18 @@ fn scripted_rpc_fixture_drives_read_and_tx_transports_on_single_endpoint() {
     let endpoint = rpc.endpoint().to_string();
     let read = rpc.read_transport();
 
-    let read_outcome = RpcTask::new(&read).run(&RpcCallRequest {
+    let read_outcome = ScanAccountsTask::new(&read).run(&ScanAccountsRequest {
         url: endpoint.clone(),
-        query: RpcQuery::ProgramAccounts {
-            program_id: AccountId::new(KLEND_PROGRAM_ID),
-            filters: Vec::new(),
-            data_slice: None,
-            cursor: None,
-        },
+        program_id: AccountId::new(KLEND_PROGRAM_ID),
+        filters: Vec::new(),
+        data_slice: None,
+        cursor: None,
+        min_context_slot: None,
+        confirmed: false,
     });
-    assert_eq!(read_outcome.result_class, RpcResultClass::Complete);
-    assert_eq!(read_outcome.outcome.context_slot, Some(Slot(FIXED_SLOT)));
-    assert!(read_outcome.outcome.accounts.is_empty());
+    assert_eq!(read_outcome.result_class, ScanAccountsResultClass::Complete);
+    assert_eq!(read_outcome.context_slot, Some(Slot(FIXED_SLOT)));
+    assert!(read_outcome.accounts.is_empty());
     let account_info_outcome = RpcTask::new(&read).run(&RpcCallRequest {
         url: endpoint.clone(),
         query: RpcQuery::AccountInfo {

@@ -4,8 +4,8 @@ use uniclaviger_data::contracts::StopReason;
 use uniclaviger_kernel::{IGNORE_TARGET, MachineSpec, REJECT_TARGET};
 use uniclaviger_rpc::rpc_exchange_flow::{Event, State};
 use uniclaviger_rpc::{
-    RpcCallOutcome, RpcResultClass, RpcTaskOutcome, position_batch_flow, position_read_flow,
-    rpc_exchange_flow,
+    RpcCallOutcome, RpcResultClass, RpcTaskOutcome, ScanAccountsResultClass, position_batch_flow,
+    position_read_flow, rpc_exchange_flow, scan_accounts_flow,
 };
 
 fn state_by_name(name: &str) -> State {
@@ -391,4 +391,134 @@ fn t31_position_batch_machine_is_exhaustively_bounded_and_closed() {
             );
         }
     }
+}
+
+#[test]
+fn scan_accounts_machine_is_exhaustively_closed_and_bounded() {
+    use scan_accounts_flow::{Event as ScanEvent, State as ScanState};
+
+    let spec = &scan_accounts_flow::SPEC;
+    uniclaviger_kernel::validate_machine(spec).unwrap();
+    assert!(
+        spec.open.is_empty(),
+        "scan_accounts_flow must close open states"
+    );
+    for state in ScanState::ALL {
+        for event in ScanEvent::ALL {
+            let declared = declared_target(spec, state.name(), event.name());
+            if !spec.terminal.contains(&state.name()) {
+                assert!(
+                    declared.is_some(),
+                    "missing explicit scan cell ({}, {})",
+                    state.name(),
+                    event.name()
+                );
+            }
+            assert_eq!(
+                state.step(*event).map(ScanState::name),
+                declared.and_then(declared_step),
+                "scan cell ({}, {}) disagrees with declaration",
+                state.name(),
+                event.name()
+            );
+            for forbidden in ["wait", "retry", "backoff", "sleep", "poll", "schedule"] {
+                assert!(
+                    !state.name().to_ascii_lowercase().contains(forbidden),
+                    "{}",
+                    state.name()
+                );
+                assert!(
+                    !event.name().to_ascii_lowercase().contains(forbidden),
+                    "{}",
+                    event.name()
+                );
+            }
+        }
+        if spec.terminal.contains(&state.name()) {
+            for event in ScanEvent::ALL {
+                assert_eq!(
+                    state.step(*event),
+                    None,
+                    "terminal scan state {} must reject {}",
+                    state.name(),
+                    event.name()
+                );
+            }
+        }
+    }
+    let classes = [
+        ScanAccountsResultClass::Complete,
+        ScanAccountsResultClass::UnavailableTimeout,
+        ScanAccountsResultClass::Refused,
+        ScanAccountsResultClass::StoppedByBudget,
+        ScanAccountsResultClass::StoppedDuplicateCursor,
+        ScanAccountsResultClass::Failed,
+        ScanAccountsResultClass::Unsupported,
+    ];
+    for class in classes {
+        let terminal = class.terminal_state();
+        assert_eq!(
+            ScanAccountsResultClass::from_terminal(terminal),
+            Some(class)
+        );
+    }
+
+    fn walk(
+        state: ScanState,
+        depth: usize,
+        path: &mut Vec<ScanState>,
+        visited: &mut Vec<ScanState>,
+        terminal_paths: &mut usize,
+        max_depth: &mut usize,
+    ) {
+        let spec = &scan_accounts_flow::SPEC;
+        assert!(!path.contains(&state), "cycle detected at {}", state.name());
+        if !visited.contains(&state) {
+            visited.push(state);
+        }
+        if spec.terminal.contains(&state.name()) {
+            *terminal_paths += 1;
+            *max_depth = (*max_depth).max(depth);
+            return;
+        }
+        path.push(state);
+        for event in ScanEvent::ALL {
+            if let Some(next) = state.step(*event) {
+                walk(next, depth + 1, path, visited, terminal_paths, max_depth);
+            }
+        }
+        path.pop();
+    }
+
+    let initial = ScanState::ALL
+        .iter()
+        .copied()
+        .find(|state| state.name() == spec.initial)
+        .unwrap();
+    let mut path = Vec::new();
+    let mut visited = Vec::new();
+    let mut terminal_paths = 0usize;
+    let mut max_depth = 0usize;
+    walk(
+        initial,
+        0,
+        &mut path,
+        &mut visited,
+        &mut terminal_paths,
+        &mut max_depth,
+    );
+    assert_eq!(
+        visited.len(),
+        ScanState::ALL.len(),
+        "unreachable scan state"
+    );
+    for terminal in spec.terminal {
+        assert!(
+            visited.iter().any(|state| state.name() == *terminal),
+            "terminal {terminal} unreachable"
+        );
+    }
+    assert!(terminal_paths > 0);
+    assert!(max_depth <= ScanState::ALL.len());
+    assert_eq!(max_depth, 5, "scan machine has fixed five-stage depth");
 }

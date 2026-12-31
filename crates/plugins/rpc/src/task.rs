@@ -88,6 +88,132 @@ uniclaviger_kernel::machine! {
     }
 }
 
+uniclaviger_kernel::machine! {
+    /// ScanAccounts page operation: requested -> send -> receive -> decode ->
+    /// terminal. It owns account-scan request encoding, response/account
+    /// decoding, cursor and context-slot handling and typed result classes.
+    /// Waiting, retry and backoff stay in the Host outside the machine.
+    pub scan_accounts_flow {
+        initial: Requested;
+        states { Requested, Sending, Receiving, Decoding, Finalizing }
+        terminal {
+            Complete, UnavailableTimeout, Refused, StoppedByBudget,
+            StoppedDuplicateCursor, Failed, Unsupported
+        }
+        events {
+            Start, Send, TransportTimedOut, TransportFailed, Receive,
+            HttpRefused, UnsupportedQuery, Decode, DecodeFailed,
+            BudgetExhausted, DuplicateCursorStop, ReachComplete, ReachTimeout,
+            ReachRefused, ReachBudget, ReachDuplicateCursor, ReachFailed,
+            ReachUnsupported
+        }
+        open {}
+        transitions {
+            Requested {
+                Start => Sending,
+            }
+            Sending {
+                Send => Receiving,
+                TransportTimedOut => Receiving,
+                TransportFailed => Receiving,
+            }
+            Receiving {
+                Receive => Decoding,
+                HttpRefused => Decoding,
+                UnsupportedQuery => Decoding,
+            }
+            Decoding {
+                Decode => Finalizing,
+                DecodeFailed => Finalizing,
+                BudgetExhausted => Finalizing,
+                DuplicateCursorStop => Finalizing,
+            }
+            Finalizing {
+                ReachComplete => Complete,
+                ReachTimeout => UnavailableTimeout,
+                ReachRefused => Refused,
+                ReachBudget => StoppedByBudget,
+                ReachDuplicateCursor => StoppedDuplicateCursor,
+                ReachFailed => Failed,
+                ReachUnsupported => Unsupported,
+            }
+        }
+        reject {
+        Requested {
+            Send, TransportTimedOut, TransportFailed, Receive, HttpRefused,
+            UnsupportedQuery, Decode, DecodeFailed, BudgetExhausted,
+            DuplicateCursorStop, ReachComplete, ReachTimeout, ReachRefused,
+            ReachBudget, ReachDuplicateCursor, ReachFailed, ReachUnsupported
+        }
+        Sending {
+            Start, Receive, HttpRefused, UnsupportedQuery, Decode,
+            DecodeFailed, BudgetExhausted, DuplicateCursorStop, ReachComplete,
+            ReachTimeout, ReachRefused, ReachBudget, ReachDuplicateCursor,
+            ReachFailed, ReachUnsupported
+        }
+        Receiving {
+            Start, Send, TransportTimedOut, TransportFailed, Decode,
+            DecodeFailed, BudgetExhausted, DuplicateCursorStop, ReachComplete,
+            ReachTimeout, ReachRefused, ReachBudget, ReachDuplicateCursor,
+            ReachFailed, ReachUnsupported
+        }
+        Decoding {
+            Start, Send, TransportTimedOut, TransportFailed, Receive,
+            HttpRefused, UnsupportedQuery, ReachComplete, ReachTimeout,
+            ReachRefused, ReachBudget, ReachDuplicateCursor, ReachFailed,
+            ReachUnsupported
+        }
+        Finalizing {
+            Start, Send, TransportTimedOut, TransportFailed, Receive,
+            HttpRefused, UnsupportedQuery, Decode, DecodeFailed,
+            BudgetExhausted, DuplicateCursorStop
+        }
+        }
+    }
+}
+
+uniclaviger_kernel::data! {
+    /// Terminal result classes exposed by the ScanAccounts operation.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ScanAccountsResultClass {
+        Complete,
+        UnavailableTimeout,
+        Refused,
+        StoppedByBudget,
+        StoppedDuplicateCursor,
+        Failed,
+        Unsupported,
+    }
+}
+
+impl ScanAccountsResultClass {
+    pub fn terminal_state(self) -> scan_accounts_flow::State {
+        match self {
+            Self::Complete => scan_accounts_flow::State::Complete,
+            Self::UnavailableTimeout => scan_accounts_flow::State::UnavailableTimeout,
+            Self::Refused => scan_accounts_flow::State::Refused,
+            Self::StoppedByBudget => scan_accounts_flow::State::StoppedByBudget,
+            Self::StoppedDuplicateCursor => scan_accounts_flow::State::StoppedDuplicateCursor,
+            Self::Failed => scan_accounts_flow::State::Failed,
+            Self::Unsupported => scan_accounts_flow::State::Unsupported,
+        }
+    }
+
+    pub fn from_terminal(state: scan_accounts_flow::State) -> Option<Self> {
+        match state {
+            scan_accounts_flow::State::Complete => Some(Self::Complete),
+            scan_accounts_flow::State::UnavailableTimeout => Some(Self::UnavailableTimeout),
+            scan_accounts_flow::State::Refused => Some(Self::Refused),
+            scan_accounts_flow::State::StoppedByBudget => Some(Self::StoppedByBudget),
+            scan_accounts_flow::State::StoppedDuplicateCursor => Some(Self::StoppedDuplicateCursor),
+            scan_accounts_flow::State::Failed => Some(Self::Failed),
+            scan_accounts_flow::State::Unsupported => Some(Self::Unsupported),
+            _ => None,
+        }
+    }
+}
+
 uniclaviger_kernel::data! {
     /// Terminal result classes exposed by the RPC exchange task.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]

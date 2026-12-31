@@ -5,8 +5,9 @@
 //! [`RpcTransport`] boundary so third-party client types never leak. Timeout,
 //! bounded retry and backoff live only here in the Host runner layer, outside
 //! every declared task machine. Each retry dispatches a fresh [`RpcTask`].
-//! Responses are mapped back to the KLend account-source declarations by
-//! value, preserving context slot, cursor, result class and stop reason.
+//! ScanAccounts responses are mapped back to the KLend account-source
+//! declarations by value, preserving context slot, cursor, result class and
+//! stop reason; the Host forwards each scan page event explicitly.
 
 use std::error::Error as StdError;
 use std::io;
@@ -25,7 +26,8 @@ use uniclaviger_rpc::{
     PositionBatchTask, PositionReadEndpoint, PositionReadError, PositionReadOutcome,
     PositionReadRequest, PositionReadResultClass, PositionReadTask, RpcCallOutcome, RpcCallRequest,
     RpcHttpRequest, RpcHttpResponse, RpcQuery, RpcResultClass, RpcTask, RpcTransport,
-    RpcTransportError,
+    RpcTransportError, ScanAccount, ScanAccountsOutcome, ScanAccountsRequest,
+    ScanAccountsResultClass, ScanAccountsTask,
 };
 use uniclaviger_tx_submit::{
     Commitment, RpcHttpRequest as SolRpcHttpRequest, RpcHttpResponse as SolRpcHttpResponse,
@@ -300,6 +302,40 @@ fn retry_rpc_exchange(outcome: &RpcCallOutcome) -> HostRpcRetry {
     }
 }
 
+/// Host retry table for ScanAccounts page outcomes. Only plausibly transient
+/// failures are retried; refusals, unsupported scans, duplicate cursors and
+/// complete pages stop immediately.
+fn retry_scan_accounts(outcome: &ScanAccountsOutcome) -> HostRpcRetry {
+    match outcome.result_class {
+        ScanAccountsResultClass::Complete
+        | ScanAccountsResultClass::Refused
+        | ScanAccountsResultClass::StoppedDuplicateCursor
+        | ScanAccountsResultClass::Unsupported => HostRpcRetry::Stop,
+        ScanAccountsResultClass::UnavailableTimeout => HostRpcRetry::RetrySameEndpoint,
+        ScanAccountsResultClass::StoppedByBudget => {
+            if matches!(outcome.stop_reason, Some(StopReason::LimitReached)) {
+                HostRpcRetry::RetrySameEndpoint
+            } else {
+                HostRpcRetry::Stop
+            }
+        }
+        ScanAccountsResultClass::Failed => {
+            if matches!(
+                outcome.stop_reason,
+                Some(
+                    StopReason::SourceFailed
+                        | StopReason::PaginationInterrupted
+                        | StopReason::Timeout
+                )
+            ) {
+                HostRpcRetry::RetrySameEndpoint
+            } else {
+                HostRpcRetry::Stop
+            }
+        }
+    }
+}
+
 /// Host retry table for the complete position read and single final batch
 /// outcomes. Both typed results share the same transient-failure classes.
 fn retry_position_result(
@@ -346,6 +382,13 @@ struct ScheduledRpcOutcome {
     attempts: usize,
 }
 
+/// One scheduled ScanAccounts dispatch result plus the attempt count.
+struct ScheduledScanOutcome {
+    outcome: ScanAccountsOutcome,
+    #[allow(dead_code)]
+    attempts: usize,
+}
+
 /// Host-side KLend account source backed by the generic RPC task.
 pub(super) struct HostKlendSource {
     endpoint: Result<HostEndpoint, StopReason>,
@@ -388,6 +431,15 @@ impl HostKlendSource {
             request,
         )
     }
+
+    fn schedule_scan(&self, request: &ScanAccountsRequest) -> ScheduledScanOutcome {
+        schedule_scan(
+            self.transport.as_ref(),
+            self.retry_policy,
+            self.sleeper.as_ref(),
+            request,
+        )
+    }
 }
 
 fn schedule_rpc(
@@ -405,6 +457,21 @@ fn schedule_rpc(
     ScheduledRpcOutcome { outcome, attempts }
 }
 
+fn schedule_scan(
+    transport: &dyn RpcTransport,
+    retry_policy: HostRetryPolicy,
+    sleeper: &dyn HostSleeper,
+    request: &ScanAccountsRequest,
+) -> ScheduledScanOutcome {
+    let (outcome, attempts) = schedule_retry(
+        retry_policy,
+        sleeper,
+        || ScanAccountsTask::new(transport).run(request),
+        retry_scan_accounts,
+    );
+    ScheduledScanOutcome { outcome, attempts }
+}
+
 impl KlendAccountSource for HostKlendSource {
     fn scan_program_accounts(&mut self, query: &AccountScanQuery) -> ScanPage {
         let url = match self.endpoint() {
@@ -416,16 +483,16 @@ impl KlendAccountSource for HostKlendSource {
                 };
             }
         };
-        let request = RpcCallRequest {
+        let request = ScanAccountsRequest {
             url: url.to_string(),
-            query: RpcQuery::ProgramAccounts {
-                program_id: query.program_id.clone(),
-                filters: query.filters.clone(),
-                data_slice: None,
-                cursor: query.cursor.clone(),
-            },
+            program_id: query.program_id.clone(),
+            filters: query.filters.clone(),
+            data_slice: None,
+            cursor: query.cursor.clone(),
+            min_context_slot: None,
+            confirmed: false,
         };
-        map_scan_page(self.schedule(&request).outcome)
+        map_scan_page(self.schedule_scan(&request).outcome)
     }
 
     fn get_account(&mut self, address: &AccountId) -> AccountResponse {
@@ -460,27 +527,56 @@ fn stop_reason_for(outcome: &RpcCallOutcome) -> StopReason {
     })
 }
 
-fn map_scan_page(outcome: RpcCallOutcome) -> ScanPage {
-    match outcome.result_class {
-        RpcResultClass::Complete => ScanPage::Page {
-            accounts: outcome.accounts,
+fn stop_reason_for_scan(outcome: &ScanAccountsOutcome) -> StopReason {
+    outcome.stop_reason.unwrap_or(match outcome.result_class {
+        ScanAccountsResultClass::Complete => StopReason::SourceFailed,
+        ScanAccountsResultClass::UnavailableTimeout => StopReason::Timeout,
+        ScanAccountsResultClass::Refused => StopReason::Rejected,
+        ScanAccountsResultClass::StoppedByBudget => StopReason::LimitReached,
+        ScanAccountsResultClass::StoppedDuplicateCursor => StopReason::DuplicateCursor,
+        ScanAccountsResultClass::Failed => StopReason::SourceFailed,
+        ScanAccountsResultClass::Unsupported => StopReason::Unsupported,
+    })
+}
+
+fn chain_account_from_scan(account: ScanAccount) -> ChainAccount {
+    ChainAccount {
+        address: account.address,
+        owner: account.owner,
+        data: account.data,
+        slot: account.slot,
+    }
+}
+
+fn map_scan_page(outcome: ScanAccountsOutcome) -> ScanPage {
+    if outcome.result_class == ScanAccountsResultClass::Complete {
+        return ScanPage::Page {
+            accounts: outcome
+                .accounts
+                .into_iter()
+                .map(chain_account_from_scan)
+                .collect(),
             next_cursor: outcome.next_cursor,
             context_slot: outcome.context_slot,
-        },
-        _ => {
-            let reason = stop_reason_for(&outcome);
-            if outcome.accounts.is_empty() {
-                ScanPage::Failed {
-                    reason,
-                    context_slot: outcome.context_slot,
-                }
-            } else {
-                ScanPage::Interrupted {
-                    accounts: outcome.accounts,
-                    reason,
-                    context_slot: outcome.context_slot,
-                }
-            }
+        };
+    }
+    let reason = stop_reason_for_scan(&outcome);
+    let context_slot = outcome.context_slot;
+    let accounts: Vec<ChainAccount> = outcome
+        .accounts
+        .into_iter()
+        .map(chain_account_from_scan)
+        .collect();
+    if accounts.is_empty() {
+        ScanPage::Failed {
+            reason,
+            context_slot,
+        }
+    } else {
+        ScanPage::Interrupted {
+            accounts,
+            reason,
+            context_slot,
         }
     }
 }
@@ -722,17 +818,17 @@ impl KlendBatchSource for HostPositionBatchSource<'_> {
 impl KlendAccountSource for HostPositionAccountSource<'_> {
     fn scan_program_accounts(&mut self, query: &AccountScanQuery) -> ScanPage {
         self.cache.borrow_mut().clear();
-        let request = RpcCallRequest {
+        let request = ScanAccountsRequest {
             url: self.reader.endpoint.as_str().to_string(),
-            query: RpcQuery::ProgramAccounts {
-                program_id: query.program_id.clone(),
-                filters: query.filters.clone(),
-                data_slice: None,
-                cursor: query.cursor.clone(),
-            },
+            program_id: query.program_id.clone(),
+            filters: query.filters.clone(),
+            data_slice: None,
+            cursor: query.cursor.clone(),
+            min_context_slot: None,
+            confirmed: false,
         };
         map_scan_page(
-            schedule_rpc(
+            schedule_scan(
                 self.reader.transport.as_ref(),
                 self.reader.retry_policy,
                 self.reader.sleeper.as_ref(),
@@ -1037,7 +1133,7 @@ mod tests {
             .map(|cursor| format!(r#","nextCursor":"{cursor}""#))
             .unwrap_or_default();
         format!(
-            r#"{{"jsonrpc":"2.0","id":1,"result":{{"context":{{"slot":{slot}}},"value":[{{"pubkey":"{ACCOUNT_A}","account":{{"owner":"{PROGRAM_ID}","data":["AQID","base64"]}}}}]{cursor}}}}}"#
+            r#"{{"jsonrpc":"2.0","id":1,"result":{{"context":{{"slot":{slot}}},"value":[{{"pubkey":"{ACCOUNT_A}","account":{{"owner":"{PROGRAM_ID}","lamports":1,"executable":false,"data":["AQID","base64"]}}}}]{cursor}}}}}"#
         )
     }
 
@@ -1152,18 +1248,21 @@ mod tests {
         let Ok(url) = final_source.endpoint() else {
             panic!("configured endpoint");
         };
-        let request = RpcCallRequest {
+        let request = ScanAccountsRequest {
             url: url.to_string(),
-            query: RpcQuery::ProgramAccounts {
-                program_id: AccountId::new(PROGRAM_ID),
-                filters: Vec::new(),
-                data_slice: None,
-                cursor: None,
-            },
+            program_id: AccountId::new(PROGRAM_ID),
+            filters: Vec::new(),
+            data_slice: None,
+            cursor: None,
+            min_context_slot: None,
+            confirmed: false,
         };
-        let scheduled = final_source.schedule(&request);
+        let scheduled = final_source.schedule_scan(&request);
         assert_eq!(scheduled.attempts, 3);
-        assert_eq!(scheduled.outcome.result_class, RpcResultClass::Failed);
+        assert_eq!(
+            scheduled.outcome.result_class,
+            ScanAccountsResultClass::Failed
+        );
         assert_eq!(
             scheduled.outcome.stop_reason,
             Some(StopReason::SourceFailed)

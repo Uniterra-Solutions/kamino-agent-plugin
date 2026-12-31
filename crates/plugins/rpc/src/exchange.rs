@@ -1,18 +1,18 @@
-//! RPC exchange task handle and private JSON-RPC 2.0 implementation.
+//! RPC exchange and ScanAccounts task handles plus private JSON-RPC 2.0 wire implementation.
 //!
-//! This module encodes one JSON-RPC 2.0 POST request, classifies transport,
-//! HTTP and JSON-RPC failures as pure functions, decodes Solana account data
-//! and drives the declared `rpc_exchange_flow` state machine. It never reads a
-//! clock, waits, sleeps, retries or backs off; timeout, retry and backoff
-//! scheduling belong to the Host outside this task. It returns typed result
-//! classes only, never a control retryable decision.
+//! This module encodes JSON-RPC 2.0 POST requests, classifies transport, HTTP
+//! and JSON-RPC failures as pure functions, decodes Solana account data and
+//! drives the declared `rpc_exchange_flow`/`scan_accounts_flow` state
+//! machines. It never reads a clock, waits, sleeps, retries or backs off;
+//! timeout, retry and backoff scheduling belong to the Host outside every task.
+//! It returns typed result classes only, never a control retryable decision.
 //!
-//! Standard Solana `getProgramAccounts` has no cursor option. When a query
-//! carries a cursor, the cursor is encoded as a provider pagination extension
-//! (`cursor` option inside the `getProgramAccounts` config object) for
-//! providers that offer a cursor-paginated equivalent; the plugin never assumes
-//! that a plain standard node paginates. Providers that do not support the
-//! extension reject the config (mapped to `Rejected`), and a continuation
+//! Standard Solana `getProgramAccounts` has no cursor option. When a scan
+//! request carries a cursor, the cursor is encoded as a provider pagination
+//! extension (`cursor` option inside the `getProgramAccounts` config object)
+//! for providers that offer a cursor-paginated equivalent; the plugin never
+//! assumes that a plain standard node paginates. Providers that do not support
+//! the extension reject the config (mapped to `Rejected`), and a continuation
 //! cursor is only read from provider response fields (`nextCursor` /
 //! `next_cursor`), never invented.
 
@@ -20,9 +20,12 @@ use serde_json::{Map, Value, json};
 use uniclaviger_data::contracts::StopReason;
 use uniclaviger_data::shapes::{AccountFilter, AccountId, ChainAccount, Slot, WalletAddress};
 
-use crate::task::{RpcResultClass, RpcTaskOutcome, rpc_exchange_flow};
+use crate::task::{
+    RpcResultClass, RpcTaskOutcome, ScanAccountsResultClass, rpc_exchange_flow, scan_accounts_flow,
+};
 use crate::{
     RpcCallOutcome, RpcCallRequest, RpcHttpRequest, RpcQuery, RpcTransport, RpcTransportError,
+    ScanAccount, ScanAccountsError, ScanAccountsRequest, decode_base64, encode_base64,
 };
 
 const RPC_ID: u64 = 1;
@@ -40,6 +43,81 @@ const INTERRUPTED_KEYS: &[&str] = &[
     "pagination_interrupted",
 ];
 const CURSOR_KEYS: &[&str] = &["next_cursor", "nextCursor"];
+
+/// One decoded account-scan page outcome.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScanAccountsOutcome {
+    pub terminal: scan_accounts_flow::State,
+    pub result_class: ScanAccountsResultClass,
+    pub context_slot: Option<Slot>,
+    pub min_context_slot: Option<Slot>,
+    pub accounts: Vec<ScanAccount>,
+    pub next_cursor: Option<String>,
+    pub stop_reason: Option<StopReason>,
+    pub error: Option<ScanAccountsError>,
+}
+
+impl ScanAccountsOutcome {
+    fn finish(
+        decoding_state: scan_accounts_flow::State,
+        result_class: ScanAccountsResultClass,
+        context_slot: Option<Slot>,
+        min_context_slot: Option<Slot>,
+        accounts: Vec<ScanAccount>,
+        next_cursor: Option<String>,
+        stop_reason: Option<StopReason>,
+        error: Option<ScanAccountsError>,
+    ) -> Self {
+        let decoding_event = match result_class {
+            ScanAccountsResultClass::Complete => scan_accounts_flow::Event::Decode,
+            ScanAccountsResultClass::StoppedByBudget => scan_accounts_flow::Event::BudgetExhausted,
+            ScanAccountsResultClass::StoppedDuplicateCursor => {
+                scan_accounts_flow::Event::DuplicateCursorStop
+            }
+            ScanAccountsResultClass::UnavailableTimeout
+            | ScanAccountsResultClass::Refused
+            | ScanAccountsResultClass::Failed
+            | ScanAccountsResultClass::Unsupported => scan_accounts_flow::Event::DecodeFailed,
+        };
+        let reach_event = match result_class {
+            ScanAccountsResultClass::Complete => scan_accounts_flow::Event::ReachComplete,
+            ScanAccountsResultClass::UnavailableTimeout => scan_accounts_flow::Event::ReachTimeout,
+            ScanAccountsResultClass::Refused => scan_accounts_flow::Event::ReachRefused,
+            ScanAccountsResultClass::StoppedByBudget => scan_accounts_flow::Event::ReachBudget,
+            ScanAccountsResultClass::StoppedDuplicateCursor => {
+                scan_accounts_flow::Event::ReachDuplicateCursor
+            }
+            ScanAccountsResultClass::Failed => scan_accounts_flow::Event::ReachFailed,
+            ScanAccountsResultClass::Unsupported => scan_accounts_flow::Event::ReachUnsupported,
+        };
+        let finalizing = scan_step(scan_step(decoding_state, decoding_event), reach_event);
+        debug_assert_eq!(finalizing, result_class.terminal_state());
+        Self {
+            terminal: finalizing,
+            result_class,
+            context_slot,
+            min_context_slot,
+            accounts,
+            next_cursor,
+            stop_reason,
+            error,
+        }
+    }
+
+    fn failure(decoding_state: scan_accounts_flow::State, error: ScanAccountsError) -> Self {
+        let class = scan_class_for_error(error);
+        Self::finish(
+            decoding_state,
+            class,
+            None,
+            None,
+            Vec::new(),
+            None,
+            Some(generic_stop_for_error(error)),
+            Some(error),
+        )
+    }
+}
 
 /// RPC exchange task wrapper over an injected transport.
 pub struct RpcTask<'a> {
@@ -59,21 +137,24 @@ impl<'a> RpcTask<'a> {
         );
         let body = match encode_request(request) {
             Ok(body) => body,
-            Err(stop) => {
-                // The machine has no preflight state. Advance the dispatch
-                // stage without issuing a transport call, then route to the
-                // refused/unsupported decode cell.
+            Err(error) => {
                 state = transition(state, rpc_exchange_flow::Event::Send);
+                let unsupported = matches!(
+                    error,
+                    ScanAccountsError::WrongNetwork | ScanAccountsError::UnsupportedMethod
+                );
                 state = transition(
                     state,
-                    if stop == StopReason::Unsupported {
+                    if unsupported {
                         rpc_exchange_flow::Event::UnsupportedQuery
                     } else {
                         rpc_exchange_flow::Event::HttpRefused
                     },
                 );
-                let class = class_for_stop(stop);
-                return finish(state, failure_outcome(class, stop));
+                return finish_exchange(
+                    state,
+                    failure_outcome(rpc_class_for_error(error), generic_stop_for_error(error)),
+                );
             }
         };
 
@@ -84,7 +165,7 @@ impl<'a> RpcTask<'a> {
             Err(RpcTransportError::Timeout) => {
                 state = transition(state, rpc_exchange_flow::Event::TransportTimedOut);
                 state = transition(state, rpc_exchange_flow::Event::Receive);
-                finish(
+                finish_exchange(
                     state,
                     failure_outcome(RpcResultClass::UnavailableTimeout, StopReason::Timeout),
                 )
@@ -92,7 +173,7 @@ impl<'a> RpcTask<'a> {
             Err(RpcTransportError::ConnectionFailed) => {
                 state = transition(state, rpc_exchange_flow::Event::TransportFailed);
                 state = transition(state, rpc_exchange_flow::Event::Receive);
-                finish(
+                finish_exchange(
                     state,
                     failure_outcome(RpcResultClass::Failed, StopReason::SourceFailed),
                 )
@@ -101,25 +182,36 @@ impl<'a> RpcTask<'a> {
                 state = transition(state, rpc_exchange_flow::Event::Send);
                 if let Some(stop) = classify_http_status(response.status) {
                     state = transition(state, rpc_exchange_flow::Event::HttpRefused);
-                    return finish(state, failure_outcome(class_for_stop(stop), stop));
+                    return finish_exchange(state, failure_outcome(class_for_stop(stop), stop));
                 }
                 state = transition(state, rpc_exchange_flow::Event::Receive);
 
-                let parsed = match parse_rpc_response(&response.body, RPC_ID) {
+                let parsed = match parse_rpc_response_detailed(&response.body, RPC_ID) {
                     Ok(parsed) => parsed,
-                    Err(stop) => {
-                        return finish(state, failure_outcome(class_for_stop(stop), stop));
+                    Err(error) => {
+                        return finish_exchange(
+                            state,
+                            failure_outcome(
+                                rpc_class_for_error(error),
+                                generic_stop_for_error(error),
+                            ),
+                        );
                     }
                 };
                 let decoded = match decode_response(&request.query, &parsed) {
                     Ok(decoded) => decoded,
-                    Err(stop) => {
-                        return finish(state, failure_outcome(class_for_stop(stop), stop));
+                    Err(error) => {
+                        return finish_exchange(
+                            state,
+                            failure_outcome(
+                                rpc_class_for_error(error),
+                                generic_stop_for_error(error),
+                            ),
+                        );
                     }
                 };
 
                 let (requested_cursor, is_program_accounts) = match &request.query {
-                    RpcQuery::ProgramAccounts { cursor, .. } => (cursor.as_deref(), true),
                     RpcQuery::AccountInfo { .. } => (None, false),
                 };
                 let next_cursor = if is_program_accounts {
@@ -156,10 +248,146 @@ impl<'a> RpcTask<'a> {
                     next_cursor,
                     stop_reason,
                 };
-                finish(state, outcome)
+                finish_exchange(state, outcome)
             }
         }
     }
+}
+
+/// ScanAccounts page task wrapper over an injected transport. One invocation
+/// performs one `getProgramAccounts` page exchange and returns the typed page,
+/// cursor, context slot/floor and complete or absent evidence classification.
+pub struct ScanAccountsTask<'a> {
+    transport: &'a dyn RpcTransport,
+}
+
+impl<'a> ScanAccountsTask<'a> {
+    pub fn new(transport: &'a dyn RpcTransport) -> Self {
+        Self { transport }
+    }
+
+    /// Run one ScanAccounts page operation through the closed scan machine.
+    pub fn run(&self, request: &ScanAccountsRequest) -> ScanAccountsOutcome {
+        let min_context_slot = request.min_context_slot;
+        let mut state = scan_step(
+            scan_accounts_flow::State::Requested,
+            scan_accounts_flow::Event::Start,
+        );
+        let body = match encode_scan_request(request) {
+            Ok(body) => body,
+            Err(error) => {
+                state = scan_step(state, scan_accounts_flow::Event::Send);
+                let unsupported = matches!(
+                    error,
+                    ScanAccountsError::WrongNetwork | ScanAccountsError::UnsupportedMethod
+                );
+                state = scan_step(
+                    state,
+                    if unsupported {
+                        scan_accounts_flow::Event::UnsupportedQuery
+                    } else {
+                        scan_accounts_flow::Event::HttpRefused
+                    },
+                );
+                return ScanAccountsOutcome::failure(state, error);
+            }
+        };
+
+        match self.transport.post(&RpcHttpRequest {
+            url: request.url.clone(),
+            body,
+        }) {
+            Err(RpcTransportError::Timeout) => {
+                state = scan_step(state, scan_accounts_flow::Event::TransportTimedOut);
+                state = scan_step(state, scan_accounts_flow::Event::Receive);
+                ScanAccountsOutcome::failure(state, ScanAccountsError::TransportTimeout)
+            }
+            Err(RpcTransportError::ConnectionFailed) => {
+                state = scan_step(state, scan_accounts_flow::Event::TransportFailed);
+                state = scan_step(state, scan_accounts_flow::Event::Receive);
+                ScanAccountsOutcome::failure(state, ScanAccountsError::TransportFailed)
+            }
+            Ok(response) => {
+                state = scan_step(state, scan_accounts_flow::Event::Send);
+                if let Some(error) = classify_scan_http_status(response.status) {
+                    state = scan_step(state, scan_accounts_flow::Event::HttpRefused);
+                    return ScanAccountsOutcome::failure(state, error);
+                }
+                state = scan_step(state, scan_accounts_flow::Event::Receive);
+
+                let parsed = match parse_rpc_response_detailed(&response.body, RPC_ID) {
+                    Ok(parsed) => parsed,
+                    Err(error) => return ScanAccountsOutcome::failure(state, error),
+                };
+                let decoded = match decode_scan_response(&parsed.result) {
+                    Ok(decoded) => decoded,
+                    Err(error) => return ScanAccountsOutcome::failure(state, error),
+                };
+                let context_slot = decoded.context_slot;
+                let accounts = decoded.accounts;
+                let next_cursor = parsed.next_cursor.clone();
+                let requested_cursor = request.cursor.as_deref();
+
+                let (class, stop_reason, error) = if parsed.interrupted {
+                    (
+                        ScanAccountsResultClass::Failed,
+                        Some(StopReason::PaginationInterrupted),
+                        Some(ScanAccountsError::PaginationInterrupted),
+                    )
+                } else if parsed.truncated {
+                    (
+                        ScanAccountsResultClass::StoppedByBudget,
+                        Some(StopReason::LimitReached),
+                        Some(ScanAccountsError::Truncated),
+                    )
+                } else if context_slot.is_none() {
+                    (
+                        ScanAccountsResultClass::Failed,
+                        Some(StopReason::SourceFailed),
+                        Some(ScanAccountsError::SlotMissing),
+                    )
+                } else if let Some(floor) = request.min_context_slot
+                    && context_slot.is_some_and(|slot| slot < floor)
+                {
+                    (
+                        ScanAccountsResultClass::Failed,
+                        Some(StopReason::SourceFailed),
+                        Some(ScanAccountsError::SlotBelowFloor),
+                    )
+                } else if cursor_is_duplicate(requested_cursor, next_cursor.as_deref()) {
+                    (
+                        ScanAccountsResultClass::StoppedDuplicateCursor,
+                        Some(StopReason::DuplicateCursor),
+                        Some(ScanAccountsError::DuplicateCursor),
+                    )
+                } else {
+                    (ScanAccountsResultClass::Complete, None, None)
+                };
+                ScanAccountsOutcome::finish(
+                    state,
+                    class,
+                    context_slot,
+                    min_context_slot,
+                    accounts,
+                    next_cursor,
+                    stop_reason,
+                    error,
+                )
+            }
+        }
+    }
+}
+
+fn scan_step(
+    state: scan_accounts_flow::State,
+    event: scan_accounts_flow::Event,
+) -> scan_accounts_flow::State {
+    state.step(event).unwrap_or_else(|| {
+        panic!(
+            "scan_accounts_flow has no cell from {:?} on {:?}",
+            state, event
+        )
+    })
 }
 
 fn transition(
@@ -174,7 +402,7 @@ fn transition(
     })
 }
 
-fn finish(state: rpc_exchange_flow::State, outcome: RpcCallOutcome) -> RpcTaskOutcome {
+fn finish_exchange(state: rpc_exchange_flow::State, outcome: RpcCallOutcome) -> RpcTaskOutcome {
     let class = outcome.result_class;
     let decoding_event = match class {
         RpcResultClass::Complete => rpc_exchange_flow::Event::Decode,
@@ -220,28 +448,95 @@ fn class_for_stop(stop: StopReason) -> RpcResultClass {
     }
 }
 
-fn validate_url(url: &str) -> Result<(), StopReason> {
+fn rpc_class_for_error(error: ScanAccountsError) -> RpcResultClass {
+    match error {
+        ScanAccountsError::InvalidEndpoint
+        | ScanAccountsError::InvalidRequest
+        | ScanAccountsError::Redirected
+        | ScanAccountsError::HttpRejected
+        | ScanAccountsError::JsonRpcRejected => RpcResultClass::Refused,
+        ScanAccountsError::WrongNetwork | ScanAccountsError::UnsupportedMethod => {
+            RpcResultClass::Unsupported
+        }
+        ScanAccountsError::TransportTimeout => RpcResultClass::UnavailableTimeout,
+        ScanAccountsError::RateLimited | ScanAccountsError::Truncated => {
+            RpcResultClass::StoppedByBudget
+        }
+        ScanAccountsError::DuplicateCursor => RpcResultClass::StoppedDuplicateCursor,
+        ScanAccountsError::TransportFailed
+        | ScanAccountsError::ServerFailed
+        | ScanAccountsError::PaginationInterrupted
+        | ScanAccountsError::SlotMissing
+        | ScanAccountsError::SlotBelowFloor
+        | ScanAccountsError::MalformedResponse => RpcResultClass::Failed,
+    }
+}
+
+fn generic_stop_for_error(error: ScanAccountsError) -> StopReason {
+    match error {
+        ScanAccountsError::InvalidEndpoint
+        | ScanAccountsError::InvalidRequest
+        | ScanAccountsError::Redirected
+        | ScanAccountsError::HttpRejected
+        | ScanAccountsError::JsonRpcRejected => StopReason::Rejected,
+        ScanAccountsError::WrongNetwork | ScanAccountsError::UnsupportedMethod => {
+            StopReason::Unsupported
+        }
+        ScanAccountsError::TransportTimeout => StopReason::Timeout,
+        ScanAccountsError::RateLimited | ScanAccountsError::Truncated => StopReason::LimitReached,
+        ScanAccountsError::DuplicateCursor => StopReason::DuplicateCursor,
+        ScanAccountsError::PaginationInterrupted => StopReason::PaginationInterrupted,
+        ScanAccountsError::TransportFailed
+        | ScanAccountsError::ServerFailed
+        | ScanAccountsError::SlotMissing
+        | ScanAccountsError::SlotBelowFloor
+        | ScanAccountsError::MalformedResponse => StopReason::SourceFailed,
+    }
+}
+
+fn scan_class_for_error(error: ScanAccountsError) -> ScanAccountsResultClass {
+    match error {
+        ScanAccountsError::InvalidEndpoint
+        | ScanAccountsError::InvalidRequest
+        | ScanAccountsError::Redirected
+        | ScanAccountsError::HttpRejected
+        | ScanAccountsError::JsonRpcRejected => ScanAccountsResultClass::Refused,
+        ScanAccountsError::WrongNetwork | ScanAccountsError::UnsupportedMethod => {
+            ScanAccountsResultClass::Unsupported
+        }
+        ScanAccountsError::TransportTimeout => ScanAccountsResultClass::UnavailableTimeout,
+        ScanAccountsError::RateLimited | ScanAccountsError::Truncated => {
+            ScanAccountsResultClass::StoppedByBudget
+        }
+        ScanAccountsError::DuplicateCursor => ScanAccountsResultClass::StoppedDuplicateCursor,
+        ScanAccountsError::TransportFailed
+        | ScanAccountsError::ServerFailed
+        | ScanAccountsError::PaginationInterrupted
+        | ScanAccountsError::SlotMissing
+        | ScanAccountsError::SlotBelowFloor
+        | ScanAccountsError::MalformedResponse => ScanAccountsResultClass::Failed,
+    }
+}
+
+fn validate_url_detailed(url: &str) -> Result<(), ScanAccountsError> {
     let trimmed = url.trim();
     if trimmed.is_empty() {
-        return Err(StopReason::Rejected);
+        return Err(ScanAccountsError::InvalidEndpoint);
     }
     let lower = trimmed.to_ascii_lowercase();
     if !(lower.starts_with("http://") || lower.starts_with("https://")) {
-        return Err(StopReason::Unsupported);
+        return Err(ScanAccountsError::WrongNetwork);
     }
     // Only mainnet is supported. A devnet or testnet endpoint is reported as
     // unsupported and never silently mapped to a mainnet endpoint.
     if lower.contains("devnet") || lower.contains("testnet") {
-        return Err(StopReason::Unsupported);
+        return Err(ScanAccountsError::WrongNetwork);
     }
     Ok(())
 }
 
 fn validate_query(query: &RpcQuery) -> Result<(), StopReason> {
     match query {
-        RpcQuery::ProgramAccounts { program_id, .. } => {
-            WalletAddress::parse(program_id.as_str()).map_err(|_| StopReason::Rejected)?;
-        }
         RpcQuery::AccountInfo { address } => {
             WalletAddress::parse(address.as_str()).map_err(|_| StopReason::Rejected)?;
         }
@@ -249,52 +544,18 @@ fn validate_query(query: &RpcQuery) -> Result<(), StopReason> {
     Ok(())
 }
 
-/// Encode one JSON-RPC 2.0 request.
-///
-/// `getProgramAccounts` uses base64 for account data and for every memcmp
-/// filter value (`encoding: "base64"`, fixed for this plugin). The standard
-/// method has no cursor; a cursor is placed in the provider extension field
-/// `cursor` of the config object as described in the module comment.
-fn encode_request(request: &RpcCallRequest) -> Result<String, StopReason> {
-    validate_url(&request.url)?;
-    validate_query(&request.query)?;
+fn validate_scan_request(request: &ScanAccountsRequest) -> Result<(), ScanAccountsError> {
+    validate_url_detailed(&request.url)?;
+    WalletAddress::parse(request.program_id.as_str())
+        .map_err(|_| ScanAccountsError::InvalidRequest)?;
+    Ok(())
+}
+
+/// Encode one JSON-RPC 2.0 AccountInfo request.
+fn encode_request(request: &RpcCallRequest) -> Result<String, ScanAccountsError> {
+    validate_url_detailed(&request.url)?;
+    validate_query(&request.query).map_err(|_| ScanAccountsError::InvalidRequest)?;
     let (method, params) = match &request.query {
-        RpcQuery::ProgramAccounts {
-            program_id,
-            filters,
-            data_slice,
-            cursor,
-        } => {
-            let encoded_filters: Vec<Value> = filters
-                .iter()
-                .map(|AccountFilter { offset, value }| {
-                    json!({
-                        "memcmp": {
-                            "offset": offset,
-                            "bytes": encode_base64(value),
-                            "encoding": "base64",
-                        }
-                    })
-                })
-                .collect();
-            let mut config = Map::new();
-            config.insert("encoding".to_string(), json!("base64"));
-            config.insert("withContext".to_string(), json!(true));
-            config.insert("filters".to_string(), Value::Array(encoded_filters));
-            if let Some(slice) = data_slice {
-                config.insert(
-                    "dataSlice".to_string(),
-                    json!({ "offset": slice.offset, "length": slice.length }),
-                );
-            }
-            if let Some(cursor) = cursor {
-                config.insert("cursor".to_string(), json!(cursor));
-            }
-            (
-                "getProgramAccounts",
-                json!([program_id.as_str(), Value::Object(config)]),
-            )
-        }
         RpcQuery::AccountInfo { address } => (
             "getAccountInfo",
             json!([address.as_str(), { "encoding": "base64" }]),
@@ -306,115 +567,53 @@ fn encode_request(request: &RpcCallRequest) -> Result<String, StopReason> {
         "method": method,
         "params": params,
     });
-    serde_json::to_string(&body).map_err(|_| StopReason::SourceFailed)
+    serde_json::to_string(&body).map_err(|_| ScanAccountsError::MalformedResponse)
 }
 
-fn encode_base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    let mut index = 0;
-    while index < bytes.len() {
-        let remaining = bytes.len() - index;
-        let b0 = bytes[index];
-        let b1 = if remaining > 1 { bytes[index + 1] } else { 0 };
-        let b2 = if remaining > 2 { bytes[index + 2] } else { 0 };
-        out.push(ALPHABET[(b0 >> 2) as usize] as char);
-        out.push(ALPHABET[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
-        if remaining > 1 {
-            out.push(ALPHABET[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if remaining > 2 {
-            out.push(ALPHABET[(b2 & 0x3f) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        index += 3;
-    }
-    out
-}
-
-fn base64_value(byte: u8) -> Option<u8> {
-    match byte {
-        b'A'..=b'Z' => Some(byte - b'A'),
-        b'a'..=b'z' => Some(byte - b'a' + 26),
-        b'0'..=b'9' => Some(byte - b'0' + 52),
-        b'+' => Some(62),
-        b'/' => Some(63),
-        _ => None,
-    }
-}
-
-fn decode_base64(input: &str) -> Result<Vec<u8>, ()> {
-    let bytes = input.as_bytes();
-    if bytes.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut padding = 0usize;
-    while padding < bytes.len() && bytes[bytes.len() - 1 - padding] == b'=' {
-        padding += 1;
-    }
-    if padding > 2 {
-        return Err(());
-    }
-    let data_len = bytes.len() - padding;
-    if bytes[..data_len].contains(&b'=') {
-        return Err(());
-    }
-    if padding > 0 && !bytes.len().is_multiple_of(4) {
-        return Err(());
-    }
-    match data_len % 4 {
-        0 => {
-            if padding > 0 {
-                return Err(());
-            }
-        }
-        1 => return Err(()),
-        2 => {
-            if padding > 0 && padding != 2 {
-                return Err(());
-            }
-        }
-        3 => {
-            if padding > 0 && padding != 1 {
-                return Err(());
-            }
-        }
-        _ => return Err(()),
-    }
-
-    let mut out = Vec::with_capacity(bytes.len() / 4 * 3 + 2);
-    let mut index = 0;
-    while index < data_len {
-        let remaining = data_len - index;
-        let chunk = if remaining >= 4 { 4 } else { remaining };
-        let v0 = base64_value(bytes[index]).ok_or(())?;
-        let v1 = base64_value(bytes[index + 1]).ok_or(())?;
-        if chunk == 2 {
-            if v1 & 0x0f != 0 {
-                return Err(());
-            }
-            out.push((v0 << 2) | (v1 >> 4));
-        } else {
-            let v2 = base64_value(bytes[index + 2]).ok_or(())?;
-            if chunk == 3 {
-                if v2 & 0x03 != 0 {
-                    return Err(());
+/// Encode one getProgramAccounts page request with base64 filters and account
+/// data. Optional confirmed commitment and minContextSlot are emitted exactly
+/// when requested; cursor is placed in the provider extension field.
+fn encode_scan_request(request: &ScanAccountsRequest) -> Result<String, ScanAccountsError> {
+    validate_scan_request(request)?;
+    let encoded_filters: Vec<Value> = request
+        .filters
+        .iter()
+        .map(|AccountFilter { offset, value }| {
+            json!({
+                "memcmp": {
+                    "offset": offset,
+                    "bytes": encode_base64(value),
+                    "encoding": "base64",
                 }
-                out.push((v0 << 2) | (v1 >> 4));
-                out.push((v1 << 4) | (v2 >> 2));
-            } else {
-                let v3 = base64_value(bytes[index + 3]).ok_or(())?;
-                out.push((v0 << 2) | (v1 >> 4));
-                out.push((v1 << 4) | (v2 >> 2));
-                out.push((v2 << 6) | v3);
-            }
-        }
-        index += chunk;
+            })
+        })
+        .collect();
+    let mut config = Map::new();
+    config.insert("encoding".to_string(), json!("base64"));
+    config.insert("withContext".to_string(), json!(true));
+    if request.confirmed {
+        config.insert("commitment".to_string(), json!("confirmed"));
     }
-    Ok(out)
+    config.insert("filters".to_string(), Value::Array(encoded_filters));
+    if let Some(slice) = request.data_slice {
+        config.insert(
+            "dataSlice".to_string(),
+            json!({ "offset": slice.offset, "length": slice.length }),
+        );
+    }
+    if let Some(floor) = request.min_context_slot {
+        config.insert("minContextSlot".to_string(), json!(floor.get()));
+    }
+    if let Some(cursor) = &request.cursor {
+        config.insert("cursor".to_string(), json!(cursor));
+    }
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": RPC_ID,
+        "method": "getProgramAccounts",
+        "params": [request.program_id.as_str(), Value::Object(config)],
+    });
+    serde_json::to_string(&body).map_err(|_| ScanAccountsError::MalformedResponse)
 }
 
 fn classify_http_status(status: u16) -> Option<StopReason> {
@@ -430,33 +629,50 @@ fn classify_http_status(status: u16) -> Option<StopReason> {
     })
 }
 
-fn classify_jsonrpc_error(code: i64, message: &str) -> StopReason {
+fn classify_scan_http_status(status: u16) -> Option<ScanAccountsError> {
+    if (200..300).contains(&status) {
+        return None;
+    }
+    Some(match status {
+        300..=399 => ScanAccountsError::Redirected,
+        429 => ScanAccountsError::RateLimited,
+        408 | 504 => ScanAccountsError::TransportTimeout,
+        400..=499 => ScanAccountsError::HttpRejected,
+        500..=599 => ScanAccountsError::ServerFailed,
+        _ => ScanAccountsError::ServerFailed,
+    })
+}
+
+fn classify_jsonrpc_error_detailed(code: i64, message: &str) -> ScanAccountsError {
     let lower = message.to_ascii_lowercase();
     if code == -32601 {
-        return StopReason::Unsupported;
+        return ScanAccountsError::UnsupportedMethod;
     }
     if code == -32600 || code == -32602 {
-        return StopReason::Rejected;
+        return ScanAccountsError::JsonRpcRejected;
     }
     if code == -32005 || code == -32007 {
-        return StopReason::LimitReached;
+        return ScanAccountsError::RateLimited;
     }
     if lower.contains("pagination interrupted") || lower.contains("interrupted") {
-        return StopReason::PaginationInterrupted;
+        return ScanAccountsError::PaginationInterrupted;
     }
     if lower.contains("timeout") || lower.contains("timed out") || lower.contains("time out") {
-        return StopReason::Timeout;
+        return ScanAccountsError::TransportTimeout;
+    }
+    if lower.contains("truncated")
+        || lower.contains("max results")
+        || lower.contains("maximum results")
+        || lower.contains("result limit")
+    {
+        return ScanAccountsError::Truncated;
     }
     if lower.contains("rate limit")
         || lower.contains("too many request")
         || lower.contains("limit exceeded")
         || lower.contains("request limit")
-        || lower.contains("truncated")
-        || lower.contains("max results")
-        || lower.contains("maximum results")
-        || lower.contains("result limit")
     {
-        return StopReason::LimitReached;
+        return ScanAccountsError::RateLimited;
     }
     if lower.contains("filter")
         && (lower.contains("not supported")
@@ -464,7 +680,14 @@ fn classify_jsonrpc_error(code: i64, message: &str) -> StopReason {
             || lower.contains("invalid")
             || lower.contains("rejected"))
     {
-        return StopReason::Rejected;
+        return ScanAccountsError::JsonRpcRejected;
+    }
+    if lower.contains("method not found")
+        || lower.contains("unsupported method")
+        || lower.contains("method is not supported")
+        || lower.contains("unsupported")
+    {
+        return ScanAccountsError::UnsupportedMethod;
     }
     if lower.contains("invalid param")
         || lower.contains("invalid request")
@@ -473,16 +696,14 @@ fn classify_jsonrpc_error(code: i64, message: &str) -> StopReason {
         || lower.contains("forbidden")
         || lower.contains("denied")
     {
-        return StopReason::Rejected;
+        return ScanAccountsError::JsonRpcRejected;
     }
-    if lower.contains("method not found")
-        || lower.contains("unsupported method")
-        || lower.contains("method is not supported")
-        || lower.contains("unsupported")
-    {
-        return StopReason::Unsupported;
-    }
-    StopReason::SourceFailed
+    ScanAccountsError::ServerFailed
+}
+
+#[cfg(test)]
+fn classify_jsonrpc_error(code: i64, message: &str) -> StopReason {
+    generic_stop_for_error(classify_jsonrpc_error_detailed(code, message))
 }
 
 struct ParsedResponse {
@@ -492,41 +713,49 @@ struct ParsedResponse {
     interrupted: bool,
 }
 
-fn parse_rpc_response(body: &str, expected_id: u64) -> Result<ParsedResponse, StopReason> {
-    let value: Value = serde_json::from_str(body).map_err(|_| StopReason::SourceFailed)?;
-    let object = value.as_object().ok_or(StopReason::SourceFailed)?;
+fn parse_rpc_response_detailed(
+    body: &str,
+    expected_id: u64,
+) -> Result<ParsedResponse, ScanAccountsError> {
+    let value: Value =
+        serde_json::from_str(body).map_err(|_| ScanAccountsError::MalformedResponse)?;
+    let object = value
+        .as_object()
+        .ok_or(ScanAccountsError::MalformedResponse)?;
     if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-        return Err(StopReason::SourceFailed);
+        return Err(ScanAccountsError::MalformedResponse);
     }
     if object.get("id").and_then(Value::as_u64) != Some(expected_id) {
-        return Err(StopReason::SourceFailed);
+        return Err(ScanAccountsError::MalformedResponse);
     }
     let error = object.get("error").filter(|value| !value.is_null());
     let result = object.get("result");
     if let Some(error) = error {
         if result.is_some_and(|result| !result.is_null()) {
-            return Err(StopReason::SourceFailed);
+            return Err(ScanAccountsError::MalformedResponse);
         }
-        let error_object = error.as_object().ok_or(StopReason::SourceFailed)?;
+        let error_object = error
+            .as_object()
+            .ok_or(ScanAccountsError::MalformedResponse)?;
         let code = error_object
             .get("code")
             .and_then(Value::as_i64)
-            .ok_or(StopReason::SourceFailed)?;
+            .ok_or(ScanAccountsError::MalformedResponse)?;
         let message = error_object
             .get("message")
             .and_then(Value::as_str)
-            .ok_or(StopReason::SourceFailed)?;
+            .ok_or(ScanAccountsError::MalformedResponse)?;
         if let Some(data) = error_object.get("data")
             && data
                 .get("truncated")
                 .and_then(Value::as_bool)
                 .unwrap_or(false)
         {
-            return Err(StopReason::LimitReached);
+            return Err(ScanAccountsError::Truncated);
         }
-        return Err(classify_jsonrpc_error(code, message));
+        return Err(classify_jsonrpc_error_detailed(code, message));
     }
-    let result = result.ok_or(StopReason::SourceFailed)?;
+    let result = result.ok_or(ScanAccountsError::MalformedResponse)?;
     let mut maps = vec![object];
     if let Some(result_object) = result.as_object() {
         maps.push(result_object);
@@ -542,7 +771,12 @@ fn parse_rpc_response(body: &str, expected_id: u64) -> Result<ParsedResponse, St
     })
 }
 
-fn read_flag(maps: &[&Map<String, Value>], keys: &[&str]) -> Result<bool, StopReason> {
+#[cfg(test)]
+fn parse_rpc_response(body: &str, expected_id: u64) -> Result<ParsedResponse, StopReason> {
+    parse_rpc_response_detailed(body, expected_id).map_err(generic_stop_for_error)
+}
+
+fn read_flag(maps: &[&Map<String, Value>], keys: &[&str]) -> Result<bool, ScanAccountsError> {
     let mut flag = false;
     for map in maps {
         for key in keys {
@@ -550,7 +784,9 @@ fn read_flag(maps: &[&Map<String, Value>], keys: &[&str]) -> Result<bool, StopRe
                 if value.is_null() {
                     continue;
                 }
-                let value = value.as_bool().ok_or(StopReason::SourceFailed)?;
+                let value = value
+                    .as_bool()
+                    .ok_or(ScanAccountsError::MalformedResponse)?;
                 flag |= value;
             }
         }
@@ -564,7 +800,7 @@ fn read_flag(maps: &[&Map<String, Value>], keys: &[&str]) -> Result<bool, StopRe
     Ok(flag)
 }
 
-fn read_cursor(maps: &[&Map<String, Value>]) -> Result<Option<String>, StopReason> {
+fn read_cursor(maps: &[&Map<String, Value>]) -> Result<Option<String>, ScanAccountsError> {
     let mut cursor: Option<String> = None;
     for map in maps {
         for key in CURSOR_KEYS {
@@ -572,10 +808,10 @@ fn read_cursor(maps: &[&Map<String, Value>]) -> Result<Option<String>, StopReaso
                 if value.is_null() {
                     continue;
                 }
-                let parsed = value.as_str().ok_or(StopReason::SourceFailed)?;
+                let parsed = value.as_str().ok_or(ScanAccountsError::MalformedResponse)?;
                 if let Some(existing) = &cursor {
                     if existing != parsed {
-                        return Err(StopReason::SourceFailed);
+                        return Err(ScanAccountsError::MalformedResponse);
                     }
                 } else {
                     cursor = Some(parsed.to_string());
@@ -586,42 +822,129 @@ fn read_cursor(maps: &[&Map<String, Value>]) -> Result<Option<String>, StopReaso
     Ok(cursor)
 }
 
-fn extract_context_slot(result: &Value) -> Result<Option<Slot>, StopReason> {
-    let Some(object) = result.as_object() else {
-        return Ok(None);
-    };
+fn extract_context_slot_detailed(result: &Value) -> Result<Option<Slot>, ScanAccountsError> {
+    let object = result
+        .as_object()
+        .ok_or(ScanAccountsError::MalformedResponse)?;
     let Some(context) = object.get("context") else {
         return Ok(None);
     };
     if context.is_null() {
         return Ok(None);
     }
-    let context_object = context.as_object().ok_or(StopReason::SourceFailed)?;
+    let context_object = context
+        .as_object()
+        .ok_or(ScanAccountsError::MalformedResponse)?;
     match context_object.get("slot") {
         None | Some(Value::Null) => Ok(None),
         Some(slot) => slot
             .as_u64()
             .map(|slot| Some(Slot(slot)))
-            .ok_or(StopReason::SourceFailed),
+            .ok_or(ScanAccountsError::MalformedResponse),
     }
 }
 
-fn parse_address(raw: &str) -> Result<AccountId, StopReason> {
-    let wallet = WalletAddress::parse(raw).map_err(|_| StopReason::SourceFailed)?;
+fn parse_address(raw: &str) -> Result<AccountId, ScanAccountsError> {
+    let wallet = WalletAddress::parse(raw).map_err(|_| ScanAccountsError::MalformedResponse)?;
     Ok(AccountId::new(wallet.as_str()))
 }
 
-fn decode_data_field(value: &Value) -> Result<Vec<u8>, StopReason> {
-    let array = value.as_array().ok_or(StopReason::SourceFailed)?;
+fn decode_data_field_detailed(value: &Value) -> Result<Vec<u8>, ScanAccountsError> {
+    let array = value
+        .as_array()
+        .ok_or(ScanAccountsError::MalformedResponse)?;
     if array.len() != 2 {
-        return Err(StopReason::SourceFailed);
+        return Err(ScanAccountsError::MalformedResponse);
     }
-    let encoded = array[0].as_str().ok_or(StopReason::SourceFailed)?;
-    let encoding = array[1].as_str().ok_or(StopReason::SourceFailed)?;
+    let encoded = array[0]
+        .as_str()
+        .ok_or(ScanAccountsError::MalformedResponse)?;
+    let encoding = array[1]
+        .as_str()
+        .ok_or(ScanAccountsError::MalformedResponse)?;
     if encoding != "base64" {
-        return Err(StopReason::SourceFailed);
+        return Err(ScanAccountsError::MalformedResponse);
     }
-    decode_base64(encoded).map_err(|_| StopReason::SourceFailed)
+    decode_base64(encoded).map_err(|_| ScanAccountsError::MalformedResponse)
+}
+
+struct DecodedScanResponse {
+    context_slot: Option<Slot>,
+    accounts: Vec<ScanAccount>,
+}
+
+fn decode_scan_response(result: &Value) -> Result<DecodedScanResponse, ScanAccountsError> {
+    let result_object = result
+        .as_object()
+        .ok_or(ScanAccountsError::MalformedResponse)?;
+    let context_slot = extract_context_slot_detailed(result)?;
+    let entries = result_object
+        .get("value")
+        .and_then(Value::as_array)
+        .ok_or(ScanAccountsError::MalformedResponse)?;
+    let mut accounts = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let object = entry
+            .as_object()
+            .ok_or(ScanAccountsError::MalformedResponse)?;
+        let pubkey = object
+            .get("pubkey")
+            .and_then(Value::as_str)
+            .ok_or(ScanAccountsError::MalformedResponse)?;
+        let address = parse_address(pubkey)?;
+        let account = object
+            .get("account")
+            .and_then(Value::as_object)
+            .ok_or(ScanAccountsError::MalformedResponse)?;
+        let owner_raw = account
+            .get("owner")
+            .and_then(Value::as_str)
+            .ok_or(ScanAccountsError::MalformedResponse)?;
+        let owner = parse_address(owner_raw)?;
+        let lamports = account
+            .get("lamports")
+            .and_then(Value::as_u64)
+            .ok_or(ScanAccountsError::MalformedResponse)?;
+        let executable = account
+            .get("executable")
+            .and_then(Value::as_bool)
+            .ok_or(ScanAccountsError::MalformedResponse)?;
+        let data = account
+            .get("data")
+            .map(decode_data_field_detailed)
+            .transpose()?
+            .ok_or(ScanAccountsError::MalformedResponse)?;
+        accounts.push(ScanAccount {
+            address,
+            owner,
+            lamports,
+            executable,
+            data,
+            slot: context_slot,
+        });
+    }
+    Ok(DecodedScanResponse {
+        context_slot,
+        accounts,
+    })
+}
+
+#[cfg(test)]
+fn decode_program_accounts(result: &Value) -> Result<DecodedResponse, StopReason> {
+    let decoded = decode_scan_response(result).map_err(generic_stop_for_error)?;
+    Ok(DecodedResponse {
+        context_slot: decoded.context_slot,
+        accounts: decoded
+            .accounts
+            .into_iter()
+            .map(|account| ChainAccount {
+                address: account.address,
+                owner: account.owner,
+                data: account.data,
+                slot: account.slot,
+            })
+            .collect(),
+    })
 }
 
 struct DecodedResponse {
@@ -633,18 +956,20 @@ fn decode_account_object(
     account: &Value,
     address: AccountId,
     slot: Option<Slot>,
-) -> Result<ChainAccount, StopReason> {
-    let object = account.as_object().ok_or(StopReason::SourceFailed)?;
+) -> Result<ChainAccount, ScanAccountsError> {
+    let object = account
+        .as_object()
+        .ok_or(ScanAccountsError::MalformedResponse)?;
     let owner = object
         .get("owner")
         .and_then(Value::as_str)
-        .ok_or(StopReason::SourceFailed)?;
+        .ok_or(ScanAccountsError::MalformedResponse)?;
     let owner = parse_address(owner)?;
     let data = object
         .get("data")
-        .map(decode_data_field)
+        .map(decode_data_field_detailed)
         .transpose()?
-        .ok_or(StopReason::SourceFailed)?;
+        .ok_or(ScanAccountsError::MalformedResponse)?;
     Ok(ChainAccount {
         address,
         owner,
@@ -653,59 +978,38 @@ fn decode_account_object(
     })
 }
 
-fn decode_program_accounts(result: &Value) -> Result<DecodedResponse, StopReason> {
-    let (entries, context_slot) = if let Some(entries) = result.as_array() {
-        (entries, None)
-    } else if let Some(object) = result.as_object() {
-        let context_slot = extract_context_slot(result)?;
-        let entries = object
-            .get("value")
-            .and_then(Value::as_array)
-            .ok_or(StopReason::SourceFailed)?;
-        (entries, context_slot)
-    } else {
-        return Err(StopReason::SourceFailed);
-    };
-    let mut accounts = Vec::with_capacity(entries.len());
-    for entry in entries {
-        let object = entry.as_object().ok_or(StopReason::SourceFailed)?;
-        let pubkey = object
-            .get("pubkey")
-            .and_then(Value::as_str)
-            .ok_or(StopReason::SourceFailed)?;
-        let address = parse_address(pubkey)?;
-        let account = object.get("account").ok_or(StopReason::SourceFailed)?;
-        accounts.push(decode_account_object(account, address, context_slot)?);
-    }
-    Ok(DecodedResponse {
-        context_slot,
-        accounts,
-    })
-}
-
-fn decode_account_info(
+fn decode_account_info_detailed(
     result: &Value,
     requested_address: &AccountId,
-) -> Result<DecodedResponse, StopReason> {
+) -> Result<DecodedResponse, ScanAccountsError> {
     if result.is_null() {
         return Ok(DecodedResponse {
             context_slot: None,
             accounts: Vec::new(),
         });
     }
-    let object = result.as_object().ok_or(StopReason::SourceFailed)?;
+    let object = result
+        .as_object()
+        .ok_or(ScanAccountsError::MalformedResponse)?;
     let has_context = object.contains_key("context");
     let has_value = object.contains_key("value");
     let (context_slot, value) = if has_context {
-        let context_slot = extract_context_slot(result)?;
-        let value = object.get("value").ok_or(StopReason::SourceFailed)?;
+        let context_slot = extract_context_slot_detailed(result)?;
+        let value = object
+            .get("value")
+            .ok_or(ScanAccountsError::MalformedResponse)?;
         (context_slot, value)
     } else if has_value {
-        (None, object.get("value").ok_or(StopReason::SourceFailed)?)
+        (
+            None,
+            object
+                .get("value")
+                .ok_or(ScanAccountsError::MalformedResponse)?,
+        )
     } else if object.contains_key("data") || object.contains_key("owner") {
         (None, result)
     } else {
-        return Err(StopReason::SourceFailed);
+        return Err(ScanAccountsError::MalformedResponse);
     };
     if value.is_null() {
         return Ok(DecodedResponse {
@@ -723,11 +1027,18 @@ fn decode_account_info(
 fn decode_response(
     query: &RpcQuery,
     parsed: &ParsedResponse,
-) -> Result<DecodedResponse, StopReason> {
+) -> Result<DecodedResponse, ScanAccountsError> {
     match query {
-        RpcQuery::ProgramAccounts { .. } => decode_program_accounts(&parsed.result),
-        RpcQuery::AccountInfo { address } => decode_account_info(&parsed.result, address),
+        RpcQuery::AccountInfo { address } => decode_account_info_detailed(&parsed.result, address),
     }
+}
+
+#[cfg(test)]
+fn decode_account_info(
+    result: &Value,
+    requested_address: &AccountId,
+) -> Result<DecodedResponse, StopReason> {
+    decode_account_info_detailed(result, requested_address).map_err(generic_stop_for_error)
 }
 
 fn cursor_is_duplicate(requested: Option<&str>, next: Option<&str>) -> bool {
@@ -758,8 +1069,9 @@ mod tests {
         }
     }
 
-    fn program_query(cursor: Option<&str>) -> RpcQuery {
-        RpcQuery::ProgramAccounts {
+    fn scan_request(cursor: Option<&str>) -> ScanAccountsRequest {
+        ScanAccountsRequest {
+            url: MAINNET_URL.to_string(),
             program_id: AccountId::new(PROGRAM_ID),
             filters: vec![AccountFilter {
                 offset: 64,
@@ -770,6 +1082,8 @@ mod tests {
                 length: 32,
             }),
             cursor: cursor.map(str::to_string),
+            min_context_slot: None,
+            confirmed: false,
         }
     }
 
@@ -904,7 +1218,7 @@ mod tests {
 
     #[test]
     fn request_encoding_includes_jsonrpc_fields_filters_slice_and_cursor() {
-        let body = encode_request(&request(program_query(None))).unwrap();
+        let body = encode_scan_request(&scan_request(None)).unwrap();
         let value: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(value["jsonrpc"], "2.0");
         assert_eq!(value["id"], 1);
@@ -920,17 +1234,14 @@ mod tests {
         assert_eq!(config["dataSlice"]["length"], 32);
         assert!(config.get("cursor").is_none());
 
-        let body = encode_request(&request(program_query(Some("page-2")))).unwrap();
+        let body = encode_scan_request(&scan_request(Some("page-2"))).unwrap();
         let value: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(value["params"][1]["cursor"], "page-2");
 
-        let body = encode_request(&request(RpcQuery::ProgramAccounts {
-            program_id: AccountId::new(PROGRAM_ID),
-            filters: Vec::new(),
-            data_slice: None,
-            cursor: None,
-        }))
-        .unwrap();
+        let mut empty = scan_request(None);
+        empty.filters = Vec::new();
+        empty.data_slice = None;
+        let body = encode_scan_request(&empty).unwrap();
         let value: Value = serde_json::from_str(&body).unwrap();
         assert!(value["params"][1].get("dataSlice").is_none());
         assert_eq!(value["params"][1]["filters"], json!([]));
@@ -953,9 +1264,12 @@ mod tests {
 
     #[test]
     fn request_validation_rejects_bad_urls_networks_and_addresses() {
-        let mut bad_url = request(program_query(None));
+        let mut bad_url = scan_request(None);
         bad_url.url = "   ".to_string();
-        assert_eq!(encode_request(&bad_url), Err(StopReason::Rejected));
+        assert_eq!(
+            encode_scan_request(&bad_url),
+            Err(ScanAccountsError::InvalidEndpoint)
+        );
 
         for url in [
             "https://api.devnet.solana.com",
@@ -963,27 +1277,29 @@ mod tests {
             "https://rpc.example.invalid/?cluster=devnet",
             "ftp://api.mainnet-beta.solana.com",
         ] {
-            let mut request = request(program_query(None));
+            let mut request = scan_request(None);
             request.url = url.to_string();
             assert_eq!(
-                encode_request(&request),
-                Err(StopReason::Unsupported),
+                encode_scan_request(&request),
+                Err(ScanAccountsError::WrongNetwork),
                 "{url}"
             );
         }
 
-        let bad_program = request(RpcQuery::ProgramAccounts {
-            program_id: AccountId::new("not-base58-0OIl"),
-            filters: Vec::new(),
-            data_slice: None,
-            cursor: None,
-        });
-        assert_eq!(encode_request(&bad_program), Err(StopReason::Rejected));
+        let mut bad_program = scan_request(None);
+        bad_program.program_id = AccountId::new("not-base58-0OIl");
+        assert_eq!(
+            encode_scan_request(&bad_program),
+            Err(ScanAccountsError::InvalidRequest)
+        );
 
         let bad_address = request(RpcQuery::AccountInfo {
             address: AccountId::new("0OIl"),
         });
-        assert_eq!(encode_request(&bad_address), Err(StopReason::Rejected));
+        assert_eq!(
+            encode_request(&bad_address),
+            Err(ScanAccountsError::InvalidRequest)
+        );
     }
 
     #[test]
@@ -1145,7 +1461,7 @@ mod tests {
     #[test]
     fn decode_rejects_bad_base64_wrong_owner_and_malformed_accounts() {
         let bad_base64 = parse_rpc_response(
-            r#"{"jsonrpc":"2.0","id":1,"result":{"context":{"slot":1},"value":[{"pubkey":"g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT","account":{"owner":"KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD","data":["!!!!","base64"]}}]}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"result":{"context":{"slot":1},"value":[{"pubkey":"g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT","account":{"owner":"KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD","lamports":1,"executable":false,"data":["!!!!","base64"]}}]}}"#,
             1,
         )
         .unwrap();
@@ -1155,7 +1471,7 @@ mod tests {
         );
 
         let bad_owner = parse_rpc_response(
-            r#"{"jsonrpc":"2.0","id":1,"result":{"context":{"slot":1},"value":[{"pubkey":"g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT","account":{"owner":"0OIl","data":["","base64"]}}]}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"result":{"context":{"slot":1},"value":[{"pubkey":"g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT","account":{"owner":"0OIl","lamports":1,"executable":false,"data":["","base64"]}}]}}"#,
             1,
         )
         .unwrap();
@@ -1165,7 +1481,7 @@ mod tests {
         );
 
         let bad_pubkey = parse_rpc_response(
-            r#"{"jsonrpc":"2.0","id":1,"result":{"context":{"slot":1},"value":[{"pubkey":"0OIl","account":{"owner":"KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD","data":["","base64"]}}]}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"result":{"context":{"slot":1},"value":[{"pubkey":"0OIl","account":{"owner":"KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD","lamports":1,"executable":false,"data":["","base64"]}}]}}"#,
             1,
         )
         .unwrap();
@@ -1175,7 +1491,7 @@ mod tests {
         );
 
         let wrong_encoding = parse_rpc_response(
-            r#"{"jsonrpc":"2.0","id":1,"result":{"context":{"slot":1},"value":[{"pubkey":"g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT","account":{"owner":"KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD","data":["AQID","base58"]}}]}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"result":{"context":{"slot":1},"value":[{"pubkey":"g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT","account":{"owner":"KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD","lamports":1,"executable":false,"data":["AQID","base58"]}}]}}"#,
             1,
         )
         .unwrap();

@@ -7,11 +7,12 @@
 
 use uniclaviger_data::contracts::{EvidenceOutcome, StopReason, UnexaminedScope};
 use uniclaviger_data::shapes::{
-    AccountId, AffectedItem, ChainAccount, Issue, IssueCode, MissingReason, WalletAddress,
+    AccountFilter, AccountId, AffectedItem, ChainAccount, Issue, IssueCode, MissingReason,
+    WalletAddress,
 };
 
 use super::observed::{MAX_SCAN_PAGES, ScanPagination, SlotBounds, obligation_owner_filter};
-use super::rpc::{KlendAccountSource, ScanPage};
+use super::rpc::{AccountScanQuery, ScanPage};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ScanTerminal {
@@ -28,65 +29,90 @@ pub(crate) struct ScanResult {
     pub(crate) slots: SlotBounds,
 }
 
-pub(crate) fn scan_query_accounts(
-    source: &mut dyn KlendAccountSource,
-    program_id: &AccountId,
-    wallet: &WalletAddress,
-) -> ScanResult {
-    let owner_filter = obligation_owner_filter(wallet);
-    let mut accounts = Vec::new();
-    let mut pagination = ScanPagination::new();
-    let mut slots = SlotBounds::default();
-    let mut missing_context_slot = false;
+pub(crate) enum ScanStep {
+    Continue(ScanSession, AccountScanQuery),
+    Done(ScanResult),
+}
 
-    loop {
-        let pages = pagination.begin_page();
-        let query = pagination.query(program_id, vec![owner_filter.clone()]);
-        match source.scan_program_accounts(&query) {
+pub(crate) struct ScanSession {
+    program_id: AccountId,
+    owner_filter: AccountFilter,
+    pagination: ScanPagination,
+    slots: SlotBounds,
+    accounts: Vec<ChainAccount>,
+    missing_context_slot: bool,
+}
+
+impl ScanSession {
+    pub(crate) fn new(program_id: AccountId, wallet: &WalletAddress) -> Self {
+        Self {
+            program_id,
+            owner_filter: obligation_owner_filter(wallet),
+            pagination: ScanPagination::new(),
+            slots: SlotBounds::default(),
+            accounts: Vec::new(),
+            missing_context_slot: false,
+        }
+    }
+
+    pub(crate) fn start(mut self) -> (Self, AccountScanQuery) {
+        let query = self.next_query();
+        (self, query)
+    }
+
+    fn next_query(&mut self) -> AccountScanQuery {
+        self.pagination.begin_page();
+        self.pagination
+            .query(&self.program_id, vec![self.owner_filter.clone()])
+    }
+
+    pub(crate) fn accept(mut self, page: ScanPage) -> ScanStep {
+        let pages = self.pagination.pages();
+        match page {
             ScanPage::Page {
                 accounts: mut page_accounts,
                 next_cursor,
                 context_slot,
             } => {
                 if context_slot.is_some() {
-                    slots.record(context_slot);
+                    self.slots.record(context_slot);
                 } else {
-                    missing_context_slot = true;
+                    self.missing_context_slot = true;
                 }
-                accounts.append(&mut page_accounts);
+                self.accounts.append(&mut page_accounts);
                 match next_cursor {
                     None => {
-                        if missing_context_slot {
+                        if self.missing_context_slot {
                             let reason = StopReason::SourceFailed;
-                            let terminal = if accounts.is_empty() {
+                            let terminal = if self.accounts.is_empty() {
                                 ScanTerminal::Failed(reason)
                             } else {
                                 ScanTerminal::Partial(reason)
                             };
-                            return ScanResult {
-                                accounts,
+                            return ScanStep::Done(ScanResult {
+                                accounts: self.accounts,
                                 terminal,
                                 issue: Some(missing_context_slot_issue()),
                                 unexamined: vec![UnexaminedScope {
                                     description: "KLend account completeness could not be certified because the scan response omitted its context slot".to_string(),
                                     section: None,
                                 }],
-                                slots,
-                            };
+                                slots: self.slots,
+                            });
                         }
-                        return ScanResult {
-                            accounts,
+                        return ScanStep::Done(ScanResult {
+                            accounts: self.accounts,
                             terminal: ScanTerminal::Complete,
                             issue: None,
                             unexamined: Vec::new(),
-                            slots,
-                        };
+                            slots: self.slots,
+                        });
                     }
                     Some(next) => {
-                        if !pagination.advance(next) {
+                        if !self.pagination.advance(next) {
                             let reason = StopReason::DuplicateCursor;
-                            return ScanResult {
-                                accounts,
+                            return ScanStep::Done(ScanResult {
+                                accounts: self.accounts,
                                 terminal: ScanTerminal::Partial(reason),
                                 issue: Some(stop_issue(
                                     reason,
@@ -97,13 +123,13 @@ pub(crate) fn scan_query_accounts(
                                         .to_string(),
                                     section: None,
                                 }],
-                                slots,
-                            };
+                                slots: self.slots,
+                            });
                         }
                         if pages as usize >= MAX_SCAN_PAGES {
                             let reason = StopReason::LimitReached;
-                            return ScanResult {
-                                accounts,
+                            return ScanStep::Done(ScanResult {
+                                accounts: self.accounts,
                                 terminal: ScanTerminal::Partial(reason),
                                 issue: Some(stop_issue(
                                     reason,
@@ -115,9 +141,11 @@ pub(crate) fn scan_query_accounts(
                                             .to_string(),
                                     section: None,
                                 }],
-                                slots,
-                            };
+                                slots: self.slots,
+                            });
                         }
+                        let query = self.next_query();
+                        ScanStep::Continue(self, query)
                     }
                 }
             }
@@ -126,10 +154,10 @@ pub(crate) fn scan_query_accounts(
                 reason,
                 context_slot,
             } => {
-                slots.record(context_slot);
-                accounts.append(&mut page_accounts);
-                return ScanResult {
-                    accounts,
+                self.slots.record(context_slot);
+                self.accounts.append(&mut page_accounts);
+                ScanStep::Done(ScanResult {
+                    accounts: self.accounts,
                     terminal: ScanTerminal::Partial(reason),
                     issue: Some(stop_issue(
                         reason,
@@ -142,16 +170,16 @@ pub(crate) fn scan_query_accounts(
                         ),
                         section: None,
                     }],
-                    slots,
-                };
+                    slots: self.slots,
+                })
             }
             ScanPage::Failed {
                 reason,
                 context_slot,
             } => {
-                slots.record(context_slot);
-                return ScanResult {
-                    accounts,
+                self.slots.record(context_slot);
+                ScanStep::Done(ScanResult {
+                    accounts: self.accounts,
                     terminal: ScanTerminal::Failed(reason),
                     issue: Some(stop_issue(
                         reason,
@@ -164,8 +192,8 @@ pub(crate) fn scan_query_accounts(
                         ),
                         section: None,
                     }],
-                    slots,
-                };
+                    slots: self.slots,
+                })
             }
         }
     }
