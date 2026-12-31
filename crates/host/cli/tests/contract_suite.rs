@@ -1538,13 +1538,23 @@ fn host_query_attribution_uses_reconcile_owner_and_seal_has_no_duplicate_ownersh
     let host_source =
         fs::read_to_string(root.join("crates/host/cli/src/host/mod.rs")).expect("read host mod");
     assert!(
-        host_source.contains("ReconcileTask::attribute_dataset("),
-        "Host query wiring must invoke the ReconcilePositions attribution operation"
+        host_source.contains("ReconcileTask::attribute_dataset(dataset, field_catalog)"),
+        "Host query wiring must invoke the ReconcilePositions attribution operation with the Host catalog"
+    );
+    assert!(
+        host_source.contains(".reconcile_positions(dataset.clone(), &self.config.field_catalog)"),
+        "Host must forward the injected field catalog without re-judging conflicts"
     );
     assert!(
         host_source.contains("QueryTaskInput::AcceptReconciled("),
         "Host must return the reconcile attribution answer to the query task"
     );
+    for forbidden in ["detect_conflicts", "values_conflict", "conflict_sort_key"] {
+        assert!(
+            !host_source.contains(forbidden),
+            "Host must not re-judge conflict detection: {forbidden}"
+        );
+    }
     let seal_source =
         fs::read_to_string(root.join("crates/components/positions-query/src/query/seal.rs"))
             .expect("read query seal");
@@ -1606,18 +1616,22 @@ fn query_key_normalization_uses_reconcile_owner_and_seal_has_no_input_duplicates
         "fn normalize_dataset_keys(",
         "fn merge_query_observations(",
         "fn merge_record_observations(",
+        "fn detect_conflicts_in_record(",
         "fn detect_record_conflicts(",
+        "fn values_conflict(",
+        "fn field_is_pending(",
         "fn merge_equal_observations(",
         "fn source_sort_key(",
         "fn observation_meta_sort_key(",
         "fn query_observation_sort_key(",
         "fn query_conflict_sort_key(",
         "merged.sort_by_key(query_observation_sort_key);",
+        "conflicts.extend(detect_conflicts_in_record(",
         "conflicts.sort_by_key(query_conflict_sort_key);",
     ] {
         assert!(
             reconcile_mod.contains(required),
-            "position-reconcile query projection must own key normalization and same-value merge: {required}"
+            "position-reconcile query projection must own key normalization, same-value merge and conflict detection: {required}"
         );
     }
     for required in [
@@ -1666,11 +1680,27 @@ fn query_key_normalization_uses_reconcile_owner_and_seal_has_no_input_duplicates
             "seal must not re-sort reconcile-ordered observations: {forbidden}"
         );
     }
-    for pending_owner in [
-        "I11d pending owner:",
-        "I11e pending owner:",
-        "I12 pending owner:",
+    for forbidden in [
+        "fn detect_conflicts(",
+        "fn detect_conflicts_in_record(",
+        "fn values_conflict(",
+        "fn conflict_sort_key(",
+        "fn observation_sort_key(",
+        "fn source_origin_key(",
+        "fn field_is_pending(",
+        "detect_conflicts(",
+        "values_conflict(",
+        "conflict_sort_key(",
+        "observation_sort_key(",
+        "source_origin_key(",
+        "field_is_pending(",
     ] {
+        assert!(
+            !seal_source.contains(forbidden),
+            "seal must not duplicate reconcile conflict detection, value decision or ordering: {forbidden}"
+        );
+    }
+    for pending_owner in ["I11e pending owner:", "I12 pending owner:"] {
         assert!(
             seal_source.contains(pending_owner),
             "seal must document pending owners for later slices: {pending_owner}"
@@ -1678,8 +1708,9 @@ fn query_key_normalization_uses_reconcile_owner_and_seal_has_no_input_duplicates
     }
     assert!(
         !seal_source.contains("I11b pending owner:")
-            && !seal_source.contains("I11c pending owner:"),
-        "seal must not keep resolved I11b/I11c pending-owner markers"
+            && !seal_source.contains("I11c pending owner:")
+            && !seal_source.contains("I11d pending owner:"),
+        "seal must not keep resolved I11b/I11c/I11d pending-owner markers"
     );
 }
 

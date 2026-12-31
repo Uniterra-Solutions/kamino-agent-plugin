@@ -707,8 +707,12 @@ pub trait HostTasks {
 
     /// Attribute one frozen query dataset through the ReconcilePositions
     /// operation owner before report sealing.
-    fn reconcile_positions(&mut self, dataset: Dataset) -> AttributedDataset {
-        ReconcileTask::attribute_dataset(dataset)
+    fn reconcile_positions(
+        &mut self,
+        dataset: Dataset,
+        field_catalog: &FieldCatalog,
+    ) -> AttributedDataset {
+        ReconcileTask::attribute_dataset(dataset, field_catalog)
     }
 
     fn validate_address(&mut self, input: ValidateAddressInput) -> ValidateAddressOutcome;
@@ -1471,7 +1475,9 @@ impl<'a> Host<'a> {
             }
             QueryDispatch::Reconcile(dataset) => {
                 run.task_order.push(TaskKind::ReconcilePositions);
-                let attributed = self.tasks.reconcile_positions(dataset.clone());
+                let attributed = self
+                    .tasks
+                    .reconcile_positions(dataset.clone(), &self.config.field_catalog);
                 CollectedQuery::Reconciled(attributed)
             }
         }

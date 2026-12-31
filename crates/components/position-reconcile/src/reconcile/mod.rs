@@ -476,7 +476,7 @@ fn normalize_dataset_keys(
 /// observations/conflicts are returned in the original query ordering; the
 /// query-specific ordering is a named projection distinct from the full
 /// reconciliation ordering.
-fn attribute_query_dataset(dataset: &Dataset) -> AttributedDataset {
+fn attribute_query_dataset(dataset: &Dataset, field_catalog: &FieldCatalog) -> AttributedDataset {
     let target = &dataset.target;
     let mut candidate_observations = Vec::new();
     let mut foreign_issues = Vec::new();
@@ -512,6 +512,20 @@ fn attribute_query_dataset(dataset: &Dataset) -> AttributedDataset {
     );
     let observations = merge_query_observations(normalized.observations);
     let mut conflicts = normalized.conflicts;
+    let mut by_key: BTreeMap<PositionKey, Vec<Observation>> = BTreeMap::new();
+    for observation in &observations {
+        by_key
+            .entry(observation.key.clone())
+            .or_default()
+            .push(observation.clone());
+    }
+    for (key, record_observations) in &by_key {
+        conflicts.extend(detect_conflicts_in_record(
+            key,
+            record_observations,
+            field_catalog,
+        ));
+    }
     conflicts.sort_by_key(query_conflict_sort_key);
     conflicts.dedup_by(|a, b| query_conflict_sort_key(a) == query_conflict_sort_key(b));
     AttributedDataset {
@@ -1157,10 +1171,11 @@ fn merge_record_observations(observations: Vec<Observation>) -> Vec<Observation>
 }
 
 /// Detect genuine conflicts between distinct merged observations of one
-/// record. Conflict decision ownership remains with the reconciliation
-/// operation; query sealing consumes the same merged observations this stage
-/// produces.
-fn detect_record_conflicts(
+/// record. This is the single conflict decision shared by the full
+/// reconciliation pipeline and the query attribution projection: both
+/// observations and their sources are preserved and the reason names both
+/// sources. Pair ordering stays with each projection.
+fn detect_conflicts_in_record(
     key: &PositionKey,
     observations: &[Observation],
     catalog: &FieldCatalog,
@@ -1174,7 +1189,7 @@ fn detect_record_conflicts(
             if field_is_pending(catalog, &first.field) || !values_conflict(first, second) {
                 continue;
             }
-            conflicts.push(canonical_conflict(ConflictingObservation {
+            conflicts.push(ConflictingObservation {
                 key: key.clone(),
                 field: first.field.clone(),
                 first: first.clone(),
@@ -1186,10 +1201,23 @@ fn detect_record_conflicts(
                     origin_label(second.source.origin),
                     second.source.locator
                 ),
-            }));
+            });
         }
     }
     conflicts
+}
+
+/// Detect genuine conflicts between distinct merged observations of one
+/// record and canonicalize pair ordering for the full reconciliation answer.
+fn detect_record_conflicts(
+    key: &PositionKey,
+    observations: &[Observation],
+    catalog: &FieldCatalog,
+) -> Vec<ConflictingObservation> {
+    detect_conflicts_in_record(key, observations, catalog)
+        .into_iter()
+        .map(canonical_conflict)
+        .collect()
 }
 
 fn canonical_conflict(mut conflict: ConflictingObservation) -> ConflictingObservation {

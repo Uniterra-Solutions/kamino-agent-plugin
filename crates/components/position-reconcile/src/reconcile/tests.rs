@@ -2394,6 +2394,12 @@ fn pending_fields_do_not_false_conflict_and_same_name_different_mint_stays_separ
         BTreeSet::from([mint_a.to_string(), mint_b.to_string()]),
         "same name/symbol different mint lines stay separate"
     );
+
+    let attributed = super::attribute_query_dataset(&dataset, &field_catalog());
+    assert!(
+        attributed.conflicts.is_empty(),
+        "query projection pending/different-line facts never false-conflict"
+    );
 }
 
 #[test]
@@ -2486,7 +2492,7 @@ fn query_projection_normalizes_keys_and_preserves_query_ordering_and_foreign_iss
         },
     ];
 
-    let attributed = super::attribute_query_dataset(&dataset);
+    let attributed = super::attribute_query_dataset(&dataset, &field_catalog());
     assert_eq!(attributed.issues.len(), 2);
     assert_eq!(attributed.issues[0].code, IssueCode::PriceUnavailable);
     assert_eq!(
@@ -2538,11 +2544,35 @@ fn query_projection_normalizes_keys_and_preserves_query_ordering_and_foreign_iss
                 || observation.source == klend_obs.source),
         "original source refs stay untouched"
     );
-    assert_eq!(attributed.conflicts.len(), 1);
-    assert_eq!(attributed.conflicts[0].key, multiply);
-    assert_eq!(attributed.conflicts[0].first.key, multiply);
-    assert_eq!(attributed.conflicts[0].second.key, multiply);
-    assert_eq!(attributed.conflicts[0].reason, "sources disagree");
+    assert_eq!(
+        attributed.conflicts.len(),
+        2,
+        "the incoming conflict and the detected conflict for the same disagreeing values are both preserved"
+    );
+    let detected = attributed
+        .conflicts
+        .iter()
+        .find(|conflict| {
+            conflict
+                .reason
+                .contains("disagree for the same key and line/field")
+        })
+        .expect("query projection detects the disagreeing merged observations");
+    assert_eq!(detected.key, multiply);
+    assert_eq!(detected.first.key, multiply);
+    assert_eq!(detected.second.key, multiply);
+    assert_eq!(detected.first.source.origin, SourceOrigin::KlendProgram);
+    assert_eq!(detected.second.source.origin, SourceOrigin::PortfolioApi);
+    assert!(detected.reason.contains("klend_program:klend:a"));
+    assert!(detected.reason.contains("portfolio_api:portfolio:b"));
+    let incoming = attributed
+        .conflicts
+        .iter()
+        .find(|conflict| conflict.reason == "sources disagree")
+        .expect("incoming conflict is preserved");
+    assert_eq!(incoming.key, multiply);
+    assert_eq!(incoming.first.key, multiply);
+    assert_eq!(incoming.second.key, multiply);
 }
 
 #[test]
@@ -2608,7 +2638,7 @@ fn query_projection_merges_equal_observations_with_stable_sources_and_order() {
         klend.clone(),
         different_value.clone(),
     ];
-    let attributed = super::attribute_query_dataset(&dataset);
+    let attributed = super::attribute_query_dataset(&dataset, &field_catalog());
     assert_eq!(
         attributed.observations.len(),
         3,
@@ -2645,10 +2675,39 @@ fn query_projection_merges_equal_observations_with_stable_sources_and_order() {
     let mut reversed = dataset;
     reversed.observations.reverse();
     assert_eq!(
-        super::attribute_query_dataset(&reversed),
+        super::attribute_query_dataset(&reversed, &field_catalog()),
         attributed,
         "same-value merge is independent of input order"
     );
+
+    assert_eq!(
+        attributed.conflicts.len(),
+        1,
+        "distinct merged values on the same key/line/field become one detected conflict"
+    );
+    let conflict = &attributed.conflicts[0];
+    assert_eq!(conflict.key, key);
+    assert_eq!(conflict.field, FieldId::new("borrowing.deposit_quantity"));
+    let conflict_values: BTreeSet<String> = [&conflict.first, &conflict.second]
+        .iter()
+        .filter_map(|observation| match &observation.value {
+            ObservationValue::Decimal(value) => Some(value.as_str().to_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        conflict_values,
+        BTreeSet::from(["10".to_string(), "11".to_string()]),
+        "both conflicting values are preserved"
+    );
+    assert_eq!(
+        conflict.first.source.origin,
+        SourceOrigin::KlendProgram,
+        "conflict pair order follows the named query observation ordering"
+    );
+    assert_eq!(conflict.second.source.origin, SourceOrigin::MetricsApi);
+    assert!(conflict.reason.contains("klend_program:klend:a"));
+    assert!(conflict.reason.contains("metrics_api:metrics:c"));
 }
 
 fn helper_query_observation_sort_key(
