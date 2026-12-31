@@ -15,9 +15,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use uniclaviger_data::position::{
-    MAX_NETWORK_FEE_LAMPORTS, MAX_RENT_LAMPORTS, POSITION_CONFIRMATION_DOMAIN,
-    POSITION_OUTPUT_SCHEMA_VERSION, POSITION_POLICY_VERSION, PREVIEW_TTL_MILLIS, PositionAction,
-    PositionError, PositionMode, PositionReport, PositionStatus, SimulationReceipt,
+    MAX_NETWORK_FEE_LAMPORTS, MAX_RENT_LAMPORTS, POSITION_OUTPUT_SCHEMA_VERSION,
+    POSITION_POLICY_VERSION, PREVIEW_TTL_MILLIS, PositionAction, PositionError, PositionMode,
+    PositionReport, PositionStatus, SimulationReceipt,
 };
 use uniclaviger_data::shapes::{AccountId, MintId, Slot, Timestamp, WalletAddress};
 use uniclaviger_data::write::{
@@ -240,9 +240,14 @@ fn documented_approval_privacy_socket_ttl_and_signature_lookup_match_actual_cont
     let signer_host = read_repo("docs/signing/signer-host.md");
     let all_docs = docs_bundle();
 
-    // Actual constants and docs must agree.
+    // Actual constants and docs must agree. The v2 confirmation domain and
+    // canonical encoding are owned only by write-transaction position_digest.
     assert_eq!(PREVIEW_TTL_MILLIS, 300_000);
-    assert_eq!(POSITION_CONFIRMATION_DOMAIN, "kamino-write-confirmation/v2");
+    let digest_encoder = read_repo("crates/components/write-transaction/src/position_digest.rs");
+    assert!(digest_encoder.contains("kamino-write-confirmation/v2"));
+    assert!(
+        !read_repo("crates/data/shared/src/position.rs").contains("kamino-write-confirmation/v2")
+    );
     assert_eq!(POSITION_POLICY_VERSION, 2);
     assert_eq!(POSITION_OUTPUT_SCHEMA_VERSION, "tx-output/v2");
     assert_eq!(MAX_NETWORK_FEE_LAMPORTS, 5_000);

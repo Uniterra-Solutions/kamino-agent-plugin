@@ -534,6 +534,21 @@ fn canonical_v2_digest_matches_independent_fixed_vector() {
         &preview.canonical_payload()[4..4 + domain_name.len()],
         domain_name
     );
+    // The domain field value and lowercase 64-hex digest format are frozen;
+    // digest parsing accepts either hex case via the shared digest shape.
+    let domain_len =
+        u64::from_be_bytes(preview.canonical_payload()[10..18].try_into().unwrap()) as usize;
+    assert_eq!(
+        &preview.canonical_payload()[18..18 + domain_len],
+        DOMAIN.as_bytes()
+    );
+    let digest_hex = preview.digest().to_hex();
+    assert_eq!(digest_hex.len(), 64);
+    assert_eq!(digest_hex, digest_hex.to_ascii_lowercase());
+    assert_eq!(
+        ConfirmationDigest::parse_hex(&digest_hex.to_ascii_uppercase()).unwrap(),
+        preview.digest()
+    );
     // Two independent constructions of the same plan agree.
     assert_eq!(preview_for(&repay_plan(), &fx).digest(), fx.digest);
 }

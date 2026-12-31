@@ -18,8 +18,8 @@ use uniclaviger_data::write::{
 };
 
 use crate::position_digest::{
-    PositionConfirmationBinding, canonical_payload, digest_from_payload, extract_liquidity_mint,
-    sha256_message,
+    PositionConfirmationBinding, digest_from_payload, extract_liquidity_mint,
+    payload_matches_digest, sha256_message,
 };
 use crate::position_execution::valid_execution_self_transition;
 use crate::position_policy::{contract_violation, validate_plan};
@@ -139,12 +139,9 @@ impl PositionPreview {
     ) -> Result<Self, PositionError> {
         let binding = PositionConfirmationBinding::new(plan, nonce, issued_at, expires_at)?;
         let payload = binding.canonical_payload()?;
-        if payload.is_empty() || payload.len() > MAX_PREVIEW_PAYLOAD_BYTES {
-            return Err(contract_violation());
-        }
         let digest = digest_from_payload(&payload);
-        // Reuse the frozen record constructor to validate nonce, payload size
-        // and the fixed TTL rule rather than duplicating shape rules here.
+        // Reuse the frozen record constructor for the single nonce/payload-size
+        // shape rule instead of duplicating it here.
         PreviewRecord::new(
             digest,
             payload.clone(),
@@ -1305,7 +1302,7 @@ impl PositionTask {
                 position_confirmation_flow::Event::OriginalInvalid,
             ));
         }
-        if sha256_message(record.canonical_payload()) != record.digest().bytes() {
+        if !payload_matches_digest(record.canonical_payload(), record.digest()) {
             return Some((
                 PositionError::Write {
                     code: WriteErrorCode::ConfirmationDigestMismatch,
@@ -1517,12 +1514,14 @@ impl PositionTask {
                 mint_override: None,
             });
         }
-        let rebuilt = match canonical_payload(
+        let rebuilt = match PositionConfirmationBinding::new(
             &plan,
             record.nonce(),
             record.issued_at(),
             record.expires_at(),
-        ) {
+        )
+        .and_then(|binding| binding.canonical_payload())
+        {
             Ok(payload) => payload,
             Err(error) => {
                 self.last_error = Some(error);
@@ -1547,7 +1546,8 @@ impl PositionTask {
                 });
             }
         };
-        if rebuilt != record.canonical_payload() || digest_from_payload(&rebuilt) != record.digest()
+        if rebuilt != record.canonical_payload()
+            || !payload_matches_digest(&rebuilt, record.digest())
         {
             let error = PositionError::Write {
                 code: WriteErrorCode::ConfirmationDigestMismatch,

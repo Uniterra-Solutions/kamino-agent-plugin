@@ -42,9 +42,6 @@ pub const POSITION_PLAN_VERSION: &str = "position-plan/v2";
 /// v2 locally persisted preview record version.
 pub const POSITION_PREVIEW_SCHEMA_VERSION: &str = "position-preview/v2";
 
-/// v2 confirmation digest domain tag.
-pub const POSITION_CONFIRMATION_DOMAIN: &str = "kamino-write-confirmation/v2";
-
 /// V2 policy version bound into every confirmation digest.
 pub const POSITION_POLICY_VERSION: u16 = 2;
 
