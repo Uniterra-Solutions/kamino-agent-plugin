@@ -1,19 +1,19 @@
 //! Evidence reduction and single emission of the query report.
 //!
 //! The reduction is a pure function of the frozen target, the collected
-//! evidence and the recorded gaps. It applies the coverage decision table from
-//! the architecture: only a complete, proven-empty scope with zero records may
+//! evidence, the recorded gaps and the reconcile-owned field/group
+//! applicability answer. It applies the coverage decision table from the
+//! architecture: only a complete, proven-empty scope with zero records may
 //! say "no positions"; facts with an unproven necessary item are partial; no
 //! usable fact at all is an error.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use uniclaviger_data::contracts::{
-    AttributedDataset, EvidenceOutcome, ExternalEvidence, StopReason,
+    AttributedDataset, EvidenceOutcome, ExternalEvidence, FieldApplicabilityStatus,
+    PageGroupApplicability, PositionFieldApplicability, StopReason,
 };
-use uniclaviger_data::positions::{
-    FieldCatalog, FieldContract, JSON_SCHEMA_VERSION, PendingVerification,
-};
+use uniclaviger_data::positions::JSON_SCHEMA_VERSION;
 use uniclaviger_data::shapes::*;
 
 /// Summary of the coverage decision for one dataset.
@@ -30,20 +30,13 @@ pub(crate) struct CoverageAssessment {
 
 /// Decide the report status from a dataset without consuming the caller's
 /// evidence. The returned report is deterministic for equal input.
-pub(crate) fn seal_dataset(
-    binding: &Binding,
-    dataset: &AttributedDataset,
-    catalog: &FieldCatalog,
-) -> Report {
-    reduce(binding, dataset, catalog).report
+pub(crate) fn seal_dataset(binding: &Binding, dataset: &AttributedDataset) -> Report {
+    reduce(binding, dataset).report
 }
 
 /// Return only the coverage decision for a dataset.
-pub(crate) fn assess_dataset(
-    dataset: &AttributedDataset,
-    catalog: &FieldCatalog,
-) -> CoverageAssessment {
-    let reduction = reduce(&Binding::unbound(Revision::INITIAL), dataset, catalog);
+pub(crate) fn assess_dataset(dataset: &AttributedDataset) -> CoverageAssessment {
+    let reduction = reduce(&Binding::unbound(Revision::INITIAL), dataset);
     CoverageAssessment {
         usable_facts: reduction.usable_facts,
         proven_empty_scope: reduction.proven_empty_scope,
@@ -315,7 +308,7 @@ pub(crate) fn push_issue(issues: &mut Vec<Issue>, mut candidate: Issue) {
 
 // I12 pending owner: issue affected/position subject key normalization and
 // seal-generated issue normalization remain with the sealing/report owner
-// until I12/I11e; reconcile owns merge and key normalization in I11b/I11c.
+// until I12; reconcile owns merge, key normalization and field applicability.
 fn issue_affected_sort_key(item: &AffectedItem) -> (u8, String) {
     match item {
         AffectedItem::All => (0, String::new()),
@@ -371,31 +364,18 @@ pub(crate) fn combine_slot_range_with_range(
     )
 }
 
-// I11e pending owner: field-key lookup/pending/unit applicability helpers stay
-// with the field applicability owner until I11e.
-fn catalog_field<'a>(catalog: &'a FieldCatalog, id: &str) -> Option<&'a FieldContract> {
-    catalog.fields.iter().find(|field| field.id == id)
-}
-
-fn catalog_pending<'a>(catalog: &'a FieldCatalog, id: &str) -> Option<&'a PendingVerification> {
-    catalog
-        .pending_verification
-        .iter()
-        .find(|pending| pending.field_id == id)
-}
-
 struct Reduction {
     report: Report,
     usable_facts: bool,
     proven_empty_scope: bool,
 }
 
-fn reduce(binding: &Binding, dataset: &AttributedDataset, catalog: &FieldCatalog) -> Reduction {
+fn reduce(binding: &Binding, dataset: &AttributedDataset) -> Reduction {
     let target = &dataset.target;
     // I12 pending owner: incoming issue affected-key/order normalization is
     // still applied here because the issue key normalization stays with the
-    // sealing/issue owner until I12/I11e; reconcile only rekeys incoming
-    // issue positions in the query projection.
+    // sealing/issue owner until I12; reconcile only rekeys incoming issue
+    // positions and answers field/group applicability.
     let mut issues: Vec<Issue> = Vec::new();
     for issue in &dataset.issues {
         push_issue(&mut issues, issue.clone());
@@ -697,8 +677,18 @@ fn reduce(binding: &Binding, dataset: &AttributedDataset, catalog: &FieldCatalog
         {
             push_issue(&mut issues, issue);
         }
-        match catalog_field(catalog, observation.field.as_str()) {
-            None => push_issue(
+        // Consume the reconcile-owned field catalog applicability answer and
+        // project it into the existing query gap classes without re-judging
+        // the catalog mapping here.
+        let field_status = dataset
+            .field_applicability
+            .observation_fields
+            .iter()
+            .find(|fact| fact.key == observation.key && fact.field == observation.field)
+            .map(|fact| &fact.status)
+            .expect("reconcile answers field applicability for every attributed observation field");
+        match field_status {
+            FieldApplicabilityStatus::Unmapped => push_issue(
                 &mut issues,
                 Issue {
                     code: IssueCode::UnmappedField,
@@ -715,34 +705,30 @@ fn reduce(binding: &Binding, dataset: &AttributedDataset, catalog: &FieldCatalog
                     retryable: false,
                 },
             ),
-            Some(contract)
-                if contract.verification.status == "pending"
-                    || catalog_pending(catalog, contract.id.as_str()).is_some() =>
-            {
-                let reason = catalog_pending(catalog, contract.id.as_str())
-                    .map(|pending| pending.reason.clone())
-                    .unwrap_or_else(|| contract.verification.note.clone());
-                push_issue(
-                    &mut issues,
-                    Issue {
-                        code: IssueCode::PendingVerification,
-                        affected: vec![
-                            AffectedItem::Position(observation.key.clone()),
-                            AffectedItem::Field(observation.field.clone()),
-                        ],
-                        reason,
-                        next_step:
-                            "verify the field definition against a dated de-identified frontend sample"
-                                .to_string(),
-                        retryable: false,
-                    },
-                );
-            }
-            Some(_) => {}
+            FieldApplicabilityStatus::Pending { reason } => push_issue(
+                &mut issues,
+                Issue {
+                    code: IssueCode::PendingVerification,
+                    affected: vec![
+                        AffectedItem::Position(observation.key.clone()),
+                        AffectedItem::Field(observation.field.clone()),
+                    ],
+                    reason: reason.clone(),
+                    next_step:
+                        "verify the field definition against a dated de-identified frontend sample"
+                            .to_string(),
+                    retryable: false,
+                },
+            ),
+            FieldApplicabilityStatus::Mapped => {}
         }
-        if observation.key.kind == EquityKind::Unknown
-            || matches!(observation.key.subject, PositionSubject::UnknownProduct(_))
-        {
+        let position_fact = dataset
+            .field_applicability
+            .positions
+            .iter()
+            .find(|fact| fact.key == observation.key)
+            .expect("reconcile answers product applicability for every attributed position key");
+        if position_fact.unknown_product {
             push_issue(
                 &mut issues,
                 Issue {
@@ -863,98 +849,18 @@ fn reduce(binding: &Binding, dataset: &AttributedDataset, catalog: &FieldCatalog
     }
 }
 
-// I11e pending owner: display-group applicability and group completeness move
-// in I11e.
-fn group_for_key(key: &PositionKey) -> PageGroup {
-    if matches!(key.subject, PositionSubject::UnknownProduct(_)) {
-        return PageGroup::Supplemental;
-    }
-    match key.kind {
-        EquityKind::Lending => PageGroup::Borrowing,
-        EquityKind::Multiply => PageGroup::Multiply,
-        EquityKind::Leverage => PageGroup::Leverage,
-        EquityKind::Earn => PageGroup::Earn,
-        EquityKind::PrivateCredit => PageGroup::PrivateCredit,
-        EquityKind::Liquidity => PageGroup::Liquidity,
-        EquityKind::Staking => PageGroup::Staking,
-        EquityKind::WithdrawTicket => PageGroup::WithdrawTickets,
-        EquityKind::Unknown => PageGroup::Supplemental,
-    }
-}
-
-fn group_label(group: PageGroup) -> &'static str {
-    match group {
-        PageGroup::Borrowing => "Borrowing",
-        PageGroup::Multiply => "Multiply",
-        PageGroup::Leverage => "Leverage",
-        PageGroup::Earn => "Earn",
-        PageGroup::PrivateCredit => "PrivateCredit",
-        PageGroup::Liquidity => "Liquidity",
-        PageGroup::Staking => "Staking",
-        PageGroup::WithdrawTickets => "WithdrawTickets",
-        PageGroup::Supplemental => "Supplemental",
-    }
-}
-
-fn group_for_section(section: PortfolioSection) -> PageGroup {
-    match section {
-        PortfolioSection::Lending => PageGroup::Borrowing,
-        PortfolioSection::Multiply => PageGroup::Multiply,
-        PortfolioSection::Leverage => PageGroup::Leverage,
-        PortfolioSection::Earn => PageGroup::Earn,
-        PortfolioSection::PrivateCredit => PageGroup::PrivateCredit,
-        PortfolioSection::Liquidity => PageGroup::Liquidity,
-        PortfolioSection::Staking => PageGroup::Staking,
-        PortfolioSection::WithdrawTickets => PageGroup::WithdrawTickets,
-    }
-}
-
-fn sections_for_group(group: PageGroup) -> Vec<PortfolioSection> {
-    PortfolioSection::ALL
-        .iter()
-        .copied()
-        .filter(|section| group_for_section(*section) == group)
-        .collect()
-}
-
-fn obligation_group(group: PageGroup) -> bool {
-    matches!(
-        group,
-        PageGroup::Borrowing | PageGroup::Multiply | PageGroup::Leverage
-    )
-}
-
-fn breaks_group_count(code: IssueCode) -> bool {
-    matches!(
-        code,
-        IssueCode::MissingSection
-            | IssueCode::IndexedFalseUnproven
-            | IssueCode::AppliedSlotUnknown
-            | IssueCode::SyncLag
-            | IssueCode::StreamHeld
-            | IssueCode::PaginationInterrupted
-            | IssueCode::DecodeFailure
-            | IssueCode::OwnerMismatch
-            | IssueCode::LayoutUnsupported
-            | IssueCode::MissingConverter
-            | IssueCode::InterestRegression
-            | IssueCode::Overflow
-            | IssueCode::MissingUniqueKey
-            | IssueCode::UnsupportedNetwork
-            | IssueCode::Timeout
-            | IssueCode::LimitReached
-            | IssueCode::DuplicateCursor
-            | IssueCode::SourceRejected
-            | IssueCode::SourceFailed
-    )
-}
-
-fn group_is_complete(group: PageGroup, dataset: &AttributedDataset, issues: &[Issue]) -> bool {
-    let sections = sections_for_group(group);
-    if sections.is_empty() {
+/// Evaluate group-count coverage using the reconcile-owned display-group
+/// applicability facts (member sections, obligation flag, per-key group and
+/// group-breaking issue codes). The coverage/gap decision stays with sealing.
+fn group_is_complete(
+    group: &PageGroupApplicability,
+    dataset: &AttributedDataset,
+    issues: &[Issue],
+) -> bool {
+    if group.sections.is_empty() {
         return false;
     }
-    for section in &sections {
+    for section in &group.sections {
         let mut found = false;
         for evidence in dataset
             .sections
@@ -976,15 +882,30 @@ fn group_is_complete(group: PageGroup, dataset: &AttributedDataset, issues: &[Is
         }
     }
     for issue in issues {
-        if !breaks_group_count(issue.code) {
+        if !dataset
+            .field_applicability
+            .group_breaking_issue_codes
+            .contains(&issue.code)
+        {
             continue;
         }
         for affected in &issue.affected {
             match affected {
                 AffectedItem::All => return false,
-                AffectedItem::Section(section) if sections.contains(section) => return false,
-                AffectedItem::Account(_) if obligation_group(group) => return false,
-                AffectedItem::Position(key) if group_for_key(key) == group => return false,
+                AffectedItem::Section(section) if group.sections.contains(section) => return false,
+                AffectedItem::Account(_) if group.obligation => return false,
+                AffectedItem::Position(key) => {
+                    let position_group = dataset
+                        .field_applicability
+                        .positions
+                        .iter()
+                        .find(|fact| fact.key == *key)
+                        .map(|fact| fact.group)
+                        .expect("reconcile answers display-group applicability for every affected position key");
+                    if position_group == group.group {
+                        return false;
+                    }
+                }
                 _ => {}
             }
         }
@@ -1007,14 +928,20 @@ fn build_positions(
 
     let mut records = Vec::with_capacity(by_key.len());
     for (key, observations) in by_key {
+        let applicability = dataset
+            .field_applicability
+            .positions
+            .iter()
+            .find(|fact| fact.key == key)
+            .expect("reconcile answers field applicability for every attributed position key");
         let record_issues = issues
             .iter()
-            .filter(|issue| issue_applies_to_key(issue, &key, &observations))
+            .filter(|issue| issue_applies_to_position(issue, &key, applicability))
             .cloned()
             .collect();
         let record = PositionRecord {
             key: key.clone(),
-            group: group_for_key(&key),
+            group: applicability.group,
             observations,
             issues: record_issues,
         };
@@ -1031,10 +958,16 @@ fn build_positions(
     let groups = by_group
         .into_iter()
         .map(|(group, records)| {
-            let complete = group_is_complete(group, dataset, issues);
+            let applicability = dataset
+                .field_applicability
+                .groups
+                .iter()
+                .find(|fact| fact.group == group)
+                .expect("reconcile answers applicability for every display group");
+            let complete = group_is_complete(applicability, dataset, issues);
             PositionGroup {
                 group,
-                label: group_label(group).to_string(),
+                label: applicability.label.clone(),
                 position_count: complete.then_some(records.len() as u64),
                 records,
             }
@@ -1044,21 +977,18 @@ fn build_positions(
     (records, groups)
 }
 
-// I11e pending owner: issue field/account applicability moves in I11e.
-fn issue_applies_to_key(issue: &Issue, key: &PositionKey, observations: &[Observation]) -> bool {
+/// Project one issue's affected items through the reconcile-owned per-position
+/// field/account applicability answer. No field/account mapping rule is
+/// re-judged here.
+fn issue_applies_to_position(
+    issue: &Issue,
+    key: &PositionKey,
+    applicability: &PositionFieldApplicability,
+) -> bool {
     issue.affected.iter().any(|item| match item {
         AffectedItem::Position(affected_key) => affected_key == key,
-        AffectedItem::Account(account) => match &key.subject {
-            PositionSubject::Obligation(locator) => locator.obligation == *account,
-            PositionSubject::Vault(locator) => locator.vault == *account,
-            PositionSubject::Strategy(locator) => locator.strategy == *account,
-            PositionSubject::Stake(locator) => locator.farm == *account,
-            PositionSubject::WithdrawTicket(locator) => locator.ticket == *account,
-            PositionSubject::UnknownProduct(locator) => locator.product_id == *account,
-        },
-        AffectedItem::Field(field) => observations
-            .iter()
-            .any(|observation| observation.field == *field),
+        AffectedItem::Account(account) => applicability.accounts.contains(account),
+        AffectedItem::Field(field) => applicability.fields.contains(field),
         AffectedItem::All | AffectedItem::Section(_) => false,
     })
 }

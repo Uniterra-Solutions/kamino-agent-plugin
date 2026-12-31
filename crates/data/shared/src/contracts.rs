@@ -296,10 +296,70 @@ data! {
 }
 
 data! {
+    /// Reconcile answer for one attributed observation field against the page
+    /// field catalog. Applicability facts stay separate from query gap issues.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum FieldApplicabilityStatus {
+        Mapped,
+        Pending { reason: String },
+        Unmapped,
+    }
+}
+
+data! {
+    /// Field catalog applicability answer for one attributed observation.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ObservationFieldApplicability {
+        pub key: PositionKey,
+        pub field: FieldId,
+        pub status: FieldApplicabilityStatus,
+    }
+}
+
+data! {
+    /// Product/account applicability answer for one attributed position key:
+    /// its display group plus the fields and accounts that apply to it.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct PositionFieldApplicability {
+        pub key: PositionKey,
+        pub group: PageGroup,
+        pub fields: Vec<FieldId>,
+        pub accounts: Vec<AccountId>,
+        pub unknown_product: bool,
+    }
+}
+
+data! {
+    /// Display-group applicability answer: label, member sections and whether
+    /// an account gap breaks this group's position count.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct PageGroupApplicability {
+        pub group: PageGroup,
+        pub label: String,
+        pub sections: Vec<PortfolioSection>,
+        pub obligation: bool,
+    }
+}
+
+data! {
+    /// Complete field/display-group applicability answer returned by the
+    /// reconcile query projection, separated from query gap issues.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct AttributedFieldApplicability {
+        pub observation_fields: Vec<ObservationFieldApplicability>,
+        pub positions: Vec<PositionFieldApplicability>,
+        pub groups: Vec<PageGroupApplicability>,
+        pub group_breaking_issue_codes: Vec<IssueCode>,
+    }
+}
+
+data! {
     /// Attribution and same-account identity answer for one frozen query
     /// dataset: target-attributed canonical observations/conflicts, rekeyed
-    /// dataset issues, explicit foreign-observation attribution gaps, and the
-    /// unchanged section/account coverage facts.
+    /// dataset issues, explicit foreign-observation attribution gaps, the
+    /// reconcile-owned field/group applicability answer and the unchanged
+    /// section/account coverage facts.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub struct AttributedDataset {
         pub target: QueryTarget,
@@ -307,6 +367,7 @@ data! {
         pub conflicts: Vec<ConflictingObservation>,
         pub issues: Vec<Issue>,
         pub foreign_issues: Vec<Issue>,
+        pub field_applicability: AttributedFieldApplicability,
         pub sections: Vec<SectionEvidence>,
         pub accounts: Vec<AccountEvidence>,
         pub slot_range: Option<SlotRange>,

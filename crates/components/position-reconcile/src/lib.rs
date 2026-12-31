@@ -1,5 +1,6 @@
 //! Position reconciliation component: attribution, deduplication, conflict
-//! handling, page field mapping and the reconciliation task state machine.
+//! handling, field/display-group applicability and the reconciliation task
+//! state machine.
 //!
 //! The outward contract is only the reconciliation task machine/session and
 //! its declared input/answer/outcome types. Requirement extraction and
@@ -36,6 +37,14 @@
 //!
 //! ```compile_fail
 //! use uniclaviger_component_position_reconcile::reconcile::validate_field_catalog;
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_component_position_reconcile::reconcile::query_field_applicability;
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_component_position_reconcile::reconcile::requirements::field_applicability_status;
 //! ```
 //!
 //! ```compile_fail

@@ -19,7 +19,6 @@ use crate::query::{
 };
 use crate::query::{freeze_target_flow, query_flow};
 use uniclaviger_data::contracts::*;
-use uniclaviger_data::positions::FieldCatalog;
 use uniclaviger_data::shapes::*;
 
 /// Values the Host injects once when starting a FreezeTarget task.
@@ -161,7 +160,6 @@ pub struct QueryStart {
     pub page_version: PageVersion,
     pub read_started_at: Timestamp,
     pub target_result: FreezeTargetOutcome,
-    pub field_catalog: FieldCatalog,
 }
 
 /// One required field with its explicit pricing basis.
@@ -501,7 +499,6 @@ pub(crate) fn start_query(start: QueryStart, plan: QueryPlan) -> StartOutcome {
     };
 
     let frozen_binding = Binding::bound(target.binding_revision, target.wallet.clone());
-    let field_catalog = start.field_catalog;
     let mut pending_dispatches = VecDeque::new();
     pending_dispatches.push_back(QueryDispatch::Sections(SectionRequirement {
         target: target.clone(),
@@ -516,7 +513,6 @@ pub(crate) fn start_query(start: QueryStart, plan: QueryPlan) -> StartOutcome {
         stage: query_flow::State::AcquireTarget,
         target,
         frozen_binding,
-        field_catalog,
         plan,
         pending_collect: vec![ReplyKind::Sections, ReplyKind::Accounts],
         collect_sections: None,
@@ -547,7 +543,6 @@ pub(crate) struct QuerySession {
     stage: query_flow::State,
     target: QueryTarget,
     frozen_binding: Binding,
-    field_catalog: FieldCatalog,
     plan: QueryPlan,
     pending_collect: Vec<ReplyKind>,
     collect_sections: Option<ExternalEvidence>,
@@ -790,7 +785,7 @@ impl QuerySession {
     }
 
     fn apply_after_collect(&mut self, attributed: AttributedDataset) {
-        let assessment = assess_dataset(&attributed, &self.field_catalog);
+        let assessment = assess_dataset(&attributed);
         if !assessment.usable_facts {
             self.advance(query_flow::Event::NoUsableFacts);
             let report = self.emit_report(&attributed);
@@ -880,7 +875,7 @@ impl QuerySession {
     }
 
     fn emit_report(&mut self, dataset: &AttributedDataset) -> Report {
-        let report = seal_dataset(&self.frozen_binding, dataset, &self.field_catalog);
+        let report = seal_dataset(&self.frozen_binding, dataset);
         self.reports_emitted += 1;
         report
     }

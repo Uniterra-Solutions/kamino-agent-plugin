@@ -1549,10 +1549,22 @@ fn host_query_attribution_uses_reconcile_owner_and_seal_has_no_duplicate_ownersh
         host_source.contains("QueryTaskInput::AcceptReconciled("),
         "Host must return the reconcile attribution answer to the query task"
     );
-    for forbidden in ["detect_conflicts", "values_conflict", "conflict_sort_key"] {
+    for forbidden in [
+        "detect_conflicts",
+        "values_conflict",
+        "conflict_sort_key",
+        "fn catalog_field(",
+        "fn catalog_pending(",
+        "field_applicability_status(",
+        "fn group_for_key(",
+        "fn group_for_section(",
+        "fn issue_applies_to_key(",
+        "group_breaking_issue_codes",
+        "fn unmapped_field",
+    ] {
         assert!(
             !host_source.contains(forbidden),
-            "Host must not re-judge conflict detection: {forbidden}"
+            "Host must not re-judge conflict detection or field applicability: {forbidden}"
         );
     }
     let seal_source =
@@ -1612,6 +1624,10 @@ fn query_key_normalization_uses_reconcile_owner_and_seal_has_no_input_duplicates
         root.join("crates/components/position-reconcile/src/reconcile/session.rs"),
     )
     .expect("read reconcile session");
+    let requirements_source = fs::read_to_string(
+        root.join("crates/components/position-reconcile/src/reconcile/requirements.rs"),
+    )
+    .expect("read reconcile requirements");
     for required in [
         "fn normalize_dataset_keys(",
         "fn merge_query_observations(",
@@ -1700,17 +1716,96 @@ fn query_key_normalization_uses_reconcile_owner_and_seal_has_no_input_duplicates
             "seal must not duplicate reconcile conflict detection, value decision or ordering: {forbidden}"
         );
     }
-    for pending_owner in ["I11e pending owner:", "I12 pending owner:"] {
-        assert!(
-            seal_source.contains(pending_owner),
-            "seal must document pending owners for later slices: {pending_owner}"
-        );
-    }
+    assert!(
+        seal_source.contains("I12 pending owner:"),
+        "seal must document the remaining I12 pending owner for issue normalization"
+    );
     assert!(
         !seal_source.contains("I11b pending owner:")
             && !seal_source.contains("I11c pending owner:")
-            && !seal_source.contains("I11d pending owner:"),
-        "seal must not keep resolved I11b/I11c/I11d pending-owner markers"
+            && !seal_source.contains("I11d pending owner:")
+            && !seal_source.contains("I11e pending owner:"),
+        "seal must not keep resolved I11b/I11c/I11d/I11e pending-owner markers"
+    );
+    for forbidden in [
+        "fn catalog_field(",
+        "fn catalog_pending(",
+        "FieldCatalog",
+        "FieldContract",
+        "PendingVerification {",
+        "field_applicability_status(",
+        "fn group_for_key(",
+        "fn group_label(",
+        "fn group_for_section(",
+        "fn sections_for_group(",
+        "fn obligation_group(",
+        "fn breaks_group_count(",
+        "fn issue_applies_to_key(",
+        "PositionSubject::",
+        "EquityKind::Unknown",
+        "locator.obligation",
+        "locator.vault",
+        "locator.strategy",
+        "locator.farm",
+        "locator.ticket",
+        "locator.product_id",
+    ] {
+        assert!(
+            !seal_source.contains(forbidden),
+            "seal must not duplicate reconcile field/group applicability judgement: {forbidden}"
+        );
+    }
+    for required in [
+        "fn query_field_applicability(",
+        "fn query_position_accounts(",
+        "fn query_unknown_product(",
+        "fn default_group_for_section(",
+        "fn group_for_key(",
+        "fn group_for_section(",
+        "fn group_label(",
+        "fn breaks_group_count(",
+        "const GROUP_BREAKING_ISSUE_CODES:",
+        "FieldApplicabilityStatus",
+        "field_applicability_status(",
+        "AttributedFieldApplicability {",
+        "field_applicability,",
+    ] {
+        assert!(
+            reconcile_mod.contains(required),
+            "position-reconcile must own field/group applicability logic: {required}"
+        );
+    }
+    for required in [
+        "fn field_applicability_status(",
+        "super::catalog_field(",
+        "super::catalog_pending(",
+    ] {
+        assert!(
+            requirements_source.contains(required),
+            "position-reconcile requirements module must own catalog field applicability: {required}"
+        );
+    }
+    let data_contracts = fs::read_to_string(root.join("crates/data/shared/src/contracts.rs"))
+        .expect("read data contracts");
+    for required in [
+        "pub enum FieldApplicabilityStatus",
+        "pub struct ObservationFieldApplicability",
+        "pub struct PositionFieldApplicability",
+        "pub struct PageGroupApplicability",
+        "pub struct AttributedFieldApplicability",
+        "pub field_applicability: AttributedFieldApplicability,",
+    ] {
+        assert!(
+            data_contracts.contains(required),
+            "data shared must carry reconcile field applicability facts: {required}"
+        );
+    }
+    let query_session =
+        fs::read_to_string(root.join("crates/components/positions-query/src/query/session.rs"))
+            .expect("read query session");
+    assert!(
+        !query_session.contains("FieldCatalog") && !query_session.contains("field_catalog"),
+        "query component must not keep a second injected field catalog path outside reconcile"
     );
 }
 

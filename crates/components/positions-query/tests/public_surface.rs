@@ -201,7 +201,6 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
         declaration("query/session.rs", "field evidence"),
         declaration("query/session.rs", "field field"),
         declaration("query/session.rs", "field program_id"),
-        declaration("query/session.rs", "field field_catalog"),
         declaration("query/session.rs", "field kind"),
         declaration("query/session.rs", "field account_program_id"),
         declaration("query/session.rs", "field required_fields"),

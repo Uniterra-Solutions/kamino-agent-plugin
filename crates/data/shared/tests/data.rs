@@ -140,6 +140,11 @@ fn every_data_shape_is_declared_with_the_data_macro() {
     assert_valid_shape::<ExternalEvidence>();
     assert_valid_shape::<FieldRequirement>();
     assert_valid_shape::<FieldRequirementStatus>();
+    assert_valid_shape::<FieldApplicabilityStatus>();
+    assert_valid_shape::<ObservationFieldApplicability>();
+    assert_valid_shape::<PositionFieldApplicability>();
+    assert_valid_shape::<PageGroupApplicability>();
+    assert_valid_shape::<AttributedFieldApplicability>();
     assert_valid_shape::<AttributedDataset>();
     assert_valid_shape::<ReconciledPositions>();
     assert_valid_shape::<SealRequest>();
