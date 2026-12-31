@@ -24,9 +24,11 @@ use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::shapes::{AccountId, MintId, Revision, Timestamp, WalletAddress};
 use uniclaviger_data::write::MessageDigest;
 use uniclaviger_evm::{
-    DecideApprovalInput, DecideApprovalOutcome, DecideApprovalTask, DecodeAbiBytesOutcome,
-    DecodeAbiBytesTask, EstimateGasTask, EvmError, EvmProfile, EvmTask, ReadAllowanceTask,
-    ReadFeeQuoteTask, ReadNonceTask, ReceiptStatus, VerifyNetworkTask, extract_burn_message,
+    DecideApprovalInput, DecideApprovalOutcome, DecideApprovalTask, EstimateGasTask, EvmError,
+    EvmProfile, EvmTask, ExtractApprovalInput, ExtractApprovalOutcome, ExtractApprovalTask,
+    ExtractBurnCandidatesInput, ExtractBurnCandidatesOutcome, ExtractBurnCandidatesTask,
+    ReadAllowanceTask, ReadFeeQuoteTask, ReadNonceTask, ReadReceiptTask, ReceiptStatus,
+    VerifyNetworkTask,
 };
 use uniclaviger_rpc::{
     ReadAccountRequest, ReadAccountResultClass, ReadAccountTask, ReadTransactionError,
@@ -102,6 +104,19 @@ pub(crate) fn evm_task<'a>(
     let endpoint = deps.endpoints.evm(chain)?.clone();
     let transport = evm_transport(deps, chain)?;
     let task = EvmTask::new(transport, profile, endpoint)
+        .map_err(|error| evm_error(error, BridgeStage::Resolve))?;
+    Ok((task, profile))
+}
+
+pub(crate) fn read_receipt_task<'a>(
+    deps: &'a BridgeDependencies<'_>,
+    chain: BridgeChain,
+) -> Result<(ReadReceiptTask<'a>, &'static EvmProfile), BridgeError> {
+    let profile =
+        EvmProfile::select(chain).map_err(|error| evm_error(error, BridgeStage::Resolve))?;
+    let endpoint = deps.endpoints.evm(chain)?.clone();
+    let transport = evm_transport(deps, chain)?;
+    let task = ReadReceiptTask::new(transport, profile, endpoint)
         .map_err(|error| evm_error(error, BridgeStage::Resolve))?;
     Ok((task, profile))
 }
@@ -1256,25 +1271,18 @@ fn evm_message_candidates(
     profile: &EvmProfile,
     receipt: &uniclaviger_evm::EvmReceipt,
 ) -> Vec<(MessageId, Vec<u8>)> {
-    let emitter = profile.message_transmitter_v2();
-    let mut out = Vec::new();
-    for log in receipt.logs() {
-        if log.removed() || log.address() != &emitter {
-            continue;
-        }
-        if log.topics().first().copied() != Some(uniclaviger_evm::MESSAGE_SENT_TOPIC) {
-            continue;
-        }
-        let raw = match DecodeAbiBytesTask::new().run(log.data()) {
-            DecodeAbiBytesOutcome::Decoded { bytes } => bytes,
-            DecodeAbiBytesOutcome::Rejected => continue,
-        };
-        let Ok(message_id) = MessageId::from_bytes(uniclaviger_evm::keccak256(&raw)) else {
-            continue;
-        };
-        out.push((message_id, raw));
-    }
-    out
+    let ExtractBurnCandidatesOutcome::Candidates(candidates) = ExtractBurnCandidatesTask::new()
+        .run(ExtractBurnCandidatesInput { profile, receipt })
+    else {
+        return Vec::new();
+    };
+    candidates
+        .into_iter()
+        .filter_map(|candidate| {
+            let message_id = MessageId::from_bytes(candidate.message_hash()).ok()?;
+            Some((message_id, candidate.into_message()))
+        })
+        .collect()
 }
 
 /// Derive the deterministic approve transfer id from one successful EVM
@@ -1284,52 +1292,20 @@ fn evm_approve_transfer_id(
     profile: &EvmProfile,
     receipt: &uniclaviger_evm::EvmReceipt,
 ) -> Option<BridgeTransferId> {
-    let topic = uniclaviger_evm::keccak256(b"Approval(address,address,uint256)");
-    let native = profile.native_usdc();
-    let expected_spender = profile.token_messenger_v2();
-    for log in receipt.logs() {
-        if log.removed() || log.address() != &native {
-            continue;
-        }
-        let topics = log.topics();
-        if topics.len() != 3 || topics[0] != topic {
-            continue;
-        }
-        let data = log.data();
-        if data.len() != 32 || data[..24].iter().any(|byte| *byte != 0) {
-            continue;
-        }
-        let Ok(value_bytes) = data[24..32].try_into() else {
-            continue;
-        };
-        let value = u64::from_be_bytes(value_bytes);
-        let Ok(amount) = UsdcAmount::new(value) else {
-            continue;
-        };
-        let Ok(owner_bytes) = topics[1][12..32].try_into() else {
-            continue;
-        };
-        let Ok(spender_bytes) = topics[2][12..32].try_into() else {
-            continue;
-        };
-        let Ok(owner) = EvmAddress::from_bytes(owner_bytes) else {
-            continue;
-        };
-        let Ok(spender) = EvmAddress::from_bytes(spender_bytes) else {
-            continue;
-        };
-        if spender != expected_spender {
-            continue;
-        }
-        let Ok(payer) = ChainAccountAddress::evm(profile.chain(), owner) else {
-            continue;
-        };
-        let route = BridgeRoute::new(profile.chain(), BridgeChain::SolanaMainnetBeta);
-        return Some(RuntimeNow::approve_transfer_id(
-            route, &payer, &native, &spender, amount,
-        ));
-    }
-    None
+    let ExtractApprovalOutcome::Approval(event) =
+        ExtractApprovalTask::new().run(ExtractApprovalInput { profile, receipt })
+    else {
+        return None;
+    };
+    let payer = ChainAccountAddress::evm(profile.chain(), event.owner().clone()).ok()?;
+    let route = BridgeRoute::new(profile.chain(), BridgeChain::SolanaMainnetBeta);
+    Some(RuntimeNow::approve_transfer_id(
+        route,
+        &payer,
+        event.token(),
+        event.spender(),
+        event.amount(),
+    ))
 }
 
 pub(crate) fn solana_transaction_candidates(
@@ -1438,7 +1414,7 @@ pub(crate) fn observe_source_tx(
             BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne,
             BridgeTransactionKind::EvmHash(hash),
         ) => {
-            let Ok((task, profile)) = evm_task(deps, route.source()) else {
+            let Ok((task, profile)) = read_receipt_task(deps, route.source()) else {
                 return SourceObservation {
                     state: SourceQueryState::Unknown,
                     block_number: None,
@@ -1453,7 +1429,7 @@ pub(crate) fn observe_source_tx(
                     )),
                 };
             };
-            match evm_outcome(task.transaction_receipt(hash), BridgeStage::Status) {
+            match evm_outcome(task.run(hash), BridgeStage::Status) {
                 Ok(receipt) => {
                     let block = Some(receipt.block_number());
                     if receipt.status() == uniclaviger_evm::ReceiptStatus::Reverted {
@@ -1838,8 +1814,8 @@ fn resolve_lookup(
             }
             let candidates: Vec<(MessageId, Vec<u8>)> = match transaction.kind() {
                 BridgeTransactionKind::EvmHash(hash) => {
-                    let (task, profile) = evm_task(deps, *source)?;
-                    let outcome = task.transaction_receipt(hash);
+                    let (task, profile) = read_receipt_task(deps, *source)?;
+                    let outcome = task.run(hash);
                     let complete =
                         outcome.result_class == uniclaviger_evm::EvmResultClass::Complete;
                     let receipt = match &outcome.result {
@@ -2831,10 +2807,10 @@ fn observe_destination_tx(
                 BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne
             ) =>
         {
-            let Ok((task, _)) = evm_task(deps, destination) else {
+            let Ok((task, _)) = read_receipt_task(deps, destination) else {
                 return SourceQueryState::Unknown;
             };
-            let outcome = task.transaction_receipt(hash);
+            let outcome = task.run(hash);
             match outcome.result {
                 Some(receipt) if receipt.status() == uniclaviger_evm::ReceiptStatus::Success => {
                     SourceQueryState::Confirmed

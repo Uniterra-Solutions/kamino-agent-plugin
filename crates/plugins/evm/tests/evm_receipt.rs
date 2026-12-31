@@ -4,11 +4,12 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use uniclaviger_data::bridge::{BridgeChain, EvmAddress, EvmTransactionHash};
 use uniclaviger_evm::{
-    DEPOSIT_FOR_BURN_TOPIC, DecodeAbiBytesOutcome, DecodeAbiBytesTask, EvmError, EvmHttpRequest,
-    EvmHttpResponse, EvmProfile, EvmProgress, EvmReceipt, EvmResultClass, EvmRpcTransport,
-    EvmTask, EvmTransportError, MESSAGE_RECEIVED_TOPIC, MESSAGE_SENT_TOPIC, ReceiptStatus,
-    extract_burn_message, extract_deposit_for_burn, extract_receive_event, parse_receipt,
-    resolve_endpoint,
+    BurnMessageEvent, DEPOSIT_FOR_BURN_TOPIC, DecodeAbiBytesOutcome, DecodeAbiBytesTask,
+    DepositForBurnEvent, EvmError, EvmHttpRequest, EvmHttpResponse, EvmProfile, EvmProgress,
+    EvmReceipt, EvmResultClass, EvmRpcTransport, EvmTransportError, ExtractBurnInput,
+    ExtractBurnTask, ExtractDepositInput, ExtractDepositTask, ExtractReceiveInput,
+    ExtractReceiveTask, MESSAGE_RECEIVED_TOPIC, MESSAGE_SENT_TOPIC, MessageReceivedEvent,
+    ParseReceiptInput, ParseReceiptTask, ReadReceiptTask, ReceiptStatus, resolve_endpoint,
 };
 
 const BURN_MESSAGES: &str = include_str!("../../../../fixtures/bridge/messages/burn-messages.json");
@@ -144,6 +145,40 @@ fn hash(byte: u8) -> EvmTransactionHash {
     EvmTransactionHash::parse(&format!("0x{}", format!("{byte:02x}").repeat(32))).unwrap()
 }
 
+
+fn parse_receipt_fixture(value: &Value) -> Result<EvmReceipt, EvmError> {
+    ParseReceiptTask::new()
+        .run(ParseReceiptInput { value })
+        .into_result()
+}
+
+fn run_extract_burn(
+    profile: &EvmProfile,
+    receipt: &EvmReceipt,
+) -> Result<BurnMessageEvent, EvmError> {
+    ExtractBurnTask::new()
+        .run(ExtractBurnInput { profile, receipt })
+        .into_result()
+}
+
+fn run_extract_deposit(
+    profile: &EvmProfile,
+    receipt: &EvmReceipt,
+) -> Result<DepositForBurnEvent, EvmError> {
+    ExtractDepositTask::new()
+        .run(ExtractDepositInput { profile, receipt })
+        .into_result()
+}
+
+fn run_extract_receive(
+    profile: &EvmProfile,
+    receipt: &EvmReceipt,
+) -> Result<MessageReceivedEvent, EvmError> {
+    ExtractReceiveTask::new()
+        .run(ExtractReceiveInput { profile, receipt })
+        .into_result()
+}
+
 fn message_sent_receipt(profile: &EvmProfile, message: &[u8]) -> EvmReceipt {
     let log = log_json(
         &profile.message_transmitter_v2(),
@@ -152,7 +187,7 @@ fn message_sent_receipt(profile: &EvmProfile, message: &[u8]) -> EvmReceipt {
         0,
         false,
     );
-    parse_receipt(&receipt_json(hash(0x11).as_str(), 1, vec![log])).unwrap()
+    parse_receipt_fixture(&receipt_json(hash(0x11).as_str(), 1, vec![log])).unwrap()
 }
 
 #[test]
@@ -164,7 +199,7 @@ fn parse_receipt_is_strict_and_reports_status_and_logs() {
         7,
         false,
     );
-    let receipt = parse_receipt(&receipt_json(hash(0x11).as_str(), 1, vec![log.clone()])).unwrap();
+    let receipt = parse_receipt_fixture(&receipt_json(hash(0x11).as_str(), 1, vec![log.clone()])).unwrap();
     assert_eq!(receipt.transaction_hash(), &hash(0x11));
     assert_eq!(receipt.block_number(), 16);
     assert_eq!(receipt.block_hash(), Some([0x22; 32]));
@@ -176,22 +211,22 @@ fn parse_receipt_is_strict_and_reports_status_and_logs() {
     assert_eq!(receipt.logs()[0].log_index(), 7);
     assert!(!receipt.logs()[0].removed());
 
-    let reverted = parse_receipt(&receipt_json(hash(0x11).as_str(), 0, vec![])).unwrap();
+    let reverted = parse_receipt_fixture(&receipt_json(hash(0x11).as_str(), 0, vec![])).unwrap();
     assert_eq!(reverted.status(), ReceiptStatus::Reverted);
-    assert_eq!(parse_receipt(&Value::Null), Err(EvmError::ReceiptNotFound));
+    assert_eq!(parse_receipt_fixture(&Value::Null), Err(EvmError::ReceiptNotFound));
     assert_eq!(
-        parse_receipt(&json!({"transactionHash": "0x01"})),
+        parse_receipt_fixture(&json!({"transactionHash": "0x01"})),
         Err(EvmError::MalformedResponse)
     );
     let mut bad_status = receipt_json(hash(0x11).as_str(), 2, vec![]);
     bad_status["status"] = json!("0x2");
-    assert_eq!(parse_receipt(&bad_status), Err(EvmError::MalformedResponse));
+    assert_eq!(parse_receipt_fixture(&bad_status), Err(EvmError::MalformedResponse));
     let mut bad_topic = receipt_json(hash(0x11).as_str(), 1, vec![log]);
     bad_topic["logs"][0]["topics"] = json!(["0x01"]);
-    assert_eq!(parse_receipt(&bad_topic), Err(EvmError::MalformedResponse));
+    assert_eq!(parse_receipt_fixture(&bad_topic), Err(EvmError::MalformedResponse));
     let mut bad_index = receipt_json(hash(0x11).as_str(), 1, vec![]);
     bad_index["gasUsed"] = json!("0x01");
-    assert_eq!(parse_receipt(&bad_index), Err(EvmError::MalformedResponse));
+    assert_eq!(parse_receipt_fixture(&bad_index), Err(EvmError::MalformedResponse));
 }
 
 #[test]
@@ -200,7 +235,7 @@ fn extract_burn_message_matches_frozen_ethereum_and_arbitrum_vectors() {
     let (message, expected_hash) =
         fixture_message("ethereum-mainnet->solana-mainnet-beta", "standard");
     let receipt = message_sent_receipt(eth, &message);
-    let event = extract_burn_message(eth, &receipt).unwrap();
+    let event = run_extract_burn(eth, &receipt).unwrap();
     assert_eq!(event.emitter(), &eth.message_transmitter_v2());
     assert_eq!(event.log_index(), 0);
     assert_eq!(event.message(), &message[..]);
@@ -227,7 +262,7 @@ fn extract_burn_message_matches_frozen_ethereum_and_arbitrum_vectors() {
     let arb = EvmProfile::arbitrum_one();
     let (arb_message, arb_hash) = fixture_message("arbitrum-one->solana-mainnet-beta", "standard");
     let arb_receipt = message_sent_receipt(arb, &arb_message);
-    let arb_event = extract_burn_message(arb, &arb_receipt).unwrap();
+    let arb_event = run_extract_burn(arb, &arb_receipt).unwrap();
     assert_eq!(arb_event.source_domain(), 3);
     assert_eq!(arb_event.destination_domain(), 5);
     assert_eq!(arb_event.burn_token(), &arb.native_usdc());
@@ -244,32 +279,32 @@ fn extract_burn_message_matches_frozen_ethereum_and_arbitrum_vectors() {
     );
 
     assert_eq!(
-        extract_burn_message(arb, &receipt),
+        run_extract_burn(arb, &receipt),
         Err(EvmError::EventMismatch)
     );
     assert_eq!(
-        extract_burn_message(eth, &arb_receipt),
+        run_extract_burn(eth, &arb_receipt),
         Err(EvmError::EventMismatch)
     );
 
     let mut wrong_asset = message.clone();
     wrong_asset[152 + 12..152 + 32].copy_from_slice(&arb.native_usdc().bytes());
     assert_eq!(
-        extract_burn_message(eth, &message_sent_receipt(eth, &wrong_asset)),
+        run_extract_burn(eth, &message_sent_receipt(eth, &wrong_asset)),
         Err(EvmError::EventMismatch)
     );
 
     let mut wrong_domain = message.clone();
     wrong_domain[8..12].copy_from_slice(&3u32.to_be_bytes());
     assert_eq!(
-        extract_burn_message(eth, &message_sent_receipt(eth, &wrong_domain)),
+        run_extract_burn(eth, &message_sent_receipt(eth, &wrong_domain)),
         Err(EvmError::EventMismatch)
     );
 
     let mut short = message.clone();
     short.truncate(100);
     assert_eq!(
-        extract_burn_message(eth, &message_sent_receipt(eth, &short)),
+        run_extract_burn(eth, &message_sent_receipt(eth, &short)),
         Err(EvmError::EventMismatch)
     );
 }
@@ -287,9 +322,9 @@ fn burn_message_extraction_rejects_wrong_emitter_reverted_removed_and_multiple()
         0,
         false,
     );
-    let receipt = parse_receipt(&receipt_json(hash(0x11).as_str(), 1, vec![log])).unwrap();
+    let receipt = parse_receipt_fixture(&receipt_json(hash(0x11).as_str(), 1, vec![log])).unwrap();
     assert_eq!(
-        extract_burn_message(eth, &receipt),
+        run_extract_burn(eth, &receipt),
         Err(EvmError::EventNotFound)
     );
 
@@ -300,15 +335,15 @@ fn burn_message_extraction_rejects_wrong_emitter_reverted_removed_and_multiple()
         0,
         false,
     );
-    let receipt = parse_receipt(&receipt_json(hash(0x11).as_str(), 1, vec![log])).unwrap();
+    let receipt = parse_receipt_fixture(&receipt_json(hash(0x11).as_str(), 1, vec![log])).unwrap();
     assert_eq!(
-        extract_burn_message(eth, &receipt),
+        run_extract_burn(eth, &receipt),
         Err(EvmError::EventNotFound)
     );
 
-    let reverted = parse_receipt(&receipt_json(hash(0x11).as_str(), 0, vec![])).unwrap();
+    let reverted = parse_receipt_fixture(&receipt_json(hash(0x11).as_str(), 0, vec![])).unwrap();
     assert_eq!(
-        extract_burn_message(eth, &reverted),
+        run_extract_burn(eth, &reverted),
         Err(EvmError::ReceiptReverted)
     );
 
@@ -319,9 +354,9 @@ fn burn_message_extraction_rejects_wrong_emitter_reverted_removed_and_multiple()
         0,
         true,
     );
-    let removed = parse_receipt(&receipt_json(hash(0x11).as_str(), 1, vec![removed_log])).unwrap();
+    let removed = parse_receipt_fixture(&receipt_json(hash(0x11).as_str(), 1, vec![removed_log])).unwrap();
     assert_eq!(
-        extract_burn_message(eth, &removed),
+        run_extract_burn(eth, &removed),
         Err(EvmError::EventMismatch)
     );
 
@@ -339,14 +374,14 @@ fn burn_message_extraction_rejects_wrong_emitter_reverted_removed_and_multiple()
         0,
         false,
     );
-    let multiple = parse_receipt(&receipt_json(
+    let multiple = parse_receipt_fixture(&receipt_json(
         hash(0x11).as_str(),
         1,
         vec![first_log, duplicate_log],
     ))
     .unwrap();
     assert_eq!(
-        extract_burn_message(eth, &multiple),
+        run_extract_burn(eth, &multiple),
         Err(EvmError::MultipleEvents)
     );
 }
@@ -369,8 +404,8 @@ fn extract_deposit_for_burn_validates_profile_usdc_and_destination_domain() {
         word_address(&depositor),
     ];
     let log = log_json(&eth.token_messenger_v2(), &topics, &data, 3, false);
-    let receipt = parse_receipt(&receipt_json(hash(0x11).as_str(), 1, vec![log])).unwrap();
-    let event = extract_deposit_for_burn(eth, &receipt).unwrap();
+    let receipt = parse_receipt_fixture(&receipt_json(hash(0x11).as_str(), 1, vec![log])).unwrap();
+    let event = run_extract_deposit(eth, &receipt).unwrap();
     assert_eq!(event.emitter(), &eth.token_messenger_v2());
     assert_eq!(event.log_index(), 3);
     assert_eq!(event.burn_token(), &eth.native_usdc());
@@ -386,9 +421,9 @@ fn extract_deposit_for_burn_validates_profile_usdc_and_destination_domain() {
     let mut wrong_domain = data.clone();
     wrong_domain[64..96].copy_from_slice(&word_u32(3));
     let log = log_json(&eth.token_messenger_v2(), &topics, &wrong_domain, 0, false);
-    let receipt = parse_receipt(&receipt_json(hash(0x11).as_str(), 1, vec![log])).unwrap();
+    let receipt = parse_receipt_fixture(&receipt_json(hash(0x11).as_str(), 1, vec![log])).unwrap();
     assert_eq!(
-        extract_deposit_for_burn(eth, &receipt),
+        run_extract_deposit(eth, &receipt),
         Err(EvmError::EventMismatch)
     );
 
@@ -398,18 +433,18 @@ fn extract_deposit_for_burn_validates_profile_usdc_and_destination_domain() {
         word_address(&depositor),
     ];
     let log = log_json(&eth.token_messenger_v2(), &wrong_topics, &data, 0, false);
-    let receipt = parse_receipt(&receipt_json(hash(0x11).as_str(), 1, vec![log])).unwrap();
+    let receipt = parse_receipt_fixture(&receipt_json(hash(0x11).as_str(), 1, vec![log])).unwrap();
     assert_eq!(
-        extract_deposit_for_burn(eth, &receipt),
+        run_extract_deposit(eth, &receipt),
         Err(EvmError::EventMismatch)
     );
 
     let mut short_data = data.clone();
     short_data.pop();
     let log = log_json(&eth.token_messenger_v2(), &topics, &short_data, 0, false);
-    let receipt = parse_receipt(&receipt_json(hash(0x11).as_str(), 1, vec![log])).unwrap();
+    let receipt = parse_receipt_fixture(&receipt_json(hash(0x11).as_str(), 1, vec![log])).unwrap();
     assert_eq!(
-        extract_deposit_for_burn(eth, &receipt),
+        run_extract_deposit(eth, &receipt),
         Err(EvmError::EventMismatch)
     );
 }
@@ -434,8 +469,8 @@ fn extract_receive_event_decodes_body_and_rejects_wrong_destination_domain() {
         word_u32(0),
     ];
     let log = log_json(&eth.message_transmitter_v2(), &topics, &data, 4, false);
-    let receipt = parse_receipt(&receipt_json(hash(0x11).as_str(), 1, vec![log])).unwrap();
-    let event = extract_receive_event(eth, &receipt).unwrap();
+    let receipt = parse_receipt_fixture(&receipt_json(hash(0x11).as_str(), 1, vec![log])).unwrap();
+    let event = run_extract_receive(eth, &receipt).unwrap();
     assert_eq!(event.emitter(), &eth.message_transmitter_v2());
     assert_eq!(event.log_index(), 4);
     assert_eq!(event.caller(), &caller);
@@ -459,9 +494,9 @@ fn extract_receive_event_decodes_body_and_rejects_wrong_destination_domain() {
         0,
         false,
     );
-    let receipt = parse_receipt(&receipt_json(hash(0x11).as_str(), 1, vec![log])).unwrap();
+    let receipt = parse_receipt_fixture(&receipt_json(hash(0x11).as_str(), 1, vec![log])).unwrap();
     assert_eq!(
-        extract_receive_event(eth, &receipt),
+        run_extract_receive(eth, &receipt),
         Err(EvmError::EventMismatch)
     );
 
@@ -477,9 +512,9 @@ fn extract_receive_event_decodes_body_and_rejects_wrong_destination_domain() {
         0,
         false,
     );
-    let receipt = parse_receipt(&receipt_json(hash(0x11).as_str(), 1, vec![log])).unwrap();
+    let receipt = parse_receipt_fixture(&receipt_json(hash(0x11).as_str(), 1, vec![log])).unwrap();
     assert_eq!(
-        extract_receive_event(eth, &receipt),
+        run_extract_receive(eth, &receipt),
         Err(EvmError::EventMismatch)
     );
 
@@ -495,9 +530,9 @@ fn extract_receive_event_decodes_body_and_rejects_wrong_destination_domain() {
         0,
         false,
     );
-    let receipt = parse_receipt(&receipt_json(hash(0x11).as_str(), 1, vec![log])).unwrap();
+    let receipt = parse_receipt_fixture(&receipt_json(hash(0x11).as_str(), 1, vec![log])).unwrap();
     assert_eq!(
-        extract_receive_event(eth, &receipt),
+        run_extract_receive(eth, &receipt),
         Err(EvmError::EventMismatch)
     );
 }
@@ -508,13 +543,13 @@ fn task_transaction_receipt_checks_hash_and_preserves_failures() {
     let expected = hash(0x11);
     let receipt_value = receipt_json(expected.as_str(), 1, vec![]);
     let transport = FakeTransport::ok(receipt_value);
-    let task = EvmTask::new(
+    let task = ReadReceiptTask::new(
         &transport,
         eth,
         resolve_endpoint(eth, eth.public_rpc_default()).unwrap(),
     )
     .unwrap();
-    let outcome = task.transaction_receipt(&expected);
+    let outcome = task.run(&expected);
     assert_eq!(outcome.result_class, EvmResultClass::Complete);
     assert_eq!(outcome.chain, BridgeChain::EthereumMainnet);
     assert_eq!(outcome.progress, EvmProgress::ReceiptParsed);
@@ -526,26 +561,26 @@ fn task_transaction_receipt_checks_hash_and_preserves_failures() {
     assert_eq!(body["params"], json!([expected.as_str()]));
 
     let transport = FakeTransport::ok(Value::Null);
-    let task = EvmTask::new(
+    let task = ReadReceiptTask::new(
         &transport,
         eth,
         resolve_endpoint(eth, eth.public_rpc_default()).unwrap(),
     )
     .unwrap();
-    let outcome = task.transaction_receipt(&expected);
+    let outcome = task.run(&expected);
     assert_eq!(outcome.error, Some(EvmError::ReceiptNotFound));
     assert_eq!(outcome.chain, BridgeChain::EthereumMainnet);
     assert_eq!(outcome.progress, EvmProgress::ResponseReceived);
 
     let other = hash(0x22);
     let transport = FakeTransport::ok(receipt_json(other.as_str(), 1, vec![]));
-    let task = EvmTask::new(
+    let task = ReadReceiptTask::new(
         &transport,
         eth,
         resolve_endpoint(eth, eth.public_rpc_default()).unwrap(),
     )
     .unwrap();
-    let outcome = task.transaction_receipt(&expected);
+    let outcome = task.run(&expected);
     assert_eq!(outcome.error, Some(EvmError::TransactionMismatch));
     assert_eq!(outcome.chain, BridgeChain::EthereumMainnet);
     assert_eq!(outcome.progress, EvmProgress::Decoded);
@@ -557,13 +592,13 @@ fn task_transaction_receipt_checks_hash_and_preserves_failures() {
             body: String::new(),
         }),
     };
-    let task = EvmTask::new(
+    let task = ReadReceiptTask::new(
         &transport,
         eth,
         resolve_endpoint(eth, eth.public_rpc_default()).unwrap(),
     )
     .unwrap();
-    let outcome = task.transaction_receipt(&expected);
+    let outcome = task.run(&expected);
     assert_eq!(outcome.error, Some(EvmError::RateLimited));
     assert_eq!(outcome.chain, BridgeChain::EthereumMainnet);
     assert_eq!(outcome.progress, EvmProgress::ResponseReceived);
@@ -582,7 +617,7 @@ fn decode_abi_bytes_operation_decodes_dynamic_message_payload_and_rejects_malfor
         DecodeAbiBytesOutcome::Decoded { bytes: Vec::new() }
     );
     let mut wrong_offset = encoded.clone();
-    wrong_offset[24..32].copy_from_slice(&word_u64(64));
+    wrong_offset[..32].copy_from_slice(&word_u64(64));
     assert_eq!(
         DecodeAbiBytesTask::new().run(&wrong_offset),
         DecodeAbiBytesOutcome::Rejected

@@ -23,7 +23,9 @@ use crate::encode::{
 };
 use crate::endpoint::ResolvedEndpoint;
 use crate::nonce_gas::EvmFeeQuote;
-use crate::receipt::{EvmReceipt, parse_receipt};
+use crate::receipt::{
+    EvmReceipt, ParseReceiptInput, ParseReceiptOutcome, ParseReceiptTask,
+};
 use crate::{
     EvmError, EvmErrorDetail, EvmHttpRequest, EvmHttpResponse, EvmProfile, EvmRpcTransport,
     EvmTransportError,
@@ -744,6 +746,118 @@ machine! {
                 TransportTimeout, TransportFailed, TransportReset, Receive,
                 HttpRateLimited, HttpServerFailed, HttpRefused, DecodeOk, DecodeFailed,
                 ChainMismatch
+            }
+        }
+    }
+}
+
+machine! {
+    /// ReadReceipt operation: one profile-bound `eth_getTransactionReceipt`
+    /// exchange strictly parses the receipt and verifies the returned
+    /// transaction hash matches the requested one. Transport, HTTP, JSON-RPC,
+    /// parse and mismatch failures terminate with the original typed
+    /// classification. Every other cell is an explicit reject returning `None`
+    /// with no self-loop.
+    pub read_receipt_flow {
+        initial: Accepted;
+        states { Accepted, Validating, Dispatching, Receiving, Decoding, Finalizing }
+        terminal { Receipt, WrongNetwork, RateLimited, Unavailable, Refused, Malformed, Failed }
+        events {
+            Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+            EndpointInvalid, EndpointProfileInvalid,
+            Dispatch, Refuse, TransportTimeout, TransportFailed, TransportReset,
+            Receive, HttpRateLimited, HttpServerFailed, HttpRefused,
+            DecodeOk, DecodeFailed, ChainMismatch,
+            ReachReceipt, ReachWrongNetwork, ReachRateLimited,
+            ReachUnavailable, ReachRefused, ReachMalformed, ReachFailed
+        }
+        open {}
+        transitions {
+            Accepted {
+                Accept => Validating,
+            }
+            Validating {
+                RequestValid => Dispatching,
+                RequestInvalid => Finalizing,
+                Unsupported => Finalizing,
+                ProfileInvalid => Finalizing,
+                EndpointInvalid => Finalizing,
+                EndpointProfileInvalid => Finalizing,
+            }
+            Dispatching {
+                Dispatch => Receiving,
+                Refuse => Finalizing,
+                TransportTimeout => Finalizing,
+                TransportFailed => Finalizing,
+                TransportReset => Finalizing,
+            }
+            Receiving {
+                Receive => Decoding,
+                HttpRateLimited => Finalizing,
+                HttpServerFailed => Finalizing,
+                HttpRefused => Finalizing,
+            }
+            Decoding {
+                DecodeOk => Finalizing,
+                DecodeFailed => Finalizing,
+                ChainMismatch => Finalizing,
+            }
+            Finalizing {
+                ReachReceipt => Receipt,
+                ReachWrongNetwork => WrongNetwork,
+                ReachRateLimited => RateLimited,
+                ReachUnavailable => Unavailable,
+                ReachRefused => Refused,
+                ReachMalformed => Malformed,
+                ReachFailed => Failed,
+            }
+        }
+        reject {
+            Accepted {
+                RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Dispatch, Refuse,
+                TransportTimeout, TransportFailed, TransportReset, Receive,
+                HttpRateLimited, HttpServerFailed, HttpRefused, DecodeOk,
+                DecodeFailed, ChainMismatch, ReachReceipt, ReachWrongNetwork,
+                ReachRateLimited, ReachUnavailable, ReachRefused, ReachMalformed,
+                ReachFailed
+            }
+            Validating {
+                Accept, Dispatch, Refuse, TransportTimeout, TransportFailed,
+                TransportReset, Receive, HttpRateLimited, HttpServerFailed,
+                HttpRefused, DecodeOk, DecodeFailed, ChainMismatch, ReachReceipt,
+                ReachWrongNetwork, ReachRateLimited, ReachUnavailable,
+                ReachRefused, ReachMalformed, ReachFailed
+            }
+            Dispatching {
+                Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Receive, HttpRateLimited,
+                HttpServerFailed, HttpRefused, DecodeOk, DecodeFailed, ChainMismatch,
+                ReachReceipt, ReachWrongNetwork, ReachRateLimited, ReachUnavailable,
+                ReachRefused, ReachMalformed, ReachFailed
+            }
+            Receiving {
+                Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Dispatch, Refuse,
+                TransportTimeout, TransportFailed, TransportReset, DecodeOk,
+                DecodeFailed, ChainMismatch, ReachReceipt, ReachWrongNetwork,
+                ReachRateLimited, ReachUnavailable, ReachRefused, ReachMalformed,
+                ReachFailed
+            }
+            Decoding {
+                Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Dispatch, Refuse,
+                TransportTimeout, TransportFailed, TransportReset, Receive,
+                HttpRateLimited, HttpServerFailed, HttpRefused, ReachReceipt,
+                ReachWrongNetwork, ReachRateLimited, ReachUnavailable, ReachRefused,
+                ReachMalformed, ReachFailed
+            }
+            Finalizing {
+                Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Dispatch, Refuse,
+                TransportTimeout, TransportFailed, TransportReset, Receive,
+                HttpRateLimited, HttpServerFailed, HttpRefused, DecodeOk,
+                DecodeFailed, ChainMismatch
             }
         }
     }
@@ -1543,6 +1657,19 @@ evm_exchange_operation_helpers!(
     ReachEstimate,
     Estimate
 );
+evm_operation_outcome!(ReadReceiptOutcome, read_receipt_flow, EvmReceipt);
+evm_exchange_operation_helpers!(
+    read_receipt_flow,
+    ReadReceiptOutcome,
+    EvmReceipt,
+    read_receipt_step,
+    read_receipt_validation_event,
+    read_receipt_http_status,
+    read_receipt_reach,
+    finish_read_receipt,
+    ReachReceipt,
+    Receipt
+);
 
 fn transport_failure(error: EvmTransportError) -> (EvmResultClass, EvmError) {
     match error {
@@ -2287,6 +2414,169 @@ impl<'a> EstimateGasTask<'a> {
     }
 }
 
+/// The single public ReadReceipt operation handle: one closed machine reads
+/// and strictly validates one transaction receipt over the profile bind.
+pub struct ReadReceiptTask<'a> {
+    transport: &'a dyn EvmRpcTransport,
+    profile: &'static EvmProfile,
+    endpoint: ResolvedEndpoint,
+}
+
+impl<'a> ReadReceiptTask<'a> {
+    pub fn new(
+        transport: &'a dyn EvmRpcTransport,
+        profile: &'static EvmProfile,
+        endpoint: ResolvedEndpoint,
+    ) -> Result<Self, EvmError> {
+        endpoint.verify_profile(profile)?;
+        Ok(Self {
+            transport,
+            profile,
+            endpoint,
+        })
+    }
+
+    pub fn profile(&self) -> &'static EvmProfile {
+        self.profile
+    }
+
+    pub fn endpoint(&self) -> &ResolvedEndpoint {
+        &self.endpoint
+    }
+
+    /// Read and strictly parse one transaction receipt and verify its hash.
+    pub fn run(&self, hash: &EvmTransactionHash) -> ReadReceiptOutcome {
+        let profile = self.profile;
+        let chain = profile.chain();
+        let mut state = read_receipt_step(
+            read_receipt_flow::State::Accepted,
+            read_receipt_flow::Event::Accept,
+        );
+        state = read_receipt_step(state, read_receipt_flow::Event::RequestValid);
+        let request = EvmHttpRequest {
+            url: self.endpoint.url().to_string(),
+            body: encode_request("eth_getTransactionReceipt", json!([hash.as_str()])),
+        };
+        let response = match self.transport.post(&request) {
+            Ok(response) => response,
+            Err(error) => {
+                let (class, mapped) = transport_failure(error);
+                let event = match mapped {
+                    EvmError::TimedOut => read_receipt_flow::Event::TransportTimeout,
+                    EvmError::ConnectionFailed => read_receipt_flow::Event::TransportFailed,
+                    EvmError::ConnectionReset => read_receipt_flow::Event::TransportReset,
+                    _ => unreachable!("transport failure maps to a transport event"),
+                };
+                state = read_receipt_step(state, event);
+                return finish_read_receipt(
+                    state,
+                    class,
+                    chain,
+                    EvmProgress::Dispatched,
+                    None,
+                    Some(mapped),
+                    None,
+                );
+            }
+        };
+        state = read_receipt_step(state, read_receipt_flow::Event::Dispatch);
+        let progress = EvmProgress::ResponseReceived;
+        if let Some((event, class, error)) = read_receipt_http_status(&response) {
+            state = read_receipt_step(state, event);
+            return finish_read_receipt(
+                state,
+                class,
+                chain,
+                progress,
+                None,
+                Some(error),
+                Some(http_error_detail(&response)),
+            );
+        }
+        state = read_receipt_step(state, read_receipt_flow::Event::Receive);
+        let root: Value = match serde_json::from_str(&response.body) {
+            Ok(root) => root,
+            Err(_) => {
+                state = read_receipt_step(state, read_receipt_flow::Event::DecodeFailed);
+                return finish_read_receipt(
+                    state,
+                    EvmResultClass::MalformedResponse,
+                    chain,
+                    progress,
+                    None,
+                    Some(EvmError::MalformedResponse),
+                    Some(EvmErrorDetail {
+                        message: Some("RPC response is not valid JSON".to_string()),
+                        ..EvmErrorDetail::default()
+                    }),
+                );
+            }
+        };
+        let result = match extract_jsonrpc_result_detailed(&root) {
+            Ok(result) => result,
+            Err((error, detail)) => {
+                state = read_receipt_step(state, read_receipt_flow::Event::DecodeFailed);
+                let class = class_for_error(error);
+                return finish_read_receipt(
+                    state,
+                    class,
+                    chain,
+                    progress,
+                    None,
+                    Some(error),
+                    detail,
+                );
+            }
+        };
+        let receipt = match ParseReceiptTask::new().run(ParseReceiptInput { value: result }) {
+            ParseReceiptOutcome::Parsed(receipt) => receipt,
+            outcome => {
+                let error = match outcome {
+                    ParseReceiptOutcome::ReceiptNotFound => EvmError::ReceiptNotFound,
+                    ParseReceiptOutcome::MalformedResponse | ParseReceiptOutcome::Parsed(_) => {
+                        EvmError::MalformedResponse
+                    }
+                };
+                state = read_receipt_step(state, read_receipt_flow::Event::DecodeFailed);
+                let class = class_for_error(error);
+                return finish_read_receipt(
+                    state,
+                    class,
+                    chain,
+                    progress,
+                    None,
+                    Some(error),
+                    local_validation_detail(error),
+                );
+            }
+        };
+        let progress = EvmProgress::Decoded;
+        if receipt.transaction_hash() != hash {
+            state = read_receipt_step(state, read_receipt_flow::Event::DecodeFailed);
+            let error = EvmError::TransactionMismatch;
+            return finish_read_receipt(
+                state,
+                class_for_error(error),
+                chain,
+                progress,
+                None,
+                Some(error),
+                local_validation_detail(error),
+            );
+        }
+        state = read_receipt_step(state, read_receipt_flow::Event::DecodeOk);
+        finish_read_receipt(
+            state,
+            EvmResultClass::Complete,
+            chain,
+            EvmProgress::ReceiptParsed,
+            Some(receipt),
+            None,
+            None,
+        )
+    }
+}
+
 /// One profile-bound EVM RPC task over an injected transport. Construction
 /// rejects an endpoint resolved for the other EVM profile.
 pub struct EvmTask<'a> {
@@ -2351,23 +2641,6 @@ impl<'a> EvmTask<'a> {
                 }
             },
             EvmProgress::Decoded,
-        )
-    }
-
-    /// Read and strictly parse one transaction receipt.
-    pub fn transaction_receipt(&self, hash: &EvmTransactionHash) -> EvmOutcome<EvmReceipt> {
-        let expected = hash;
-        self.run_call(
-            move || Ok(("eth_getTransactionReceipt", json!([expected.as_str()]))),
-            |result| parse_receipt(result),
-            move |receipt| {
-                if receipt.transaction_hash() == expected {
-                    Ok(receipt)
-                } else {
-                    Err(EvmError::TransactionMismatch)
-                }
-            },
-            EvmProgress::ReceiptParsed,
         )
     }
 

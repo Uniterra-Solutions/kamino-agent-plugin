@@ -1799,6 +1799,10 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
     assert!(host_bridge.contains("ReadFeeQuoteTask::new("));
     assert!(host_bridge.contains("EstimateGasTask::new("));
     assert!(host_bridge.contains("EncodeTransactionTask::new("));
+    assert!(host_bridge.contains("ReadReceiptTask::new("));
+    assert!(host_bridge.contains("ExtractBurnTask::new("));
+    assert!(host_bridge.contains("ExtractBurnCandidatesTask::new("));
+    assert!(host_bridge.contains("ExtractApprovalTask::new("));
     for forbidden in [
         "StoreWriteTask::new(",
         "StoreReadTask::new(",
@@ -1819,6 +1823,14 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
         "task.read_fee_quote(",
         "task.estimate_gas(",
         "task.read_nonce(",
+        "task.transaction_receipt(",
+        "extract_burn_message(",
+        "extract_deposit_for_burn(",
+        "extract_receive_event(",
+        "parse_receipt(",
+        "MESSAGE_SENT_TOPIC",
+        "log.topics()",
+        "log.data()",
     ] {
         assert!(
             !host_bridge.contains(forbidden),
