@@ -6,11 +6,9 @@ use std::path::PathBuf;
 use uniclaviger_data::signer::{EvmAddress, EvmPublicKey, SignerKeySlot, SignerProvider};
 use uniclaviger_data::write::{SignerPublicKey, SignerSocketPath, WriteErrorCode};
 use uniclaviger_host_signer::{
-    LockCommandOutcome, SignerHostConfig, SlotControlError, SlotControlResponse,
-    UnlockCommandOutcome, lock_command, serve, signer_unlock_flow, status_command,
-    status_slot_command, unlock_command,
+    LockCommandOutcome, SignerHostConfig, SlotControlError, StatusCommandOutcome,
+    UnlockCommandOutcome, lock_command, serve, signer_unlock_flow, status_command, unlock_command,
 };
-use uniclaviger_openssl_signer::ControlResponse;
 
 fn fail(code: WriteErrorCode) -> ! {
     eprintln!("{}", code.as_str());
@@ -355,27 +353,19 @@ fn run_lock(args: &[String]) -> Result<(), WriteErrorCode> {
 
 fn run_status(args: &[String]) -> Result<(), WriteErrorCode> {
     let (socket, slot) = parse_control_socket_and_slot(args)?;
-    if let Some(slot) = slot {
-        match status_slot_command(&socket, slot)? {
-            SlotControlResponse::Status(identity) => {
-                let encoded = serde_json::to_string(&identity)
-                    .map_err(|_| WriteErrorCode::ContractViolation)?;
-                println!("{encoded}");
-                Ok(())
-            }
-            SlotControlResponse::Error(SlotControlError::Write(code)) => Err(code),
-            SlotControlResponse::Error(error) => exit_slot_error(error),
-            _ => Err(WriteErrorCode::ContractViolation),
+    match status_command(&socket, slot)? {
+        StatusCommandOutcome::Legacy { locked } => {
+            println!("{}", if locked { "locked" } else { "unlocked" });
+            Ok(())
         }
-    } else {
-        match status_command(&socket)? {
-            ControlResponse::Status { locked } => {
-                println!("{}", if locked { "locked" } else { "unlocked" });
-                Ok(())
-            }
-            ControlResponse::Error(code) => Err(code),
-            _ => Err(WriteErrorCode::ContractViolation),
+        StatusCommandOutcome::Slot(identity) => {
+            let encoded = serde_json::to_string(&identity)
+                .map_err(|_| WriteErrorCode::ContractViolation)?;
+            println!("{encoded}");
+            Ok(())
         }
+        StatusCommandOutcome::Error(SlotControlError::Write(code)) => Err(code),
+        StatusCommandOutcome::Error(error) => exit_slot_error(error),
     }
 }
 

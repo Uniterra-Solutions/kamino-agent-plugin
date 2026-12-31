@@ -132,7 +132,6 @@ pub enum ControlRequest {
 pub enum ControlResponse {
     Unlocked,
     Locked,
-    Status { locked: bool },
     Error(WriteErrorCode),
 }
 

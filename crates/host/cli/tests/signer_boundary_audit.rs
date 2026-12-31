@@ -559,6 +559,10 @@ fn cli_binary_symbols_contain_no_key_parsing_control_or_signer_host_symbols() {
         "sign_evm_digest",
         "DestroyKeyTask",
         "destroy_key_flow",
+        "status_flow",
+        "StatusOutcome",
+        "StatusInput",
+        "StatusTarget",
     ] {
         assert!(
             !contains(forbidden),
@@ -596,6 +600,11 @@ fn signer_host_source_owns_both_slots_and_event_account_capability_while_cli_doe
         "LockOutcome",
         "LockTarget",
         "DestroyKeyTask",
+        "StatusTask",
+        "status_flow",
+        "StatusInput",
+        "StatusOutcome",
+        "StatusTarget",
         "slot_identity",
         "allocate_event_account",
         "sign_event_account",
@@ -608,12 +617,39 @@ fn signer_host_source_owns_both_slots_and_event_account_capability_while_cli_doe
             "Signer Host source missing dual-slot/event-account capability {token}"
         );
     }
-    for removed in ["lock_slot", "fn lock_runtime", "fn tick_runtime"] {
+    for removed in [
+        "lock_slot",
+        "fn lock_runtime",
+        "fn tick_runtime",
+        "pub fn is_locked(&self)",
+        "pub fn slot_state(",
+    ] {
         assert!(
             !signer_engine.contains(removed),
-            "Signer Host engine must not keep the duplicate lock entry {removed}"
+            "Signer Host engine must not keep the duplicate lock/status entry {removed}"
         );
     }
+    for removed in [
+        "pub fn status_slot_command(",
+        "fn status_slot_command(",
+        "SlotControlResponse",
+        "engine.is_locked(",
+    ] {
+        assert!(
+            !signer_server.contains(removed),
+            "Signer Host server must not keep the duplicate status entry {removed}"
+        );
+    }
+    assert!(
+        signer_server.contains("StatusTask::new().status("),
+        "Signer Host status handlers must route through the single StatusTask operation"
+    );
+    assert!(
+        signer_engine.contains(
+            "pub fn status(&self, engine: &SignerEngine, input: StatusInput) -> StatusOutcome"
+        ),
+        "StatusTask must borrow the engine immutably so status cannot sign or mutate keys"
+    );
     let mut files = Vec::new();
     collect_rs(&root.join("crates/host/cli/src"), &mut files);
     assert!(!files.is_empty());

@@ -17,13 +17,26 @@ use uniclaviger_data::signer::{
 };
 use uniclaviger_data::write::{MessageDigest, SignerPublicKey};
 use uniclaviger_host_signer::{
-    LockInput, LockOutcome, LockReason, LockTarget, LockTask, SignerEngine, UnlockInput,
-    UnlockOutcome, UnlockTask, lock_flow, signer_unlock_flow,
+    LockInput, LockOutcome, LockReason, LockTarget, LockTask, SignerEngine, StatusInput,
+    StatusOutcome, StatusTarget, StatusTask, UnlockInput, UnlockOutcome, UnlockTask, lock_flow,
+    signer_unlock_flow,
 };
 use uniclaviger_openssl_signer::{PassphraseBytes, verify_message};
 
 fn pass(value: &[u8]) -> PassphraseBytes {
     PassphraseBytes::from_bytes(value).unwrap()
+}
+
+fn legacy_locked(engine: &SignerEngine) -> bool {
+    match StatusTask::new().status(
+        engine,
+        StatusInput {
+            target: StatusTarget::Legacy,
+        },
+    ) {
+        StatusOutcome::Status(identity) => identity.unlock_state() == SignerState::Locked,
+        other => panic!("unexpected legacy status outcome {other:?}"),
+    }
 }
 
 fn digest(message: &[u8]) -> MessageDigest {
@@ -128,7 +141,7 @@ fn allocate_sign_wipe_binding_and_secret_free_audit() {
             .iter()
             .any(|b| *b != 0)
     );
-    assert!(engine.is_locked());
+    assert!(legacy_locked(&engine));
 
     let message = b"complete frozen burn transaction message bytes";
     let request = sign_request(&allocation, "req-event-1", "bridge-event-1", message);
@@ -144,7 +157,7 @@ fn allocate_sign_wipe_binding_and_secret_free_audit() {
         engine.sign_event_account(&request, 2_100),
         SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable)
     );
-    assert!(engine.is_locked());
+    assert!(legacy_locked(&engine));
     assert_eq!(
         engine.sign_v2(&main_solana_request(&main_key, b"main"), 2_200),
         SignerResponseV2::Error(SignerProtocolError::SignerLocked)
@@ -277,7 +290,7 @@ fn unlock_separation_both_directions_with_main_slot_and_event_capability() {
         engine.sign_event_account(&request, 10),
         SignerResponseV2::EventAccountSigned(_)
     ));
-    assert!(engine.is_locked());
+    assert!(legacy_locked(&engine));
     assert_eq!(
         engine.slot_last_successful_sign_ms(SignerKeySlot::SolanaEd25519),
         None
@@ -357,7 +370,7 @@ fn unlock_separation_both_directions_with_main_slot_and_event_capability() {
         engine.sign_event_account(&third_request, 110),
         SignerResponseV2::EventAccountSigned(_)
     ));
-    assert!(engine.is_locked());
+    assert!(legacy_locked(&engine));
     assert_eq!(
         engine.sign_v2(&main_solana_request(&main_key, b"main"), 120),
         SignerResponseV2::Error(SignerProtocolError::SignerLocked)

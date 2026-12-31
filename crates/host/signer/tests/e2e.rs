@@ -20,7 +20,7 @@ use uniclaviger_data::signer::{
     SignerResponseV2, SignerSlotPublicIdentity, SignerState,
 };
 use uniclaviger_data::write::{MessageDigest, SignerSocketPath, WriteErrorCode};
-use uniclaviger_host_signer::{CONTROL_MAX_FRAME_BYTES, status_slot_command};
+use uniclaviger_host_signer::{CONTROL_MAX_FRAME_BYTES, status_command};
 use uniclaviger_openssl_signer::{verify_evm_digest, verify_message};
 use uniclaviger_signer_client::{
     PrepareRequestInput, PrepareRequestOutcome, PrepareRequestTask, SignerClient, SignerClientError,
@@ -1075,7 +1075,7 @@ fn legacy_only_signer_rejects_evm_slot_and_v1_only_fails_explicitly() {
         SignerClientError::Write(WriteErrorCode::SignerUnavailable)
     );
     assert_eq!(
-        status_slot_command(&offline_path, SignerKeySlot::EvmEcdsa),
+        status_command(&offline_path, Some(SignerKeySlot::EvmEcdsa)),
         Err(WriteErrorCode::SignerUnavailable)
     );
 }
