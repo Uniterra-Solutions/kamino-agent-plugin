@@ -20,7 +20,10 @@ use uniclaviger_data::signer::{
     SignerEventAccountSignature, SignerKeySlot, SignerRetireEventAccountRequest,
     SignerSignEventAccountRequest, SignerSlotIdentity,
 };
-use uniclaviger_evm::{EvmError, EvmOutcome, EvmResultClass, ResolvedEndpoint};
+use uniclaviger_evm::{
+    EstimateGasOutcome, EvmError, EvmErrorDetail, EvmOutcome, EvmResultClass, ReadAllowanceOutcome,
+    ReadFeeQuoteOutcome, ReadNonceOutcome, VerifyNetworkOutcome,
+};
 use uniclaviger_signer_client::{SignerClient, SignerClientError};
 use uniclaviger_store::LocalStore;
 use uniclaviger_tx_submit::{
@@ -300,6 +303,74 @@ impl HostEvmRetry {
 /// rate-limit, server and transport failures are re-dispatched on the same
 /// endpoint; wrong network, HTTP refusal, JSON-RPC errors, malformed responses,
 /// refusals and complete answers stop immediately.
+/// Shared view over the typed EVM outcome shapes so the Host retry table and
+/// diagnostics consume only the owner-declared class, error and detail.
+pub(crate) trait EvmOutcomeInfo {
+    fn evm_result_class(&self) -> EvmResultClass;
+    fn evm_error(&self) -> Option<EvmError>;
+    fn evm_error_detail(&self) -> Option<&EvmErrorDetail>;
+}
+
+impl<T> EvmOutcomeInfo for EvmOutcome<T> {
+    fn evm_result_class(&self) -> EvmResultClass {
+        self.result_class
+    }
+
+    fn evm_error(&self) -> Option<EvmError> {
+        self.error
+    }
+
+    fn evm_error_detail(&self) -> Option<&EvmErrorDetail> {
+        self.error_detail.as_ref()
+    }
+}
+
+macro_rules! evm_outcome_info_impl {
+    ($outcome:ident, $success:ty) => {
+        impl EvmOutcomeInfo for $outcome {
+            fn evm_result_class(&self) -> EvmResultClass {
+                self.result_class
+            }
+
+            fn evm_error(&self) -> Option<EvmError> {
+                self.error
+            }
+
+            fn evm_error_detail(&self) -> Option<&EvmErrorDetail> {
+                self.error_detail.as_ref()
+            }
+        }
+
+        impl EvmResultOutcome for $outcome {
+            type Output = $success;
+
+            fn into_evm_result(self) -> Result<$success, EvmError> {
+                self.into_result()
+            }
+        }
+    };
+}
+
+/// Resolve one typed EVM outcome into its result or original error.
+pub(crate) trait EvmResultOutcome {
+    type Output;
+    fn into_evm_result(self) -> Result<Self::Output, EvmError>;
+}
+
+impl<T> EvmResultOutcome for EvmOutcome<T> {
+    type Output = T;
+
+    fn into_evm_result(self) -> Result<T, EvmError> {
+        self.into_result()
+    }
+}
+
+evm_outcome_info_impl!(VerifyNetworkOutcome, u64);
+evm_outcome_info_impl!(ReadNonceOutcome, u64);
+evm_outcome_info_impl!(ReadFeeQuoteOutcome, uniclaviger_evm::EvmFeeQuote);
+evm_outcome_info_impl!(EstimateGasOutcome, u64);
+evm_outcome_info_impl!(ReadAllowanceOutcome, uniclaviger_evm::AllowanceObservation);
+
 pub(crate) fn retry_evm_outcome(result_class: EvmResultClass) -> HostEvmRetry {
     match result_class {
         EvmResultClass::RateLimited
@@ -552,15 +623,16 @@ fn sanitize_diagnostic_text(raw: &str, max_chars: usize) -> Option<String> {
     }
 }
 
-pub(crate) fn bridge_evm_diagnostics<T>(
-    outcome: &EvmOutcome<T>,
+pub(crate) fn bridge_evm_diagnostics<O: EvmOutcomeInfo + ?Sized>(
+    outcome: &O,
 ) -> Option<BridgeSimulationDiagnostics> {
     use BridgeSimulationDiagnosticCategory as C;
-    if outcome.result_class == EvmResultClass::Complete {
+    let result_class = outcome.evm_result_class();
+    if result_class == EvmResultClass::Complete {
         return None;
     }
-    let detail = outcome.error_detail.as_ref();
-    let (category, fallback) = match outcome.result_class {
+    let detail = outcome.evm_error_detail();
+    let (category, fallback) = match result_class {
         EvmResultClass::JsonRpcError => (C::RpcRejected, "EVM RPC rejected the request"),
         EvmResultClass::HttpRejected => (C::HttpRejected, "EVM RPC rejected the HTTP request"),
         EvmResultClass::RateLimited => (C::TransportError, "EVM RPC rate limited the request"),
@@ -590,13 +662,13 @@ pub(crate) fn bridge_evm_diagnostics<T>(
         .or_else(|| sanitize_diagnostic_text(fallback, BRIDGE_DIAGNOSTIC_MAX_MESSAGE_CHARS));
     let rpc_code = detail
         .and_then(|value| value.rpc_code)
-        .or(match outcome.error {
+        .or(match outcome.evm_error() {
             Some(EvmError::JsonRpcError { code }) => Some(code),
             _ => None,
         });
     let http_status = detail
         .and_then(|value| value.http_status)
-        .or(match outcome.error {
+        .or(match outcome.evm_error() {
             Some(EvmError::HttpRejected { status }) => Some(status),
             _ => None,
         });

@@ -327,8 +327,20 @@ fn public_surface_exports_every_declared_contract_type() {
         "EvmResultClass",
         "ReadAllowanceOutcome",
         "ReadAllowanceTask",
+        "VerifyNetworkOutcome",
+        "VerifyNetworkTask",
+        "ReadNonceOutcome",
+        "ReadNonceTask",
+        "ReadFeeQuoteOutcome",
+        "ReadFeeQuoteTask",
+        "EstimateGasOutcome",
+        "EstimateGasTask",
         "evm_rpc_flow",
         "read_allowance_flow",
+        "verify_network_flow",
+        "read_nonce_flow",
+        "read_fee_quote_flow",
+        "estimate_gas_flow",
     ] {
         assert!(lib.contains(required), "lib.rs must export {required}");
     }

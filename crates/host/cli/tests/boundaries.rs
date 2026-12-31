@@ -1794,6 +1794,10 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
     assert!(host_bridge.contains("PrepareTransferTask::new("));
     assert!(host_bridge.contains("DecideApprovalTask::new("));
     assert!(host_bridge.contains("ReadAllowanceTask::new("));
+    assert!(host_bridge.contains("VerifyNetworkTask::new("));
+    assert!(host_bridge.contains("ReadNonceTask::new("));
+    assert!(host_bridge.contains("ReadFeeQuoteTask::new("));
+    assert!(host_bridge.contains("EstimateGasTask::new("));
     for forbidden in [
         "StoreWriteTask::new(",
         "StoreReadTask::new(",
@@ -1803,6 +1807,10 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
         "bridge_previews/v1/",
         "classify_allowance",
         "decode_allowance_result",
+        "verify_chain_id()",
+        "task.read_fee_quote(",
+        "task.estimate_gas(",
+        "task.read_nonce(",
     ] {
         assert!(
             !host_bridge.contains(forbidden),

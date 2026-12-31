@@ -913,7 +913,7 @@ fn bridge_preview_nonce_and_evm_nonce_request_have_single_runtime_entries() {
         if next > 0 {
             next_counters.push((relative.clone(), next));
         }
-        if text.contains(".read_nonce(") {
+        if text.contains("ReadNonceTask::new(") {
             nonce_readers.push(relative.clone());
         }
         if relative == "host/mod.rs" {

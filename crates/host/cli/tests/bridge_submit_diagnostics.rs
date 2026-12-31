@@ -221,7 +221,7 @@ fn real_readonly_evm_fixture_hashes_and_gas_fee_headroom_evidence() {
     );
     // The old eth_gasPrice quote would have failed at the next block base fee;
     // the new EIP-1559 headroom quote stays above it.
-    let old_quote = EvmFeeQuote::from_gas_price(gas_price).unwrap();
+    let old_quote = EvmFeeQuote::new(gas_price, gas_price).unwrap();
     assert!(old_quote.max_fee_per_gas() < base_fee);
     let new_quote = EvmFeeQuote::from_base_fee_and_priority(base_fee, 0).unwrap();
     assert!(new_quote.max_fee_per_gas() > base_fee);
