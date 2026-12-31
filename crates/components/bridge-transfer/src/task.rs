@@ -12,7 +12,7 @@
 use std::collections::BTreeSet;
 
 use uniclaviger_data::bridge::*;
-use uniclaviger_data::shapes::{Revision, Timestamp};
+use uniclaviger_data::shapes::{RequestId, Revision, Timestamp};
 use uniclaviger_data::signer::{SignatureScheme, SignerKeySlot};
 
 use crate::digest::{
@@ -356,6 +356,43 @@ uniclaviger_kernel::machine! {
     }
 }
 
+uniclaviger_kernel::machine! {
+    /// Approve write-step command operation: write intent, allowance/Skip
+    /// answer and execute gate for the single approve step. Every other cell
+    /// is an explicit reject returning `None` with no self-loop.
+    pub approve_flow {
+        initial: Requested;
+        states { Requested, Classifying }
+        terminal {
+            Intent, Skipped, Preview, Execute, Reissue, Report, Refused,
+        }
+        events {
+            Begin, Intent, Skipped, Preview, Execute, Reissue, Report, Refuse,
+        }
+        open {}
+        transitions {
+            Requested {
+                Begin => Classifying,
+            }
+            Classifying {
+                Intent => Intent,
+                Skipped => Skipped,
+                Preview => Preview,
+                Execute => Execute,
+                Reissue => Reissue,
+                Report => Report,
+                Refuse => Refused,
+            }
+        }
+        reject {
+            Requested {
+                Intent, Skipped, Preview, Execute, Reissue, Report, Refuse,
+            }
+            Classifying { Begin }
+        }
+    }
+}
+
 /// True only for the declared legitimate self-loop: polling a submitted step
 /// status keeps waiting in `Submitted` until a terminal status answer arrives.
 fn valid_execution_self_transition(
@@ -384,6 +421,416 @@ pub enum ClaimStepPreviewAnswer {
     PointerMismatch,
     RevisionConflict,
     IllegalTransition,
+}
+
+/// Declared input for the single approve write-step operation. It owns the
+/// approve write intent, the Skip answer from an observed sufficient allowance,
+/// the execute gate for one confirmed digest/preview, and the stale-digest
+/// reissue report projection.
+#[derive(Debug, Clone)]
+pub enum ApproveInput<'a> {
+    Intent {
+        transfer_id: BridgeTransferId,
+        source_request_id: RequestId,
+        route: BridgeRoute,
+        payer: ChainAccountAddress,
+        recipient: BridgeRecipient,
+        allowance: UsdcAmount,
+        now: Timestamp,
+    },
+    Allowance {
+        record: &'a BridgeTransferRecord,
+        step_account: &'a ChainAccountAddress,
+        sufficient: bool,
+        now: Timestamp,
+    },
+    Gate {
+        record: &'a BridgeTransferRecord,
+        step_account: &'a ChainAccountAddress,
+        digest: BridgeDigest,
+        replaceable: bool,
+    },
+    ReissueReport {
+        fresh: BridgeReport,
+        old_digest: BridgeDigest,
+    },
+}
+
+/// Typed answer of the single approve write-step operation.
+#[derive(Debug, Clone)]
+pub enum ApproveOutcome {
+    Intent(BridgeTransferRecord),
+    Skipped(BridgeReport),
+    Preview(BridgeTransferTask),
+    Execute(BridgeTransferTask),
+    Reissue(BridgeTransferTask),
+    Report(BridgeReport),
+    Refused(BridgeError),
+}
+
+impl ApproveOutcome {
+    pub fn terminal_state(&self) -> approve_flow::State {
+        match self {
+            Self::Intent(_) => approve_flow::State::Intent,
+            Self::Skipped(_) => approve_flow::State::Skipped,
+            Self::Preview(_) => approve_flow::State::Preview,
+            Self::Execute(_) => approve_flow::State::Execute,
+            Self::Reissue(_) => approve_flow::State::Reissue,
+            Self::Report(_) => approve_flow::State::Report,
+            Self::Refused(_) => approve_flow::State::Refused,
+        }
+    }
+
+    pub fn into_record(self) -> Result<BridgeTransferRecord, BridgeError> {
+        match self {
+            Self::Intent(record) => Ok(record),
+            Self::Refused(error) => Err(error),
+            other => Err(contract_violation_for_approve(other.terminal_state())),
+        }
+    }
+
+    pub fn into_report(self) -> Result<BridgeReport, BridgeError> {
+        match self {
+            Self::Skipped(report) | Self::Report(report) => Ok(report),
+            Self::Refused(error) => Err(error),
+            other => Err(contract_violation_for_approve(other.terminal_state())),
+        }
+    }
+
+    pub fn into_preview_task(self) -> Result<BridgeTransferTask, BridgeError> {
+        match self {
+            Self::Preview(task) => Ok(task),
+            Self::Refused(error) => Err(error),
+            other => Err(contract_violation_for_approve(other.terminal_state())),
+        }
+    }
+
+    pub fn into_gate_task(self) -> Result<ApproveGateTask, BridgeError> {
+        match self {
+            Self::Execute(task) => Ok(ApproveGateTask::Execute(task)),
+            Self::Reissue(task) => Ok(ApproveGateTask::Reissue(task)),
+            Self::Refused(error) => Err(error),
+            other => Err(contract_violation_for_approve(other.terminal_state())),
+        }
+    }
+}
+
+/// Execute-gate answer of the approve write-step operation.
+#[derive(Debug, Clone)]
+pub enum ApproveGateTask {
+    Execute(BridgeTransferTask),
+    Reissue(BridgeTransferTask),
+}
+
+fn contract_violation_for_approve(_state: approve_flow::State) -> BridgeError {
+    contract_violation()
+}
+
+/// The single public approve write-step operation handle. It answers approve
+/// write intent, Skip/Preview, execute gate/Reissue and the stale-digest
+/// reissue report without performing any I/O or reading a clock.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ApproveTask;
+
+impl ApproveTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn run(&self, input: ApproveInput<'_>) -> ApproveOutcome {
+        let state = approve_flow::State::Requested
+            .step(approve_flow::Event::Begin)
+            .expect("approve_flow accepts Begin from Requested");
+        let (outcome, event) = match judge_approve(input) {
+            Ok(JudgedApprove::Intent(record)) => (
+                ApproveOutcome::Intent(record),
+                approve_flow::Event::Intent,
+            ),
+            Ok(JudgedApprove::Skipped(report)) => (
+                ApproveOutcome::Skipped(report),
+                approve_flow::Event::Skipped,
+            ),
+            Ok(JudgedApprove::Preview(task)) => (
+                ApproveOutcome::Preview(task),
+                approve_flow::Event::Preview,
+            ),
+            Ok(JudgedApprove::Execute(task)) => (
+                ApproveOutcome::Execute(task),
+                approve_flow::Event::Execute,
+            ),
+            Ok(JudgedApprove::Reissue(task)) => (
+                ApproveOutcome::Reissue(task),
+                approve_flow::Event::Reissue,
+            ),
+            Ok(JudgedApprove::Report(report)) => (
+                ApproveOutcome::Report(report),
+                approve_flow::Event::Report,
+            ),
+            Err(error) => (
+                ApproveOutcome::Refused(error),
+                approve_flow::Event::Refuse,
+            ),
+        };
+        let terminal = state
+            .step(event)
+            .expect("approve_flow declares the judged terminal");
+        debug_assert_eq!(terminal, outcome.terminal_state());
+        outcome
+    }
+}
+
+enum JudgedApprove {
+    Intent(BridgeTransferRecord),
+    Skipped(BridgeReport),
+    Preview(BridgeTransferTask),
+    Execute(BridgeTransferTask),
+    Reissue(BridgeTransferTask),
+    Report(BridgeReport),
+}
+
+fn judge_approve(input: ApproveInput<'_>) -> Result<JudgedApprove, BridgeError> {
+    match input {
+        ApproveInput::Intent {
+            transfer_id,
+            source_request_id,
+            route,
+            payer,
+            recipient,
+            allowance,
+            now,
+        } => approve_intent_record(
+            transfer_id,
+            source_request_id,
+            route,
+            payer,
+            recipient,
+            allowance,
+            now,
+        )
+        .map(JudgedApprove::Intent),
+        ApproveInput::Allowance {
+            record,
+            step_account,
+            sufficient,
+            now,
+        } => {
+            if sufficient {
+                return approve_skipped_report(record, now).map(JudgedApprove::Skipped);
+            }
+            let task = BridgeTransferTask::new(
+                record.clone(),
+                BridgeWriteStep::Approve,
+                step_account.clone(),
+                BridgeRequestMode::Simulate,
+                BridgeExecutionAuthority::Disabled,
+            )
+            .map_err(|error| {
+                bridge_error(
+                    error.code(),
+                    error.stage(),
+                    error.retryable(),
+                    "start the approve simulation with explicit authorization",
+                )
+            })?;
+            Ok(JudgedApprove::Preview(task))
+        }
+        ApproveInput::Gate {
+            record,
+            step_account,
+            digest,
+            replaceable,
+        } => {
+            let stale_pointer = record.approve().state() == BridgeStepState::Simulated
+                && record
+                    .approve()
+                    .current_preview_digest()
+                    .is_some_and(|current| current != digest);
+            if stale_pointer && replaceable {
+                let task = BridgeTransferTask::new(
+                    record.clone(),
+                    BridgeWriteStep::Approve,
+                    step_account.clone(),
+                    BridgeRequestMode::Simulate,
+                    BridgeExecutionAuthority::Disabled,
+                )
+                .map_err(|error| {
+                    bridge_error(
+                        error.code(),
+                        error.stage(),
+                        error.retryable(),
+                        "the transfer step cannot be re-simulated from this record",
+                    )
+                })?;
+                return Ok(JudgedApprove::Reissue(task));
+            }
+            let task = BridgeTransferTask::new(
+                record.clone(),
+                BridgeWriteStep::Approve,
+                step_account.clone(),
+                BridgeRequestMode::Execute(digest),
+                BridgeExecutionAuthority::ExplicitlyAuthorized,
+            )
+            .map_err(|error| {
+                bridge_error(
+                    error.code(),
+                    error.stage(),
+                    error.retryable(),
+                    "execution requires an explicitly simulated preview",
+                )
+            })?;
+            Ok(JudgedApprove::Execute(task))
+        }
+        ApproveInput::ReissueReport { fresh, old_digest } => {
+            BridgeTransferTask::reissued_preview_report(fresh, old_digest)
+                .map(JudgedApprove::Report)
+        }
+    }
+}
+
+fn approve_intent_record(
+    transfer_id: BridgeTransferId,
+    source_request_id: RequestId,
+    route: BridgeRoute,
+    payer: ChainAccountAddress,
+    recipient: BridgeRecipient,
+    allowance: UsdcAmount,
+    now: Timestamp,
+) -> Result<BridgeTransferRecord, BridgeError> {
+    if route.source().evm_chain_id().is_none()
+        || payer.chain() != route.source()
+        || !matches!(payer.address(), ChainAddress::Evm(_))
+    {
+        return Err(bridge_error(
+            BridgeErrorCode::InvalidInput,
+            BridgeStage::Approve,
+            false,
+            "fix the bridge request before retrying",
+        ));
+    }
+    let approve = BridgeStepRecord::new(BridgeWriteStep::Approve, BridgeStepState::NotStarted, None, None)
+        .map_err(|_| bridge_error(
+            BridgeErrorCode::InvalidInput,
+            BridgeStage::Precheck,
+            false,
+            "fix the bridge request before retrying",
+        ))?;
+    let burn = BridgeStepRecord::new(BridgeWriteStep::Burn, BridgeStepState::NotStarted, None, None)
+        .map_err(|_| bridge_error(
+            BridgeErrorCode::InvalidInput,
+            BridgeStage::Precheck,
+            false,
+            "fix the bridge request before retrying",
+        ))?;
+    let receive = BridgeStepRecord::new(BridgeWriteStep::Receive, BridgeStepState::NotStarted, None, None)
+        .map_err(|_| bridge_error(
+            BridgeErrorCode::InvalidInput,
+            BridgeStage::Precheck,
+            false,
+            "fix the bridge request before retrying",
+        ))?;
+    BridgeTransferRecord::new(
+        transfer_id,
+        route,
+        source_request_id,
+        payer,
+        recipient,
+        allowance,
+        BridgeMode::Standard,
+        UsdcFee::ZERO,
+        BridgeTransferStatus::ApproveSkipped,
+        BridgeNextStep::Burn,
+        None,
+        None,
+        None,
+        approve,
+        burn,
+        receive,
+        Vec::new(),
+        now,
+    )
+    .map_err(|_| {
+        bridge_error(
+            BridgeErrorCode::InvalidInput,
+            BridgeStage::Precheck,
+            false,
+            "fix the bridge request before retrying",
+        )
+    })
+}
+
+fn approve_skipped_report(
+    record: &BridgeTransferRecord,
+    now: Timestamp,
+) -> Result<BridgeReport, BridgeError> {
+    let source_tx = record
+        .burn_tx()
+        .cloned()
+        .or_else(|| record.burn().tx().cloned())
+        .or_else(|| record.approve().tx().cloned());
+    let mut missing = Vec::new();
+    let mut push = |field: &str, reason: &str| -> Result<(), BridgeError> {
+        missing.push(BridgeFieldReason::new(field, reason).map_err(|_| contract_violation())?);
+        Ok(())
+    };
+    if record.transfer_id().as_str().is_empty() {
+        push("transferId", "not present for this result")?;
+    }
+    let fields: [(&str, bool, &str); 11] = [
+        ("route", false, "not present for this result"),
+        ("mode", false, "not present for this result"),
+        ("amount", false, "not present for this result"),
+        ("quote", true, "not present for this result"),
+        ("sourceTx", source_tx.is_none(), "not present for this result"),
+        ("destinationTx", true, "not present for this result"),
+        ("messageId", record.message_id().is_none(), "not present for this result"),
+        ("attestation", true, "not present for this result"),
+        (
+            "confirmationDigest",
+            true,
+            "approval skipped; no preview digest is issued",
+        ),
+        (
+            "expiresAt",
+            true,
+            "approval skipped; no preview expiry is issued",
+        ),
+        ("nextStep", false, "not present for this result"),
+    ];
+    for (field, missing_field, reason) in fields {
+        if missing_field {
+            push(field, reason)?;
+        }
+    }
+    BridgeReport::new(
+        BridgeCommand::Approve,
+        BridgeStepResult::Completed,
+        SubmittedState::False,
+        BridgeTransferStatus::ApproveSkipped,
+        Some(record.transfer_id().clone()),
+        Some(record.route()),
+        Some(record.mode()),
+        Some(record.amount()),
+        None,
+        source_tx,
+        None,
+        record.message_id(),
+        None,
+        None,
+        None,
+        Some(BridgeNextStep::Burn),
+        None,
+        vec!["approval skipped: existing allowance covers the requested amount".to_string()],
+        missing,
+        now,
+    )
+    .map_err(|_| {
+        bridge_error(
+            BridgeErrorCode::InvalidInput,
+            BridgeStage::Project,
+            false,
+            "rebuild the bridge report with consistent fields",
+        )
+    })
 }
 
 /// Next task requirement emitted by a bridge write-step session.
@@ -2826,6 +3273,103 @@ impl BridgeTransferTask {
                 BridgeStage::Submit,
                 true,
                 "query the submitted transaction status first; keep the local signature and never re-sign or re-burn",
+            )),
+            warnings: Vec::new(),
+            observed_at: now,
+        })
+    }
+    /// Report projection for an execute attempt with a stale digest that
+    /// re-simulated a fresh preview without signing or broadcasting.
+    pub fn reissued_preview_report(
+        fresh: BridgeReport,
+        old_digest: BridgeDigest,
+    ) -> Result<BridgeReport, BridgeError> {
+        let next_step = fresh.next_step();
+        BridgeReport::new(
+            fresh.command(),
+            BridgeStepResult::NeedsPreview,
+            SubmittedState::False,
+            fresh.transfer_status(),
+            fresh.transfer_id().cloned(),
+            fresh.route(),
+            fresh.mode(),
+            fresh.amount(),
+            fresh.quote().cloned(),
+            fresh.source_tx().cloned(),
+            fresh.destination_tx().cloned(),
+            fresh.message_id(),
+            fresh.attestation().cloned(),
+            fresh.confirmation_digest(),
+            fresh.expires_at(),
+            next_step,
+            Some(bridge_error(
+                BridgeErrorCode::ConfirmationDigestMismatch,
+                BridgeStage::Confirm,
+                false,
+                "the old confirmation digest is stale; confirm the newly simulated preview digest before executing",
+            )),
+            fresh.warnings().to_vec(),
+            fresh.missing_reasons().to_vec(),
+            fresh.observed_at(),
+        )
+        .map(|report| {
+            let _ = old_digest;
+            report
+        })
+        .map_err(|_| {
+            bridge_error(
+                BridgeErrorCode::InvalidInput,
+                BridgeStage::Confirm,
+                false,
+                "fix the bridge request before retrying",
+            )
+        })
+    }
+
+    /// Typed re-simulation failure before any signature or broadcast: the
+    /// receipt check is answered by this bridge-transfer step task without
+    /// fabricating a Host-side failed receipt.
+    pub fn resimulation_failed(
+        &mut self,
+        now: Timestamp,
+    ) -> Result<BridgeTaskStep, BridgeError> {
+        self.ensure_active()?;
+        if self.execution != bridge_step_execution_flow::State::Resimulate {
+            return Err(self.record_contract_error());
+        }
+        if let Err(error) = self.check_loaded_window(now) {
+            return self.fail_window(now, error);
+        }
+        let Some(digest) = self.requested_digest else {
+            return Err(self.record_contract_error());
+        };
+        self.advance_execution(bridge_step_execution_flow::Event::ResimulationFailed)?;
+        let (status, next_step) = failed_status(self.step);
+        self.update_step_record(
+            BridgeStepState::Failed,
+            None,
+            Some(digest),
+            status,
+            next_step,
+            now,
+        )?;
+        self.finish(ReportParts {
+            status,
+            step_result: BridgeStepResult::SimulationFailed,
+            submitted: SubmittedState::False,
+            source_tx: None,
+            destination_tx: None,
+            message_id: self
+                .expected_message_id
+                .or_else(|| self.effective_message_id()),
+            confirmation_digest: None,
+            expires_at: None,
+            next_step,
+            error: Some(bridge_error(
+                BridgeErrorCode::SimulationFailed,
+                BridgeStage::Simulate,
+                false,
+                "re-simulation failed; do not sign and re-simulate after changes",
             )),
             warnings: Vec::new(),
             observed_at: now,

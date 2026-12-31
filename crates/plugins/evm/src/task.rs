@@ -752,6 +752,36 @@ machine! {
 }
 
 machine! {
+    /// SubmitRaw operation: one profile-bound `eth_sendRawTransaction`
+    /// exchange of the exact frozen signed bytes. Local profile/call
+    /// validation happens before any dispatch; accepted hash, definite
+    /// rejection and possibly-sent ambiguity terminate as named outcomes.
+    /// Every other cell is an explicit reject returning `None` with no
+    /// self-loop.
+    pub submit_raw_flow {
+        initial: Requested;
+        states { Requested, Submitting }
+        terminal { Complete, Rejected, PossiblySent }
+        events { Begin, Complete, Rejected, PossiblySent }
+        open {}
+        transitions {
+            Requested {
+                Begin => Submitting,
+            }
+            Submitting {
+                Complete => Complete,
+                Rejected => Rejected,
+                PossiblySent => PossiblySent,
+            }
+        }
+        reject {
+            Requested { Complete, Rejected, PossiblySent }
+            Submitting { Begin }
+        }
+    }
+}
+
+machine! {
     /// ReadReceipt operation: one profile-bound `eth_getTransactionReceipt`
     /// exchange strictly parses the receipt and verifies the returned
     /// transaction hash matches the requested one. Transport, HTTP, JSON-RPC,
@@ -2577,6 +2607,138 @@ impl<'a> ReadReceiptTask<'a> {
     }
 }
 
+fn run_submit_raw(
+    task: &EvmTask<'_>,
+    signed_bytes: &[u8],
+) -> EvmOutcome<EvmTransactionHash> {
+    let profile = task.profile;
+    let freeze = || {
+        VerifyAndFreezeTask::new()
+            .run(VerifyAndFreezeInput {
+                profile,
+                bytes: signed_bytes,
+            })
+            .into_result()
+    };
+    task.run_call(
+        || {
+            freeze()?;
+            Ok((
+                "eth_sendRawTransaction",
+                json!([encode_hex_prefixed(signed_bytes)]),
+            ))
+        },
+        |result| {
+            let text = result.as_str().ok_or(EvmError::MalformedResponse)?;
+            EvmTransactionHash::parse(text).map_err(|_| EvmError::MalformedResponse)
+        },
+        |returned| {
+            let expected = freeze()?.transaction_hash();
+            if returned == expected {
+                Ok(returned)
+            } else {
+                Err(EvmError::TransactionMismatch)
+            }
+        },
+        EvmProgress::Decoded,
+    )
+}
+
+/// Outcome of one SubmitRaw operation with the unchanged EVM classification,
+/// chain, progress and error detail for the Host retry/diagnostic tables.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubmitRawOutcome {
+    pub terminal: submit_raw_flow::State,
+    pub result_class: EvmResultClass,
+    pub chain: BridgeChain,
+    pub progress: EvmProgress,
+    pub result: Option<EvmTransactionHash>,
+    pub error: Option<EvmError>,
+    pub error_detail: Option<EvmErrorDetail>,
+}
+
+impl SubmitRawOutcome {
+    pub fn into_result(self) -> Result<EvmTransactionHash, EvmError> {
+        match (self.result, self.error) {
+            (Some(result), _) => Ok(result),
+            (None, Some(error)) => Err(error),
+            (None, None) => Err(EvmError::MalformedResponse),
+        }
+    }
+}
+
+/// The single public SubmitRaw operation handle: one closed machine submits
+/// the exact frozen signed transaction once over the profile-bound endpoint.
+pub struct SubmitRawTask<'a> {
+    transport: &'a dyn EvmRpcTransport,
+    profile: &'static EvmProfile,
+    endpoint: ResolvedEndpoint,
+}
+
+impl<'a> SubmitRawTask<'a> {
+    pub fn new(
+        transport: &'a dyn EvmRpcTransport,
+        profile: &'static EvmProfile,
+        endpoint: ResolvedEndpoint,
+    ) -> Result<Self, EvmError> {
+        endpoint.verify_profile(profile)?;
+        Ok(Self {
+            transport,
+            profile,
+            endpoint,
+        })
+    }
+
+    pub fn run(&self, signed_bytes: &[u8]) -> SubmitRawOutcome {
+        let state = submit_raw_flow::State::Requested
+            .step(submit_raw_flow::Event::Begin)
+            .expect("submit_raw_flow accepts Begin from Requested");
+        let inner = EvmTask {
+            transport: self.transport,
+            profile: self.profile,
+            endpoint: self.endpoint.clone(),
+        };
+        let outcome = run_submit_raw(&inner, signed_bytes);
+        let (event, terminal) = match (&outcome.result, outcome.result_class) {
+            (Some(_), EvmResultClass::Complete) => (
+                submit_raw_flow::Event::Complete,
+                submit_raw_flow::State::Complete,
+            ),
+            (None, EvmResultClass::Complete)
+            | (
+                _,
+                EvmResultClass::RateLimited
+                | EvmResultClass::ServerError
+                | EvmResultClass::TimedOut
+                | EvmResultClass::ConnectionFailed
+                | EvmResultClass::ConnectionReset
+                | EvmResultClass::MalformedResponse
+                | EvmResultClass::Failed,
+            ) => (
+                submit_raw_flow::Event::PossiblySent,
+                submit_raw_flow::State::PossiblySent,
+            ),
+            _ => (
+                submit_raw_flow::Event::Rejected,
+                submit_raw_flow::State::Rejected,
+            ),
+        };
+        let terminal_state = state
+            .step(event)
+            .expect("submit_raw_flow declares the classified terminal");
+        debug_assert_eq!(terminal_state, terminal);
+        SubmitRawOutcome {
+            terminal,
+            result_class: outcome.result_class,
+            chain: outcome.chain,
+            progress: outcome.progress,
+            result: outcome.result,
+            error: outcome.error,
+            error_detail: outcome.error_detail,
+        }
+    }
+}
+
 /// One profile-bound EVM RPC task over an injected transport. Construction
 /// rejects an endpoint resolved for the other EVM profile.
 pub struct EvmTask<'a> {
@@ -2611,37 +2773,7 @@ impl<'a> EvmTask<'a> {
     /// chain and fixed allowed call. The returned hash must equal the local
     /// Keccak-256 hash of the exact signed bytes.
     pub fn send_raw_transaction(&self, signed_bytes: &[u8]) -> EvmOutcome<EvmTransactionHash> {
-        let profile = self.profile;
-        let freeze = || {
-            VerifyAndFreezeTask::new()
-                .run(VerifyAndFreezeInput {
-                    profile,
-                    bytes: signed_bytes,
-                })
-                .into_result()
-        };
-        self.run_call(
-            || {
-                freeze()?;
-                Ok((
-                    "eth_sendRawTransaction",
-                    json!([encode_hex_prefixed(signed_bytes)]),
-                ))
-            },
-            |result| {
-                let text = result.as_str().ok_or(EvmError::MalformedResponse)?;
-                EvmTransactionHash::parse(text).map_err(|_| EvmError::MalformedResponse)
-            },
-            |returned| {
-                let expected = freeze()?.transaction_hash();
-                if returned == expected {
-                    Ok(returned)
-                } else {
-                    Err(EvmError::TransactionMismatch)
-                }
-            },
-            EvmProgress::Decoded,
-        )
+        run_submit_raw(self, signed_bytes)
     }
 
     fn run_call<T>(

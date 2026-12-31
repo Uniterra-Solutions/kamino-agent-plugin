@@ -106,9 +106,10 @@ pub use receipt::{
 pub use task::{
     EstimateGasOutcome, EstimateGasTask, EvmOutcome, EvmProgress, EvmResultClass, EvmTask,
     ReadAllowanceOutcome, ReadAllowanceTask, ReadFeeQuoteOutcome, ReadFeeQuoteTask,
-    ReadNonceOutcome, ReadNonceTask, ReadReceiptOutcome, ReadReceiptTask, VerifyNetworkOutcome,
-    VerifyNetworkTask, estimate_gas_flow, evm_rpc_flow, read_allowance_flow, read_fee_quote_flow,
-    read_nonce_flow, read_receipt_flow, verify_network_flow,
+    ReadNonceOutcome, ReadNonceTask, ReadReceiptOutcome, ReadReceiptTask, SubmitRawOutcome,
+    SubmitRawTask, VerifyNetworkOutcome, VerifyNetworkTask, estimate_gas_flow, evm_rpc_flow,
+    read_allowance_flow, read_fee_quote_flow, read_nonce_flow, read_receipt_flow, submit_raw_flow,
+    verify_network_flow,
 };
 pub use usdc::{ValidateAssetInput, ValidateAssetOutcome, ValidateAssetTask, validate_asset_flow};
 

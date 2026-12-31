@@ -13,8 +13,8 @@ use uniclaviger_cctp::{
 };
 use uniclaviger_component_bridge_transfer::task::ClaimStepPreviewAnswer;
 use uniclaviger_component_bridge_transfer::{
-    BridgeExecutionAuthority, BridgeRequestMode, BridgeResumePlan, BridgeTaskRequirement,
-    BridgeTaskStep, BridgeTransferTask,
+    ApproveGateTask, ApproveInput, ApproveTask, BridgeExecutionAuthority, BridgeRequestMode,
+    BridgeResumePlan, BridgeTaskRequirement, BridgeTaskStep, BridgeTransferTask,
 };
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::contracts::ProcessResult;
@@ -25,7 +25,7 @@ use uniclaviger_data::signer::{
     SignerEventAccountCapability, SignerRetireEventAccountRequest, SignerSignEventAccountRequest,
     SignerSignature, SignerSlotIdentity, SignerSlotPublicIdentity, SignerState,
 };
-use uniclaviger_data::write::{MessageDigest, SignatureBytes, SignedTransaction, UnsignedMessage};
+use uniclaviger_data::write::{MessageDigest, SignatureBytes, SignedTransaction};
 use uniclaviger_evm::{
     BuildApprovalInput, BuildApprovalTask, BuildBurnInput, BuildBurnTask, BuildReceiveInput,
     BuildReceiveTask, DecideApprovalInput, DecideApprovalOutcome, DecideApprovalTask,
@@ -53,24 +53,23 @@ use uniclaviger_terminal::{BridgeCommandInput, BridgeExecutionMode, ParsedBridge
 use uniclaviger_tx_submit::{
     QuoteFeeOutcome, QuoteFeeRequest, QuoteFeeTask, QuoteRentOutcome, QuoteRentRequest,
     QuoteRentTask, ReadBlockhashRequest, ReadBlockhashTask, SendOutcome, SignatureStatus,
-    SignatureStatuses, SimulateRequest, SimulateTask, TxSubmitTask,
+    QuerySignatureTask, SendFrozenTask, SimulateRequest, SimulateTask, TxSubmitTask,
 };
 
 use super::bridge_read::{
-    MESSAGE_TRANSMITTER_PROGRAM, TOKEN_MESSENGER_PROGRAM, USDC_MINT, estimate_gas_task, evm_task,
-    fact_value, load_record_by_id, parse_observed_message, persist_record, read_allowance_task,
+    MESSAGE_TRANSMITTER_PROGRAM, TOKEN_MESSENGER_PROGRAM, USDC_MINT, estimate_gas_task,
+    fact_value, load_record_by_id, parse_observed_message, read_allowance_task,
     read_evm_transaction_nonce, read_fee_quote_task, read_nonce_task, read_receipt_task,
-    read_solana_account, read_solana_recipient, recipient_from_input, record_burn_expectation,
-    resolve_observed_message, resolve_recipient_address, resolve_record_evidence,
-    resolved_effective_message_id, retry_evm, retry_solana, solana_tx_config,
-    verify_attested_message_binding, verify_network_task,
+    read_solana_account, recipient_from_input, record_burn_expectation, resolve_observed_message,
+    resolve_recipient_address, resolve_record_evidence, resolved_effective_message_id, retry_evm,
+    retry_solana, solana_tx_config, verify_attested_message_binding, verify_network_task,
 };
 use super::{
-    BridgeDependencies, EvmOutcomeInfo, EvmResultOutcome, ReportParts, RuntimeNow, bridge_error,
+    BridgeDependencies, EvmOutcomeInfo, EvmResultOutcome, RuntimeNow, bridge_error,
     bridge_evm_diagnostics, bridge_simulation_diagnostics_from_tx_error,
     bridge_simulation_diagnostics_from_write_error, bridge_submit_solana_diagnostics, evm_error,
-    from_safe_result, legacy_record_cleanup_permission, parts_from_record,
-    query_iris_attestation_with_wait, seal_report, tx_error,
+    from_safe_result, legacy_record_cleanup_permission, query_iris_attestation_with_wait,
+    submit_raw_task, tx_error,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -365,6 +364,15 @@ fn ensure_step_preview_replaceable(
     }
 }
 
+fn step_preview_replaceable(
+    deps: &BridgeDependencies<'_>,
+    record: &BridgeTransferRecord,
+    step: BridgeWriteStep,
+    now: Timestamp,
+) -> bool {
+    ensure_step_preview_replaceable(deps, record, step, now).is_ok()
+}
+
 fn supersede_step_preview_store(
     deps: &BridgeDependencies<'_>,
     record: BridgeTransferRecord,
@@ -489,6 +497,7 @@ fn evm_plan_and_receipt(
     step: BridgeWriteStep,
     digest: BridgeDigest,
     message_id: Option<MessageId>,
+    include_message_digest: bool,
     step_account: &ChainAccountAddress,
     now: Timestamp,
 ) -> Result<SimulatedPlan, SimulationFailure> {
@@ -521,9 +530,10 @@ fn evm_plan_and_receipt(
         .ok_or(EvmError::InvalidRequest)
         .map_err(|error| evm_error(error, BridgeStage::Simulate))?;
     let signing = MessageDigest::from_bytes(signing_value);
-    let message_digest = match step {
-        BridgeWriteStep::Approve => None,
-        BridgeWriteStep::Burn | BridgeWriteStep::Receive => Some(signing),
+    let message_digest = if include_message_digest {
+        Some(signing)
+    } else {
+        None
     };
     let slot = Slot(u64::try_from(now.as_millis()).unwrap_or(1).max(1));
     let diff = BridgeStateDiff::new(chain, step_account.clone(), vec![0u8], vec![1u8])
@@ -1212,194 +1222,181 @@ fn solana_compiled_receive(
     })
 }
 
-fn build_and_simulate_step(
+fn build_and_simulate_approve(
     deps: &BridgeDependencies<'_>,
     record: &BridgeTransferRecord,
-    step: BridgeWriteStep,
+    step_account: &ChainAccountAddress,
+    digest: BridgeDigest,
+    now: Timestamp,
+) -> Result<SimulatedPlan, SimulationFailure> {
+    let chain = record.route().source();
+    let profile =
+        EvmProfile::select(chain).map_err(|error| evm_error(error, BridgeStage::Approve))?;
+    let from = match step_account.address() {
+        ChainAddress::Evm(address) => address.clone(),
+        ChainAddress::Solana(_) => {
+            return Err(unsupported_stage(BridgeStage::Approve).into());
+        }
+    };
+    let spender = profile.token_messenger_v2();
+    let call = BuildApprovalTask::new()
+        .run(BuildApprovalInput {
+            profile,
+            spender,
+            amount: record.amount(),
+        })
+        .into_result()
+        .map_err(|error| evm_error(error, BridgeStage::Approve))?;
+    evm_plan_and_receipt(
+        deps,
+        chain,
+        profile,
+        &from,
+        &call,
+        BridgeWriteStep::Approve,
+        digest,
+        None,
+        false,
+        step_account,
+        now,
+    )
+}
+
+fn build_and_simulate_burn(
+    deps: &BridgeDependencies<'_>,
+    record: &BridgeTransferRecord,
     step_account: &ChainAccountAddress,
     digest: BridgeDigest,
     message_id: Option<MessageId>,
     now: Timestamp,
     event_allocation: Option<&SignerEventAccountAllocation>,
-    prepared_receive: Option<&ReceiveProof>,
 ) -> Result<SimulatedPlan, SimulationFailure> {
-    match step {
-        BridgeWriteStep::Approve => {
+    let message_id = message_id.ok_or_else(|| {
+        bridge_error(
+            BridgeErrorCode::MessageMismatch,
+            BridgeStage::Burn,
+            false,
+            "burn preview requires the simulated message identity",
+        )
+    })?;
+    match record.route().source() {
+        BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne => {
             let chain = record.route().source();
-            let profile = EvmProfile::select(chain)
-                .map_err(|error| evm_error(error, BridgeStage::Approve))?;
+            let profile =
+                EvmProfile::select(chain).map_err(|error| evm_error(error, BridgeStage::Burn))?;
             let from = match step_account.address() {
                 ChainAddress::Evm(address) => address.clone(),
                 ChainAddress::Solana(_) => {
-                    return Err(unsupported_stage(BridgeStage::Approve).into());
+                    return Err(unsupported_stage(BridgeStage::Burn).into());
                 }
             };
-            let spender = profile.token_messenger_v2();
-            let call = BuildApprovalTask::new()
-                .run(BuildApprovalInput {
+            let call = BuildBurnTask::new()
+                .run(BuildBurnInput {
                     profile,
-                    spender,
                     amount: record.amount(),
+                    recipient: record.recipient().clone(),
+                    max_fee: record.fee_bound(),
+                    mode: record.mode(),
                 })
                 .into_result()
-                .map_err(|error| evm_error(error, BridgeStage::Approve))?;
+                .map_err(|error| evm_error(error, BridgeStage::Burn))?;
             evm_plan_and_receipt(
                 deps,
                 chain,
                 profile,
                 &from,
                 &call,
-                step,
+                BridgeWriteStep::Burn,
                 digest,
-                None,
+                Some(message_id),
+                true,
                 step_account,
                 now,
             )
         }
-        BridgeWriteStep::Burn => {
-            let message_id = message_id.ok_or_else(|| {
-                bridge_error(
-                    BridgeErrorCode::MessageMismatch,
-                    BridgeStage::Burn,
-                    false,
-                    "burn preview requires the simulated message identity",
-                )
-            })?;
-            match record.route().source() {
-                BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne => {
-                    let chain = record.route().source();
-                    let profile = EvmProfile::select(chain)
-                        .map_err(|error| evm_error(error, BridgeStage::Burn))?;
-                    let from = match step_account.address() {
-                        ChainAddress::Evm(address) => address.clone(),
-                        ChainAddress::Solana(_) => {
-                            return Err(unsupported_stage(BridgeStage::Burn).into());
-                        }
-                    };
-                    let call = BuildBurnTask::new()
-                        .run(BuildBurnInput {
-                            profile,
-                            amount: record.amount(),
-                            recipient: record.recipient().clone(),
-                            max_fee: record.fee_bound(),
-                            mode: record.mode(),
-                        })
-                        .into_result()
-                        .map_err(|error| evm_error(error, BridgeStage::Burn))?;
-                    evm_plan_and_receipt(
-                        deps,
-                        chain,
-                        profile,
-                        &from,
-                        &call,
-                        step,
-                        digest,
-                        Some(message_id),
-                        step_account,
-                        now,
-                    )
-                }
-                BridgeChain::SolanaMainnetBeta => compile_burn_plan(
-                    deps,
-                    record,
-                    step_account,
-                    digest,
-                    message_id,
-                    now,
-                    event_allocation,
-                ),
-            }
-        }
-        BridgeWriteStep::Receive => {
-            let expected_message_id = message_id.ok_or_else(|| {
-                bridge_error(
-                    BridgeErrorCode::MessageMismatch,
-                    BridgeStage::Receive,
-                    false,
-                    "receive preview requires the effective recorded message identity",
-                )
-            })?;
-            let proof: ReceiveProof = match prepared_receive {
-                Some(proof) => proof.clone(),
-                None => receive_proof_payload(deps, record, now)?,
-            };
-            if proof.message_id != expected_message_id {
-                return Err(SimulationFailure::from(receive_invalid_attestation(
-                    "attested message identity does not match the confirmed receive step",
-                )));
-            }
-            match record.route().destination() {
-                BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne => {
-                    let chain = record.route().destination();
-                    let profile = EvmProfile::select(chain)
-                        .map_err(|error| evm_error(error, BridgeStage::Receive))?;
-                    let from = match step_account.address() {
-                        ChainAddress::Evm(address) => address.clone(),
-                        ChainAddress::Solana(_) => {
-                            return Err(unsupported_stage(BridgeStage::Receive).into());
-                        }
-                    };
-                    let call = BuildReceiveTask::new()
-                        .run(BuildReceiveInput {
-                            profile,
-                            message: &proof.raw_message,
-                            attestation: &proof.attestation,
-                        })
-                        .into_result()
-                        .map_err(|error| evm_error(error, BridgeStage::Receive))?;
-                    evm_plan_and_receipt(
-                        deps,
-                        chain,
-                        profile,
-                        &from,
-                        &call,
-                        step,
-                        digest,
-                        Some(proof.message_id),
-                        step_account,
-                        now,
-                    )
-                }
-                BridgeChain::SolanaMainnetBeta => solana_compiled_receive(
-                    deps,
-                    record,
-                    step_account,
-                    &proof.raw_message,
-                    &proof.attestation,
-                    proof.message_id,
-                    digest,
-                    now,
-                )
-                .map_err(SimulationFailure::from),
-            }
-        }
+        BridgeChain::SolanaMainnetBeta => compile_burn_plan(
+            deps,
+            record,
+            step_account,
+            digest,
+            message_id,
+            now,
+            event_allocation,
+        ),
     }
 }
 
-fn reverted_receipt(
-    step: BridgeWriteStep,
+fn build_and_simulate_receive(
+    deps: &BridgeDependencies<'_>,
+    record: &BridgeTransferRecord,
+    step_account: &ChainAccountAddress,
     digest: BridgeDigest,
     message_id: Option<MessageId>,
-    slot: Slot,
-) -> Result<BridgeSimulationReceipt, BridgeError> {
-    let message_digest = match step {
-        BridgeWriteStep::Approve => None,
-        BridgeWriteStep::Burn | BridgeWriteStep::Receive => {
-            Some(MessageDigest::from_bytes([0u8; 32]))
-        }
+    prepared_receive: Option<&ReceiveProof>,
+    now: Timestamp,
+) -> Result<SimulatedPlan, SimulationFailure> {
+    let expected_message_id = message_id.ok_or_else(|| {
+        bridge_error(
+            BridgeErrorCode::MessageMismatch,
+            BridgeStage::Receive,
+            false,
+            "receive preview requires the effective recorded message identity",
+        )
+    })?;
+    let proof: ReceiveProof = match prepared_receive {
+        Some(proof) => proof.clone(),
+        None => receive_proof_payload(deps, record, now)?,
     };
-    let result = SimulationResult::reverted("step simulation failed")
-        .map_err(|_| unsupported_stage(BridgeStage::Simulate))?;
-    BridgeSimulationReceipt::new(
-        step,
-        digest,
-        message_digest,
-        message_id,
-        Slot(slot.get().max(1)),
-        result,
-        Vec::new(),
-    )
-    .map_err(|_| unsupported_stage(BridgeStage::Simulate))
+    if proof.message_id != expected_message_id {
+        return Err(SimulationFailure::from(receive_invalid_attestation(
+            "attested message identity does not match the confirmed receive step",
+        )));
+    }
+    match record.route().destination() {
+        BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne => {
+            let chain = record.route().destination();
+            let profile =
+                EvmProfile::select(chain).map_err(|error| evm_error(error, BridgeStage::Receive))?;
+            let from = match step_account.address() {
+                ChainAddress::Evm(address) => address.clone(),
+                ChainAddress::Solana(_) => {
+                    return Err(unsupported_stage(BridgeStage::Receive).into());
+                }
+            };
+            let call = BuildReceiveTask::new()
+                .run(BuildReceiveInput {
+                    profile,
+                    message: &proof.raw_message,
+                    attestation: &proof.attestation,
+                })
+                .into_result()
+                .map_err(|error| evm_error(error, BridgeStage::Receive))?;
+            evm_plan_and_receipt(
+                deps,
+                chain,
+                profile,
+                &from,
+                &call,
+                BridgeWriteStep::Receive,
+                digest,
+                Some(proof.message_id),
+                true,
+                step_account,
+                now,
+            )
+        }
+        BridgeChain::SolanaMainnetBeta => solana_compiled_receive(
+            deps,
+            record,
+            step_account,
+            &proof.raw_message,
+            &proof.attestation,
+            proof.message_id,
+            digest,
+            now,
+        )
+        .map_err(SimulationFailure::from),
+    }
 }
 
 fn simulation_failure_step(
@@ -1416,75 +1413,60 @@ fn simulation_failure_step(
     })
 }
 
-fn simulate_task(
+fn simulate_task_with<C, P, B>(
     deps: &BridgeDependencies<'_>,
     task: &mut BridgeTransferTask,
     record: &BridgeTransferRecord,
     revision: &mut Revision,
     step: BridgeWriteStep,
-    step_account: &ChainAccountAddress,
-    message_id: Option<MessageId>,
     now: Timestamp,
-) -> Result<BridgeReport, BridgeError> {
+    prepare: P,
+    build: B,
+) -> Result<BridgeReport, BridgeError>
+where
+    P: FnOnce(
+        &mut BridgeTransferTask,
+        &mut Option<MessageId>,
+        Timestamp,
+    ) -> Result<C, SimulationFailure>,
+    B: FnOnce(
+        &BridgeTransferRecord,
+        BridgeDigest,
+        Option<MessageId>,
+        Timestamp,
+        &C,
+    ) -> Result<SimulatedPlan, SimulationFailure>,
+{
     ensure_step_preview_replaceable(deps, record, step, now)?;
     let next = task.start_simulation(now)?;
-    let saved_plan = match next {
+    match next {
         BridgeTaskStep::Terminal(report) => {
             persist_simulation_state_change(deps, task, record, revision)?;
             return Ok(report);
         }
         BridgeTaskStep::NextTask(BridgeTaskRequirement::SimulateStep { .. }) => (),
         BridgeTaskStep::NextTask(_) => return Err(unsupported_stage(BridgeStage::Simulate)),
-    };
-    let _ = saved_plan;
+    }
     let nonce = RuntimeNow::bridge_preview_nonce(now);
-    let mut resolved_message_id = message_id;
-    let prepared_receive = if step == BridgeWriteStep::Receive {
-        match receive_proof_payload(deps, record, now) {
-            Ok(proof) => {
-                if message_id.is_some_and(|expected| expected != proof.message_id) {
-                    let failure = SimulationFailure::from(receive_invalid_attestation(
-                        "attested message identity does not match the confirmed receive step",
-                    ));
-                    let next = simulation_failure_step(task, failure, now)?;
-                    if let BridgeTaskStep::Terminal(report) = next {
-                        persist_simulation_state_change(deps, task, record, revision)?;
-                        return Ok(report);
-                    }
-                    return Err(unsupported_stage(BridgeStage::Simulate));
-                }
-                let proof_hex = proof.message_id.to_hex();
-                if record.message_id() != Some(proof.message_id)
-                    && fact_value(record, "attestedMessageId") != Some(proof_hex.as_str())
-                {
-                    task.attach_last_known_fact("attestedMessageId", &proof_hex, now)?;
-                }
-                resolved_message_id = Some(proof.message_id);
-                Some(proof)
+    let mut resolved_message_id = None;
+    let prepared = match prepare(task, &mut resolved_message_id, now) {
+        Ok(prepared) => prepared,
+        Err(failure) => {
+            let next = simulation_failure_step(task, failure, now)?;
+            if let BridgeTaskStep::Terminal(report) = next {
+                persist_simulation_state_change(deps, task, record, revision)?;
+                return Ok(report);
             }
-            Err(failure) => {
-                let next = simulation_failure_step(task, failure, now)?;
-                if let BridgeTaskStep::Terminal(report) = next {
-                    persist_simulation_state_change(deps, task, record, revision)?;
-                    return Ok(report);
-                }
-                return Err(unsupported_stage(BridgeStage::Simulate));
-            }
+            return Err(unsupported_stage(BridgeStage::Simulate));
         }
-    } else {
-        None
     };
     let preview = task.build_preview(resolved_message_id, &nonce, now)?;
-    let simulated = build_and_simulate_step(
-        deps,
+    let simulated = build(
         record,
-        step,
-        step_account,
         preview.digest(),
         resolved_message_id,
         now,
-        None,
-        prepared_receive.as_ref(),
+        &prepared,
     );
     let next = match simulated {
         Ok(simulated) => task.simulation_ready(preview, simulated.receipt, now)?,
@@ -1525,6 +1507,104 @@ fn simulate_task(
         }
         BridgeTaskStep::NextTask(_) => Err(unsupported_stage(BridgeStage::Store)),
     }
+}
+
+fn simulate_approve_task(
+    deps: &BridgeDependencies<'_>,
+    task: &mut BridgeTransferTask,
+    record: &BridgeTransferRecord,
+    revision: &mut Revision,
+    step_account: &ChainAccountAddress,
+    now: Timestamp,
+) -> Result<BridgeReport, BridgeError> {
+    simulate_task_with(
+        deps,
+        task,
+        record,
+        revision,
+        BridgeWriteStep::Approve,
+        now,
+        |_task, resolved_message_id, _now| {
+            *resolved_message_id = None;
+            Ok(())
+        },
+        |record, digest, _message_id, now, _| {
+            build_and_simulate_approve(deps, record, step_account, digest, now)
+        },
+    )
+}
+
+fn simulate_burn_task(
+    deps: &BridgeDependencies<'_>,
+    task: &mut BridgeTransferTask,
+    record: &BridgeTransferRecord,
+    revision: &mut Revision,
+    step_account: &ChainAccountAddress,
+    message_id: Option<MessageId>,
+    now: Timestamp,
+) -> Result<BridgeReport, BridgeError> {
+    simulate_task_with(
+        deps,
+        task,
+        record,
+        revision,
+        BridgeWriteStep::Burn,
+        now,
+        |_task, resolved_message_id, _now| {
+            *resolved_message_id = message_id;
+            Ok(())
+        },
+        |record, digest, message_id, now, _| {
+            build_and_simulate_burn(deps, record, step_account, digest, message_id, now, None)
+        },
+    )
+}
+
+fn simulate_receive_task(
+    deps: &BridgeDependencies<'_>,
+    task: &mut BridgeTransferTask,
+    record: &BridgeTransferRecord,
+    revision: &mut Revision,
+    step_account: &ChainAccountAddress,
+    message_id: Option<MessageId>,
+    now: Timestamp,
+) -> Result<BridgeReport, BridgeError> {
+    simulate_task_with(
+        deps,
+        task,
+        record,
+        revision,
+        BridgeWriteStep::Receive,
+        now,
+        |task, resolved_message_id, now| {
+            let proof = receive_proof_payload(deps, record, now)?;
+            if message_id.is_some_and(|expected| expected != proof.message_id) {
+                return Err(SimulationFailure::from(receive_invalid_attestation(
+                    "attested message identity does not match the confirmed receive step",
+                )));
+            }
+            let proof_hex = proof.message_id.to_hex();
+            if record.message_id() != Some(proof.message_id)
+                && fact_value(record, "attestedMessageId") != Some(proof_hex.as_str())
+            {
+                task.attach_last_known_fact("attestedMessageId", &proof_hex, now)
+                    .map_err(SimulationFailure::from)?;
+            }
+            *resolved_message_id = Some(proof.message_id);
+            Ok(proof)
+        },
+        |record, digest, message_id, now, proof| {
+            build_and_simulate_receive(
+                deps,
+                record,
+                step_account,
+                digest,
+                message_id,
+                Some(proof),
+                now,
+            )
+        },
+    )
 }
 
 fn persist_simulation_state_change(
@@ -2001,7 +2081,7 @@ fn broadcast_artifact(
             ..
         } => {
             let chain = tx_identity.chain();
-            let Ok((task, _)) = evm_task(deps, chain) else {
+            let Ok(task) = submit_raw_task(deps, chain) else {
                 return BroadcastOutcome::Rejected(
                     bridge_error(
                         BridgeErrorCode::SourceUnavailable,
@@ -2012,7 +2092,7 @@ fn broadcast_artifact(
                     submit_precondition_diagnostic("EVM endpoint unavailable for submit"),
                 );
             };
-            let outcome = task.send_raw_transaction(signed_bytes);
+            let outcome = task.run(signed_bytes);
             let diagnostics = bridge_evm_diagnostics(&outcome);
             let result_class = outcome.result_class;
             let error = outcome.error;
@@ -2097,8 +2177,8 @@ fn broadcast_artifact(
                     submit_precondition_diagnostic("Solana endpoint is invalid for submit"),
                 );
             };
-            let mut task = TxSubmitTask::new(deps.solana_transport, &config);
-            let outcome = task.send_transaction(signed_transaction);
+            let task = SendFrozenTask::new(deps.solana_transport, &config);
+            let outcome = task.run(signed_transaction);
             let diagnostics = bridge_submit_solana_diagnostics(&outcome);
             let error = outcome.error;
             match outcome.result {
@@ -2225,18 +2305,361 @@ fn evm_confirmed_burn_facts(
     Ok((message_id, expected.verified))
 }
 
+trait StepExecutionOps {
+    fn step(&self) -> BridgeWriteStep;
+    fn step_record<'a>(&self, record: &'a BridgeTransferRecord) -> &'a BridgeStepRecord;
+    fn resimulation_message_id(
+        &self,
+        deps: &BridgeDependencies<'_>,
+        task: &BridgeTransferTask,
+        preview_message_id: Option<MessageId>,
+        now: Timestamp,
+    ) -> Option<MessageId>;
+    fn needs_event_account(&self, deps: &BridgeDependencies<'_>, task: &BridgeTransferTask)
+    -> bool;
+    fn build_resimulation(
+        &self,
+        deps: &BridgeDependencies<'_>,
+        task: &BridgeTransferTask,
+        step_account: &ChainAccountAddress,
+        digest: BridgeDigest,
+        expected_message_id: Option<MessageId>,
+        now: Timestamp,
+        allocation: Option<&SignerEventAccountAllocation>,
+    ) -> Result<SimulatedPlan, SimulationFailure>;
+    fn before_resimulation_ready(
+        &self,
+        task: &mut BridgeTransferTask,
+        simulated: &SimulatedPlan,
+        now: Timestamp,
+    ) -> Result<(), BridgeError>;
+    fn retire_after_broadcast_rejected(
+        &self,
+        deps: &mut BridgeDependencies<'_>,
+        plan: Option<&StepPlan>,
+    );
+    fn poll_status(
+        &self,
+        deps: &BridgeDependencies<'_>,
+        task: &BridgeTransferTask,
+        tx: &BridgeTransactionIdentity,
+    ) -> StatusObservation;
+    fn simulate_reissue(
+        &self,
+        deps: &BridgeDependencies<'_>,
+        task: &mut BridgeTransferTask,
+        existing: &BridgeTransferRecord,
+        revision: &mut Revision,
+        step_account: &ChainAccountAddress,
+        now: Timestamp,
+    ) -> Result<BridgeReport, BridgeError>;
+}
+
+struct ApproveStepOps;
+
+impl StepExecutionOps for ApproveStepOps {
+    fn step(&self) -> BridgeWriteStep {
+        BridgeWriteStep::Approve
+    }
+
+    fn step_record<'a>(&self, record: &'a BridgeTransferRecord) -> &'a BridgeStepRecord {
+        record.approve()
+    }
+
+    fn resimulation_message_id(
+        &self,
+        _deps: &BridgeDependencies<'_>,
+        _task: &BridgeTransferTask,
+        preview_message_id: Option<MessageId>,
+        _now: Timestamp,
+    ) -> Option<MessageId> {
+        preview_message_id
+    }
+
+    fn needs_event_account(
+        &self,
+        _deps: &BridgeDependencies<'_>,
+        _task: &BridgeTransferTask,
+    ) -> bool {
+        false
+    }
+
+    fn build_resimulation(
+        &self,
+        deps: &BridgeDependencies<'_>,
+        task: &BridgeTransferTask,
+        step_account: &ChainAccountAddress,
+        digest: BridgeDigest,
+        _expected_message_id: Option<MessageId>,
+        now: Timestamp,
+        _allocation: Option<&SignerEventAccountAllocation>,
+    ) -> Result<SimulatedPlan, SimulationFailure> {
+        build_and_simulate_approve(deps, task.record(), step_account, digest, now)
+    }
+
+    fn before_resimulation_ready(
+        &self,
+        _task: &mut BridgeTransferTask,
+        _simulated: &SimulatedPlan,
+        _now: Timestamp,
+    ) -> Result<(), BridgeError> {
+        Ok(())
+    }
+
+    fn retire_after_broadcast_rejected(
+        &self,
+        _deps: &mut BridgeDependencies<'_>,
+        _plan: Option<&StepPlan>,
+    ) {
+    }
+
+    fn poll_status(
+        &self,
+        deps: &BridgeDependencies<'_>,
+        task: &BridgeTransferTask,
+        tx: &BridgeTransactionIdentity,
+    ) -> StatusObservation {
+        poll_step_status(deps, task.record(), tx, false)
+    }
+
+    fn simulate_reissue(
+        &self,
+        deps: &BridgeDependencies<'_>,
+        task: &mut BridgeTransferTask,
+        existing: &BridgeTransferRecord,
+        revision: &mut Revision,
+        step_account: &ChainAccountAddress,
+        now: Timestamp,
+    ) -> Result<BridgeReport, BridgeError> {
+        simulate_approve_task(deps, task, existing, revision, step_account, now)
+    }
+}
+
+struct BurnStepOps;
+
+impl StepExecutionOps for BurnStepOps {
+    fn step(&self) -> BridgeWriteStep {
+        BridgeWriteStep::Burn
+    }
+
+    fn step_record<'a>(&self, record: &'a BridgeTransferRecord) -> &'a BridgeStepRecord {
+        record.burn()
+    }
+
+    fn resimulation_message_id(
+        &self,
+        _deps: &BridgeDependencies<'_>,
+        task: &BridgeTransferTask,
+        preview_message_id: Option<MessageId>,
+        _now: Timestamp,
+    ) -> Option<MessageId> {
+        preview_message_id.or_else(|| {
+            Some(RuntimeNow::simulated_burn_message_id(
+                task.record().transfer_id(),
+                task.record().amount(),
+                task.record().mode(),
+                task.record().fee_bound(),
+            ))
+        })
+    }
+
+    fn needs_event_account(
+        &self,
+        _deps: &BridgeDependencies<'_>,
+        task: &BridgeTransferTask,
+    ) -> bool {
+        task.record().route().source() == BridgeChain::SolanaMainnetBeta
+    }
+
+    fn build_resimulation(
+        &self,
+        deps: &BridgeDependencies<'_>,
+        task: &BridgeTransferTask,
+        step_account: &ChainAccountAddress,
+        digest: BridgeDigest,
+        expected_message_id: Option<MessageId>,
+        now: Timestamp,
+        allocation: Option<&SignerEventAccountAllocation>,
+    ) -> Result<SimulatedPlan, SimulationFailure> {
+        build_and_simulate_burn(
+            deps,
+            task.record(),
+            step_account,
+            digest,
+            expected_message_id,
+            now,
+            allocation,
+        )
+    }
+
+    fn before_resimulation_ready(
+        &self,
+        _task: &mut BridgeTransferTask,
+        _simulated: &SimulatedPlan,
+        _now: Timestamp,
+    ) -> Result<(), BridgeError> {
+        Ok(())
+    }
+
+    fn retire_after_broadcast_rejected(
+        &self,
+        deps: &mut BridgeDependencies<'_>,
+        plan: Option<&StepPlan>,
+    ) {
+        if let Some(allocation) = plan.and_then(step_plan_event_allocation) {
+            let _ = retire_event_account_for_failure(deps, allocation);
+        }
+    }
+
+    fn poll_status(
+        &self,
+        deps: &BridgeDependencies<'_>,
+        task: &BridgeTransferTask,
+        tx: &BridgeTransactionIdentity,
+    ) -> StatusObservation {
+        poll_step_status(deps, task.record(), tx, true)
+    }
+
+    fn simulate_reissue(
+        &self,
+        deps: &BridgeDependencies<'_>,
+        task: &mut BridgeTransferTask,
+        existing: &BridgeTransferRecord,
+        revision: &mut Revision,
+        step_account: &ChainAccountAddress,
+        now: Timestamp,
+    ) -> Result<BridgeReport, BridgeError> {
+        let message_id = Some(RuntimeNow::simulated_burn_message_id(
+            existing.transfer_id(),
+            existing.amount(),
+            existing.mode(),
+            existing.fee_bound(),
+        ));
+        simulate_burn_task(
+            deps,
+            task,
+            existing,
+            revision,
+            step_account,
+            message_id,
+            now,
+        )
+    }
+}
+
+struct ReceiveStepOps;
+
+impl StepExecutionOps for ReceiveStepOps {
+    fn step(&self) -> BridgeWriteStep {
+        BridgeWriteStep::Receive
+    }
+
+    fn step_record<'a>(&self, record: &'a BridgeTransferRecord) -> &'a BridgeStepRecord {
+        record.receive()
+    }
+
+    fn resimulation_message_id(
+        &self,
+        _deps: &BridgeDependencies<'_>,
+        task: &BridgeTransferTask,
+        preview_message_id: Option<MessageId>,
+        _now: Timestamp,
+    ) -> Option<MessageId> {
+        preview_message_id.or_else(|| resolved_effective_message_id(task.record()))
+    }
+
+    fn needs_event_account(
+        &self,
+        _deps: &BridgeDependencies<'_>,
+        _task: &BridgeTransferTask,
+    ) -> bool {
+        false
+    }
+
+    fn build_resimulation(
+        &self,
+        deps: &BridgeDependencies<'_>,
+        task: &BridgeTransferTask,
+        step_account: &ChainAccountAddress,
+        digest: BridgeDigest,
+        expected_message_id: Option<MessageId>,
+        now: Timestamp,
+        _allocation: Option<&SignerEventAccountAllocation>,
+    ) -> Result<SimulatedPlan, SimulationFailure> {
+        build_and_simulate_receive(
+            deps,
+            task.record(),
+            step_account,
+            digest,
+            expected_message_id,
+            None,
+            now,
+        )
+    }
+
+    fn before_resimulation_ready(
+        &self,
+        task: &mut BridgeTransferTask,
+        simulated: &SimulatedPlan,
+        now: Timestamp,
+    ) -> Result<(), BridgeError> {
+        if let Some(id) = simulated.receipt.message_id() {
+            let proof_hex = id.to_hex();
+            if task.record().message_id() != Some(id)
+                && fact_value(task.record(), "attestedMessageId") != Some(proof_hex.as_str())
+            {
+                task.attach_last_known_fact("attestedMessageId", &proof_hex, now)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn retire_after_broadcast_rejected(
+        &self,
+        _deps: &mut BridgeDependencies<'_>,
+        _plan: Option<&StepPlan>,
+    ) {
+    }
+
+    fn poll_status(
+        &self,
+        deps: &BridgeDependencies<'_>,
+        task: &BridgeTransferTask,
+        tx: &BridgeTransactionIdentity,
+    ) -> StatusObservation {
+        poll_step_status(deps, task.record(), tx, false)
+    }
+
+    fn simulate_reissue(
+        &self,
+        deps: &BridgeDependencies<'_>,
+        task: &mut BridgeTransferTask,
+        existing: &BridgeTransferRecord,
+        revision: &mut Revision,
+        step_account: &ChainAccountAddress,
+        now: Timestamp,
+    ) -> Result<BridgeReport, BridgeError> {
+        let message_id = resolved_effective_message_id(existing);
+        simulate_receive_task(
+            deps,
+            task,
+            existing,
+            revision,
+            step_account,
+            message_id,
+            now,
+        )
+    }
+}
+
 fn poll_step_status(
     deps: &BridgeDependencies<'_>,
     record: &BridgeTransferRecord,
-    step: BridgeWriteStep,
     tx: &BridgeTransactionIdentity,
+    extract_confirmed_facts: bool,
 ) -> StatusObservation {
-    match (record.route(), step, tx.kind()) {
-        (
-            route,
-            BridgeWriteStep::Approve | BridgeWriteStep::Burn | BridgeWriteStep::Receive,
-            BridgeTransactionKind::EvmHash(hash),
-        ) => {
+    match tx.kind() {
+        BridgeTransactionKind::EvmHash(hash) => {
             let chain = tx.chain();
             let Ok((task, profile)) = read_receipt_task(deps, chain) else {
                 return StatusObservation {
@@ -2257,7 +2680,7 @@ fn poll_step_status(
                     Some(receipt)
                         if receipt.status() == uniclaviger_evm::ReceiptStatus::Success =>
                     {
-                        let (message_id, verified) = if step == BridgeWriteStep::Burn {
+                        let (message_id, verified) = if extract_confirmed_facts {
                             match evm_confirmed_burn_facts(profile, record, &receipt) {
                                 Ok((id, facts)) => (Some(id), Some(facts)),
                                 Err(_) => (None, None),
@@ -2295,29 +2718,12 @@ fn poll_step_status(
                         )),
                     },
                 },
-                EvmResultClass::JsonRpcError => {
-                    let error = outcome
-                        .error
-                        .map(|error| evm_error(error, BridgeStage::Status));
-                    if error
-                        .as_ref()
-                        .is_some_and(|error| error.code() == BridgeErrorCode::SubmitUnknown)
-                    {
-                        StatusObservation {
-                            kind: StepOutcomeKind::Pending,
-                            message_id: None,
-                            verified: None,
-                            error: None,
-                        }
-                    } else {
-                        StatusObservation {
-                            kind: StepOutcomeKind::Pending,
-                            message_id: None,
-                            verified: None,
-                            error: None,
-                        }
-                    }
-                }
+                EvmResultClass::JsonRpcError => StatusObservation {
+                    kind: StepOutcomeKind::Pending,
+                    message_id: None,
+                    verified: None,
+                    error: None,
+                },
                 EvmResultClass::TimedOut
                 | EvmResultClass::ConnectionFailed
                 | EvmResultClass::ConnectionReset
@@ -2339,7 +2745,7 @@ fn poll_step_status(
                 },
             }
         }
-        (_, _, BridgeTransactionKind::SolanaSignature(signature)) => {
+        BridgeTransactionKind::SolanaSignature(signature) => {
             let Ok(config) = solana_tx_config(deps) else {
                 return StatusObservation {
                     kind: StepOutcomeKind::Unknown,
@@ -2353,14 +2759,14 @@ fn poll_step_status(
                     )),
                 };
             };
-            let task = TxSubmitTask::new(deps.solana_transport, &config);
-            let outcome = task.get_signature_statuses(&[*signature]);
+            let task = QuerySignatureTask::new(deps.solana_transport, &config);
+            let outcome = task.run(&[*signature]);
             match outcome
                 .result
-                .and_then(|statuses: SignatureStatuses| statuses.statuses.into_iter().next())
+                .and_then(|statuses| statuses.statuses.into_iter().next())
             {
                 Some(SignatureStatus::Confirmed { .. } | SignatureStatus::Finalized { .. }) => {
-                    let (message_id, verified) = if step == BridgeWriteStep::Burn {
+                    let (message_id, verified) = if extract_confirmed_facts {
                         solana_confirmed_burn_facts(deps, record)
                             .map(|(id, facts)| (Some(id), Some(facts)))
                             .unwrap_or((None, None))
@@ -2420,42 +2826,30 @@ fn poll_step_status(
     }
 }
 
-fn execute_step(
+fn execute_step_with_ops<O: StepExecutionOps>(
     deps: &mut BridgeDependencies<'_>,
     existing: &BridgeTransferRecord,
     revision: &mut Revision,
-    step: BridgeWriteStep,
     step_account: &ChainAccountAddress,
     digest: BridgeDigest,
     now: Timestamp,
+    ops: &O,
 ) -> Result<BridgeReport, BridgeError> {
-    let step_record = match step {
-        BridgeWriteStep::Approve => existing.approve(),
-        BridgeWriteStep::Burn => existing.burn(),
-        BridgeWriteStep::Receive => existing.receive(),
-    };
+    let step_record = ops.step_record(existing);
     let stale_pointer = step_record.state() == BridgeStepState::Simulated
         && step_record
             .current_preview_digest()
             .is_some_and(|current| current != digest);
-    if stale_pointer && ensure_step_preview_replaceable(deps, existing, step, now).is_ok() {
+    if stale_pointer
+        && ensure_step_preview_replaceable(deps, existing, ops.step(), now).is_ok()
+    {
         // Execute with an old digest: re-read and re-simulate within this
         // controlled flow, persist the fresh immutable preview and CAS-move
         // the current pointer, then stop with needs-preview. The new preview
         // is not user consent: this invocation never signs or broadcasts.
-        let message_id = match step {
-            BridgeWriteStep::Approve => None,
-            BridgeWriteStep::Burn => Some(RuntimeNow::simulated_burn_message_id(
-                existing.transfer_id(),
-                existing.amount(),
-                existing.mode(),
-                existing.fee_bound(),
-            )),
-            BridgeWriteStep::Receive => resolved_effective_message_id(existing),
-        };
         let mut task = BridgeTransferTask::new(
             existing.clone(),
-            step,
+            ops.step(),
             step_account.clone(),
             BridgeRequestMode::Simulate,
             BridgeExecutionAuthority::Disabled,
@@ -2468,21 +2862,12 @@ fn execute_step(
                 "the transfer step cannot be re-simulated from this record",
             )
         })?;
-        let fresh = simulate_task(
-            deps,
-            &mut task,
-            existing,
-            revision,
-            step,
-            step_account,
-            message_id,
-            now,
-        )?;
-        return reissued_preview_report(fresh, digest);
+        let fresh = ops.simulate_reissue(deps, &mut task, existing, revision, step_account, now)?;
+        return BridgeTransferTask::reissued_preview_report(fresh, digest);
     }
     let task = BridgeTransferTask::new(
         existing.clone(),
-        step,
+        ops.step(),
         step_account.clone(),
         BridgeRequestMode::Execute(digest),
         BridgeExecutionAuthority::ExplicitlyAuthorized,
@@ -2495,66 +2880,27 @@ fn execute_step(
             "execution requires an explicitly simulated preview",
         )
     })?;
-    execute_task(
+    execute_task_with_ops(
         deps,
         task,
         existing,
         revision,
-        step,
         step_account,
         digest,
         now,
+        ops,
     )
 }
 
-fn reissued_preview_report(
-    fresh: BridgeReport,
-    old_digest: BridgeDigest,
-) -> Result<BridgeReport, BridgeError> {
-    let next_step = fresh.next_step();
-    BridgeReport::new(
-        fresh.command(),
-        BridgeStepResult::NeedsPreview,
-        SubmittedState::False,
-        fresh.transfer_status(),
-        fresh.transfer_id().cloned(),
-        fresh.route(),
-        fresh.mode(),
-        fresh.amount(),
-        fresh.quote().cloned(),
-        fresh.source_tx().cloned(),
-        fresh.destination_tx().cloned(),
-        fresh.message_id(),
-        fresh.attestation().cloned(),
-        fresh.confirmation_digest(),
-        fresh.expires_at(),
-        next_step,
-        Some(bridge_error(
-            BridgeErrorCode::ConfirmationDigestMismatch,
-            BridgeStage::Confirm,
-            false,
-            "the old confirmation digest is stale; confirm the newly simulated preview digest before executing",
-        )),
-        fresh.warnings().to_vec(),
-        fresh.missing_reasons().to_vec(),
-        fresh.observed_at(),
-    )
-    .map(|report| {
-        let _ = old_digest;
-        report
-    })
-    .map_err(|_| unsupported_stage(BridgeStage::Confirm))
-}
-
-fn execute_task(
+fn execute_task_with_ops<O: StepExecutionOps>(
     deps: &mut BridgeDependencies<'_>,
     mut task: BridgeTransferTask,
     record: &BridgeTransferRecord,
     revision: &mut Revision,
-    step: BridgeWriteStep,
     step_account: &ChainAccountAddress,
-    digest: BridgeDigest,
+    _digest: BridgeDigest,
     now: Timestamp,
+    ops: &O,
 ) -> Result<BridgeReport, BridgeError> {
     let mut next = task.start_execution(now)?;
     let mut plan: Option<StepPlan> = None;
@@ -2579,10 +2925,10 @@ fn execute_task(
                 // the bounded poll loop; every other requirement samples at
                 // the requirement boundary before dispatch.
                 let status_observation = match &requirement {
-                    BridgeTaskRequirement::CheckStepStatus { step: cstep, tx } => {
+                    BridgeTaskRequirement::CheckStepStatus { step: _, tx } => {
                         let mut attempts = 0usize;
                         Some(loop {
-                            let observed = poll_step_status(deps, task.record(), *cstep, tx);
+                            let observed = ops.poll_status(deps, &task, tx);
                             if observed.kind != StepOutcomeKind::Pending {
                                 break observed;
                             }
@@ -2620,23 +2966,16 @@ fn execute_task(
                         }
                     }
                     BridgeTaskRequirement::ResimulateStep {
-                        step: rstep,
+                        step: _,
                         digest: rdigest,
                     } => {
-                        let expected_message_id = preview_message_id.or_else(|| match rstep {
-                            BridgeWriteStep::Approve => None,
-                            BridgeWriteStep::Burn => Some(RuntimeNow::simulated_burn_message_id(
-                                task.record().transfer_id(),
-                                task.record().amount(),
-                                task.record().mode(),
-                                task.record().fee_bound(),
-                            )),
-                            BridgeWriteStep::Receive => {
-                                resolved_effective_message_id(task.record())
-                            }
-                        });
-                        let needs_event_account = rstep == BridgeWriteStep::Burn
-                            && task.record().route().source() == BridgeChain::SolanaMainnetBeta;
+                        let expected_message_id = ops.resimulation_message_id(
+                            deps,
+                            &task,
+                            preview_message_id,
+                            current_now,
+                        );
+                        let needs_event_account = ops.needs_event_account(deps, &task);
                         prechecked_identity = None;
                         let allocation = if needs_event_account {
                             let slot = signer_chain(BridgeChain::SolanaMainnetBeta).key_slot();
@@ -2677,34 +3016,22 @@ fn execute_task(
                         } else {
                             None
                         };
-                        let simulated = build_and_simulate_step(
+                        let simulated = ops.build_resimulation(
                             deps,
-                            task.record(),
-                            rstep,
+                            &task,
                             step_account,
                             rdigest,
                             expected_message_id,
                             current_now,
                             allocation.as_ref(),
-                            None,
                         );
                         match simulated {
                             Ok(simulated) => {
-                                if rstep == BridgeWriteStep::Receive
-                                    && let Some(id) = simulated.receipt.message_id()
-                                {
-                                    let proof_hex = id.to_hex();
-                                    if task.record().message_id() != Some(id)
-                                        && fact_value(task.record(), "attestedMessageId")
-                                            != Some(proof_hex.as_str())
-                                    {
-                                        task.attach_last_known_fact(
-                                            "attestedMessageId",
-                                            &proof_hex,
-                                            current_now,
-                                        )?;
-                                    }
-                                }
+                                ops.before_resimulation_ready(
+                                    &mut task,
+                                    &simulated,
+                                    current_now,
+                                )?;
                                 next = task.resimulation_ready(simulated.receipt, current_now)?;
                                 if matches!(
                                     next,
@@ -2717,12 +3044,7 @@ fn execute_task(
                             }
                             Err(failure) => {
                                 let diagnostics = failure.diagnostics;
-                                let slot = Slot(
-                                    u64::try_from(current_now.as_millis()).unwrap_or(1).max(1),
-                                );
-                                let receipt =
-                                    reverted_receipt(rstep, rdigest, expected_message_id, slot)?;
-                                next = task.resimulation_ready(receipt, current_now)?;
+                                next = task.resimulation_failed(current_now)?;
                                 if let BridgeTaskStep::Terminal(report) = next {
                                     let report = if report.step_result()
                                         == BridgeStepResult::SimulationFailed
@@ -2771,7 +3093,7 @@ fn execute_task(
                     } => {
                         let outcome = ClaimStepPreviewTask::new(&deps.store).claim(
                             task.record(),
-                            step,
+                            ops.step(),
                             pd,
                             expected_revision,
                             current_now,
@@ -2949,14 +3271,7 @@ fn execute_task(
                                     current_now,
                                 )?;
                                 preview_revision = Some(closed.revision());
-                                if bstep == BridgeWriteStep::Burn
-                                    && task.record().route().source()
-                                        == BridgeChain::SolanaMainnetBeta
-                                    && let Some(allocation) =
-                                        plan.as_ref().and_then(step_plan_event_allocation)
-                                {
-                                    let _ = retire_event_account_for_failure(deps, allocation);
-                                }
+                                ops.retire_after_broadcast_rejected(deps, plan.as_ref());
                                 next = task.broadcast_rejected(error, current_now)?;
                                 if let BridgeTaskStep::Terminal(report) = next {
                                     next = BridgeTaskStep::Terminal(
@@ -3082,9 +3397,20 @@ fn run_approve(
     allowance: UsdcAmount,
 ) -> Result<BridgeReport, BridgeError> {
     let source = route.source();
-    if source == BridgeChain::SolanaMainnetBeta {
-        return Err(unsupported_stage(BridgeStage::Approve));
-    }
+    let recipient = placeholder_approve_recipient(deps, route)?;
+    let transfer_id = RuntimeNow::approve_transfer_id(route, &payer, &token, &spender, allowance);
+    let request_id = RuntimeNow::bridge_source_request_id("approve", transfer_id.as_str());
+    let initial = ApproveTask::new()
+        .run(ApproveInput::Intent {
+            transfer_id: transfer_id.clone(),
+            source_request_id: request_id,
+            route,
+            payer: payer.clone(),
+            recipient,
+            allowance,
+            now,
+        })
+        .into_record()?;
     let profile =
         EvmProfile::select(source).map_err(|error| evm_error(error, BridgeStage::Approve))?;
     ValidateAssetTask::new()
@@ -3101,21 +3427,6 @@ fn run_approve(
         })
         .into_result()
         .map_err(|error| evm_error(error, BridgeStage::Approve))?;
-    let recipient = placeholder_approve_recipient(deps, route)?;
-    let transfer_id = RuntimeNow::approve_transfer_id(route, &payer, &token, &spender, allowance);
-    let request_id = RuntimeNow::bridge_source_request_id("approve", transfer_id.as_str());
-    let initial = new_record(
-        transfer_id.clone(),
-        route,
-        request_id,
-        payer.clone(),
-        recipient,
-        allowance,
-        BridgeMode::Standard,
-        UsdcFee::ZERO,
-        BridgeStepState::NotStarted,
-        now,
-    )?;
     let mode = match parsed.execution() {
         BridgeExecutionMode::Simulate => {
             // Observe allowance first: sufficient allowance skips approval.
@@ -3128,75 +3439,59 @@ fn run_approve(
             let (mut revision, existing) = ensure_record(deps, initial, now)?;
             let allowance_task = read_allowance_task(deps, source)?;
             let decision = retry_evm(deps, || allowance_task.run(&owner, &spender));
-            if let Ok(observation) = decision.into_result() {
-                match DecideApprovalTask::new().run(DecideApprovalInput {
-                    source,
-                    owner: owner.clone(),
-                    spender: spender.clone(),
-                    required: allowance,
-                    current: observation.allowance(),
-                }) {
-                    DecideApprovalOutcome::Skip { .. } => {
-                        let mut parts = parts_from_record(
-                            BridgeCommand::Approve,
-                            &existing,
-                            BridgeStepResult::Completed,
-                            SubmittedState::False,
+            let approval = decision
+                .into_result()
+                .ok()
+                .map(|observation| {
+                    DecideApprovalTask::new().run(DecideApprovalInput {
+                        source,
+                        owner: owner.clone(),
+                        spender: spender.clone(),
+                        required: allowance,
+                        current: observation.allowance(),
+                    })
+                });
+            let preview_task = || {
+                ApproveTask::new()
+                    .run(ApproveInput::Allowance {
+                        record: &existing,
+                        step_account: &payer,
+                        sufficient: false,
+                        now,
+                    })
+                    .into_preview_task()
+            };
+            let mut task = match approval {
+                Some(DecideApprovalOutcome::Skip { .. }) => {
+                    return ApproveTask::new()
+                        .run(ApproveInput::Allowance {
+                            record: &existing,
+                            step_account: &payer,
+                            sufficient: true,
                             now,
-                        );
-                        parts.transfer_status = BridgeTransferStatus::ApproveSkipped;
-                        parts.next_step = Some(BridgeNextStep::Burn);
-                        parts.warnings = vec![
-                            "approval skipped: existing allowance covers the requested amount"
-                                .to_string(),
-                        ];
-                        parts.missing.push((
-                            "confirmationDigest",
-                            "approval skipped; no preview digest is issued",
-                        ));
-                        parts
-                            .missing
-                            .push(("expiresAt", "approval skipped; no preview expiry is issued"));
-                        return seal_report(parts);
-                    }
-                    DecideApprovalOutcome::ExactAmount { .. } => {}
-                    DecideApprovalOutcome::UnsupportedSource => {
-                        return Err(evm_error(
-                            uniclaviger_evm::EvmError::UnsupportedNetwork,
-                            BridgeStage::Approve,
-                        ));
-                    }
-                    DecideApprovalOutcome::WrongSpender => {
-                        return Err(evm_error(
-                            uniclaviger_evm::EvmError::SpenderNotAllowed,
-                            BridgeStage::Approve,
-                        ));
-                    }
+                        })
+                        .into_report();
                 }
-            }
-            let mut task = BridgeTransferTask::new(
-                existing.clone(),
-                BridgeWriteStep::Approve,
-                payer.clone(),
-                BridgeRequestMode::Simulate,
-                BridgeExecutionAuthority::Disabled,
-            )
-            .map_err(|error| {
-                bridge_error(
-                    error.code(),
-                    error.stage(),
-                    error.retryable(),
-                    "start the approve simulation with explicit authorization",
-                )
-            })?;
-            let report = simulate_task(
+                Some(DecideApprovalOutcome::UnsupportedSource) => {
+                    return Err(evm_error(
+                        uniclaviger_evm::EvmError::UnsupportedNetwork,
+                        BridgeStage::Approve,
+                    ));
+                }
+                Some(DecideApprovalOutcome::WrongSpender) => {
+                    return Err(evm_error(
+                        uniclaviger_evm::EvmError::SpenderNotAllowed,
+                        BridgeStage::Approve,
+                    ));
+                }
+                Some(DecideApprovalOutcome::ExactAmount { .. }) | None => preview_task()?,
+            };
+            let report = simulate_approve_task(
                 deps,
                 &mut task,
                 &existing,
                 &mut revision,
-                BridgeWriteStep::Approve,
                 &payer,
-                None,
                 now,
             )?;
             return Ok(report);
@@ -3204,15 +3499,43 @@ fn run_approve(
         BridgeExecutionMode::Execute(digest) => digest,
     };
     let (mut revision, existing) = ensure_record(deps, initial, now)?;
-    execute_step(
-        deps,
-        &existing,
-        &mut revision,
-        BridgeWriteStep::Approve,
-        &payer,
-        mode,
-        now,
-    )
+    let replaceable = step_preview_replaceable(deps, &existing, BridgeWriteStep::Approve, now);
+    match ApproveTask::new()
+        .run(ApproveInput::Gate {
+            record: &existing,
+            step_account: &payer,
+            digest: mode,
+            replaceable,
+        })
+        .into_gate_task()?
+    {
+        ApproveGateTask::Execute(task) => execute_task_with_ops(
+            deps,
+            task,
+            &existing,
+            &mut revision,
+            &payer,
+            mode,
+            now,
+            &ApproveStepOps,
+        ),
+        ApproveGateTask::Reissue(mut task) => {
+            let fresh = simulate_approve_task(
+                deps,
+                &mut task,
+                &existing,
+                &mut revision,
+                &payer,
+                now,
+            )?;
+            ApproveTask::new()
+                .run(ApproveInput::ReissueReport {
+                    fresh,
+                    old_digest: mode,
+                })
+                .into_report()
+        }
+    }
 }
 
 fn run_burn(
@@ -3308,12 +3631,11 @@ fn run_burn(
                     "burn simulation prerequisites are not complete",
                 )
             })?;
-            let report = simulate_task(
+            let report = simulate_burn_task(
                 deps,
                 &mut task,
                 &existing,
                 &mut revision,
-                BridgeWriteStep::Burn,
                 &payer,
                 Some(message_id),
                 now,
@@ -3322,14 +3644,14 @@ fn run_burn(
         }
         BridgeExecutionMode::Execute(digest) => {
             let (mut revision, existing) = ensure_record(deps, initial, now)?;
-            execute_step(
+            execute_step_with_ops(
                 deps,
                 &existing,
                 &mut revision,
-                BridgeWriteStep::Burn,
                 &payer,
                 digest,
                 now,
+                &BurnStepOps,
             )
         }
     }
@@ -3408,26 +3730,25 @@ fn run_receive(
                     "receive prerequisites are not complete",
                 )
             })?;
-            let report = simulate_task(
+            let report = simulate_receive_task(
                 deps,
                 &mut task,
                 &record,
                 &mut revision,
-                BridgeWriteStep::Receive,
                 &payer,
                 Some(effective_message),
                 now,
             )?;
             Ok(report)
         }
-        BridgeExecutionMode::Execute(digest) => execute_step(
+        BridgeExecutionMode::Execute(digest) => execute_step_with_ops(
             deps,
             &record,
             &mut revision,
-            BridgeWriteStep::Receive,
             &payer,
             digest,
             now,
+            &ReceiveStepOps,
         ),
     }
 }

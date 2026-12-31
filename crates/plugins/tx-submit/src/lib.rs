@@ -158,10 +158,12 @@ pub use position::PositionRpcTask;
 pub mod task;
 
 pub use task::{
-    QuoteFeeOutcome, QuoteFeeRequest, QuoteFeeTask, QuoteRentOutcome, QuoteRentRequest,
-    QuoteRentTask, ReadBlockhashOutcome, ReadBlockhashRequest, ReadBlockhashTask, SimulateOutcome,
-    SimulateRequest, SimulateTask, SimulationDiagnostic, TxSubmitOutcome, TxSubmitResultClass,
-    quote_fee_flow, quote_rent_flow, read_blockhash_flow, simulate_flow, tx_submit_flow,
+    QuerySignatureOutcome, QuerySignatureTask, QuoteFeeOutcome, QuoteFeeRequest, QuoteFeeTask,
+    QuoteRentOutcome, QuoteRentRequest, QuoteRentTask, ReadBlockhashOutcome, ReadBlockhashRequest,
+    ReadBlockhashTask, SendFrozenOutcome, SendFrozenTask, SimulateOutcome, SimulateRequest,
+    SimulateTask, SimulationDiagnostic, TxSubmitOutcome, TxSubmitResultClass, query_signature_flow,
+    quote_fee_flow, quote_rent_flow, read_blockhash_flow, send_frozen_flow, simulate_flow,
+    tx_submit_flow,
 };
 
 /// T1 task-contract kind bindings for Host wiring.
