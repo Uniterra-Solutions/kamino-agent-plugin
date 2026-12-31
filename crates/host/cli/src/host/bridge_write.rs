@@ -13,9 +13,9 @@ use uniclaviger_cctp::{
 };
 use uniclaviger_component_bridge_transfer::task::ClaimStepPreviewAnswer;
 use uniclaviger_component_bridge_transfer::{
-    ApproveGateTask, ApproveInput, ApproveTask, BridgeExecutionAuthority, BridgeRequestMode,
-    BridgeResumePlan, BridgeTaskRequirement, BridgeTaskStep, BridgeTransferTask,
-    BurnAllowanceDecision, BurnGateTask, BurnInput, BurnTask,
+    ApproveGateTask, ApproveInput, ApproveTask, BridgeTaskRequirement, BridgeTaskStep,
+    BridgeTransferTask, BurnAllowanceDecision, BurnGateTask, BurnInput, BurnTask,
+    ReceiveGateTask, ReceiveInput, ReceiveTask,
 };
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::contracts::ProcessResult;
@@ -2252,7 +2252,6 @@ fn evm_confirmed_burn_facts(
 
 trait StepExecutionOps {
     fn step(&self) -> BridgeWriteStep;
-    fn step_record<'a>(&self, record: &'a BridgeTransferRecord) -> &'a BridgeStepRecord;
     fn resimulation_message_id(
         &self,
         deps: &BridgeDependencies<'_>,
@@ -2287,15 +2286,6 @@ trait StepExecutionOps {
         task: &BridgeTransferTask,
         tx: &BridgeTransactionIdentity,
     ) -> StatusObservation;
-    fn simulate_reissue(
-        &self,
-        deps: &BridgeDependencies<'_>,
-        task: &mut BridgeTransferTask,
-        existing: &BridgeTransferRecord,
-        revision: &mut Revision,
-        step_account: &ChainAccountAddress,
-        now: Timestamp,
-    ) -> Result<BridgeReport, BridgeError>;
 }
 
 struct ApproveStepOps;
@@ -2303,10 +2293,6 @@ struct ApproveStepOps;
 impl StepExecutionOps for ApproveStepOps {
     fn step(&self) -> BridgeWriteStep {
         BridgeWriteStep::Approve
-    }
-
-    fn step_record<'a>(&self, record: &'a BridgeTransferRecord) -> &'a BridgeStepRecord {
-        record.approve()
     }
 
     fn resimulation_message_id(
@@ -2356,18 +2342,6 @@ impl StepExecutionOps for ApproveStepOps {
     ) -> StatusObservation {
         poll_step_status(deps, task.record(), tx, false)
     }
-
-    fn simulate_reissue(
-        &self,
-        deps: &BridgeDependencies<'_>,
-        task: &mut BridgeTransferTask,
-        existing: &BridgeTransferRecord,
-        revision: &mut Revision,
-        step_account: &ChainAccountAddress,
-        now: Timestamp,
-    ) -> Result<BridgeReport, BridgeError> {
-        simulate_approve_task(deps, task, existing, revision, step_account, now)
-    }
 }
 
 struct BurnStepOps;
@@ -2375,10 +2349,6 @@ struct BurnStepOps;
 impl StepExecutionOps for BurnStepOps {
     fn step(&self) -> BridgeWriteStep {
         BridgeWriteStep::Burn
-    }
-
-    fn step_record<'a>(&self, record: &'a BridgeTransferRecord) -> &'a BridgeStepRecord {
-        record.burn()
     }
 
     fn resimulation_message_id(
@@ -2446,32 +2416,6 @@ impl StepExecutionOps for BurnStepOps {
     ) -> StatusObservation {
         poll_step_status(deps, task.record(), tx, true)
     }
-
-    fn simulate_reissue(
-        &self,
-        deps: &BridgeDependencies<'_>,
-        task: &mut BridgeTransferTask,
-        existing: &BridgeTransferRecord,
-        revision: &mut Revision,
-        step_account: &ChainAccountAddress,
-        now: Timestamp,
-    ) -> Result<BridgeReport, BridgeError> {
-        let message_id = Some(RuntimeNow::simulated_burn_message_id(
-            existing.transfer_id(),
-            existing.amount(),
-            existing.mode(),
-            existing.fee_bound(),
-        ));
-        simulate_burn_task(
-            deps,
-            task,
-            existing,
-            revision,
-            step_account,
-            message_id,
-            now,
-        )
-    }
 }
 
 struct ReceiveStepOps;
@@ -2479,10 +2423,6 @@ struct ReceiveStepOps;
 impl StepExecutionOps for ReceiveStepOps {
     fn step(&self) -> BridgeWriteStep {
         BridgeWriteStep::Receive
-    }
-
-    fn step_record<'a>(&self, record: &'a BridgeTransferRecord) -> &'a BridgeStepRecord {
-        record.receive()
     }
 
     fn resimulation_message_id(
@@ -2547,27 +2487,6 @@ impl StepExecutionOps for ReceiveStepOps {
         tx: &BridgeTransactionIdentity,
     ) -> StatusObservation {
         poll_step_status(deps, task.record(), tx, false)
-    }
-
-    fn simulate_reissue(
-        &self,
-        deps: &BridgeDependencies<'_>,
-        task: &mut BridgeTransferTask,
-        existing: &BridgeTransferRecord,
-        revision: &mut Revision,
-        step_account: &ChainAccountAddress,
-        now: Timestamp,
-    ) -> Result<BridgeReport, BridgeError> {
-        let message_id = resolved_effective_message_id(existing);
-        simulate_receive_task(
-            deps,
-            task,
-            existing,
-            revision,
-            step_account,
-            message_id,
-            now,
-        )
     }
 }
 
@@ -2745,58 +2664,15 @@ fn poll_step_status(
     }
 }
 
-fn execute_step_with_ops<O: StepExecutionOps>(
+fn execute_receive_task(
     deps: &mut BridgeDependencies<'_>,
+    task: BridgeTransferTask,
     existing: &BridgeTransferRecord,
     revision: &mut Revision,
     step_account: &ChainAccountAddress,
     digest: BridgeDigest,
     now: Timestamp,
-    ops: &O,
 ) -> Result<BridgeReport, BridgeError> {
-    let step_record = ops.step_record(existing);
-    let stale_pointer = step_record.state() == BridgeStepState::Simulated
-        && step_record
-            .current_preview_digest()
-            .is_some_and(|current| current != digest);
-    if stale_pointer && ensure_step_preview_replaceable(deps, existing, ops.step(), now).is_ok() {
-        // Execute with an old digest: re-read and re-simulate within this
-        // controlled flow, persist the fresh immutable preview and CAS-move
-        // the current pointer, then stop with needs-preview. The new preview
-        // is not user consent: this invocation never signs or broadcasts.
-        let mut task = BridgeTransferTask::new(
-            existing.clone(),
-            ops.step(),
-            step_account.clone(),
-            BridgeRequestMode::Simulate,
-            BridgeExecutionAuthority::Disabled,
-        )
-        .map_err(|error| {
-            bridge_error(
-                error.code(),
-                error.stage(),
-                error.retryable(),
-                "the transfer step cannot be re-simulated from this record",
-            )
-        })?;
-        let fresh = ops.simulate_reissue(deps, &mut task, existing, revision, step_account, now)?;
-        return BridgeTransferTask::reissued_preview_report(fresh, digest);
-    }
-    let task = BridgeTransferTask::new(
-        existing.clone(),
-        ops.step(),
-        step_account.clone(),
-        BridgeRequestMode::Execute(digest),
-        BridgeExecutionAuthority::ExplicitlyAuthorized,
-    )
-    .map_err(|error| {
-        bridge_error(
-            error.code(),
-            error.stage(),
-            error.retryable(),
-            "execution requires an explicitly simulated preview",
-        )
-    })?;
     execute_task_with_ops(
         deps,
         task,
@@ -2805,7 +2681,7 @@ fn execute_step_with_ops<O: StepExecutionOps>(
         step_account,
         digest,
         now,
-        ops,
+        &ReceiveStepOps,
         false,
     )
 }
@@ -3624,58 +3500,23 @@ fn run_receive(
                 )
             },
         )?;
-    if record.route().destination() != destination {
-        return Err(bridge_error(
-            BridgeErrorCode::WrongChain,
-            BridgeStage::Receive,
-            false,
-            "receive destination must match the transfer route destination",
-        ));
-    }
-    if payer.chain() != destination {
-        return Err(bridge_error(
-            BridgeErrorCode::WrongChain,
-            BridgeStage::Receive,
-            false,
-            "receive payer must be on the destination chain",
-        ));
-    }
-    let recorded_message = record.message_id().ok_or_else(|| {
-        bridge_error(
-            BridgeErrorCode::DestinationProofMissing,
-            BridgeStage::Receive,
-            false,
-            "receive requires a confirmed source burn message identity",
-        )
-    })?;
-    let effective_message = resolved_effective_message_id(&record).unwrap_or(recorded_message);
-    if let Some(selected) = message_id {
-        if selected != recorded_message && selected != effective_message {
-            return Err(bridge_error(
-                BridgeErrorCode::MessageMismatch,
-                BridgeStage::Receive,
-                false,
-                "message-id must match the effective recorded transfer message",
-            ));
-        }
-    }
+    let intent = ReceiveTask::new()
+        .run(ReceiveInput::Intent {
+            record: &record,
+            destination,
+            payer: &payer,
+            message_id,
+        })
+        .into_intent()?;
+    let effective_message = intent.effective_message_id();
     match parsed.execution() {
         BridgeExecutionMode::Simulate => {
-            let mut task = BridgeTransferTask::new(
-                record.clone(),
-                BridgeWriteStep::Receive,
-                payer.clone(),
-                BridgeRequestMode::Simulate,
-                BridgeExecutionAuthority::Disabled,
-            )
-            .map_err(|error| {
-                bridge_error(
-                    error.code(),
-                    error.stage(),
-                    error.retryable(),
-                    "receive prerequisites are not complete",
-                )
-            })?;
+            let mut task = ReceiveTask::new()
+                .run(ReceiveInput::Preview {
+                    record: &record,
+                    step_account: &payer,
+                })
+                .into_preview_task()?;
             let report = simulate_receive_task(
                 deps,
                 &mut task,
@@ -3687,15 +3528,46 @@ fn run_receive(
             )?;
             Ok(report)
         }
-        BridgeExecutionMode::Execute(digest) => execute_step_with_ops(
-            deps,
-            &record,
-            &mut revision,
-            &payer,
-            digest,
-            now,
-            &ReceiveStepOps,
-        ),
+        BridgeExecutionMode::Execute(digest) => {
+            let replaceable =
+                step_preview_replaceable(deps, &record, BridgeWriteStep::Receive, now);
+            match ReceiveTask::new()
+                .run(ReceiveInput::Gate {
+                    record: &record,
+                    step_account: &payer,
+                    digest,
+                    replaceable,
+                })
+                .into_gate_task()?
+            {
+                ReceiveGateTask::Execute(task) => execute_receive_task(
+                    deps,
+                    task,
+                    &record,
+                    &mut revision,
+                    &payer,
+                    digest,
+                    now,
+                ),
+                ReceiveGateTask::Reissue(mut task) => {
+                    let fresh = simulate_receive_task(
+                        deps,
+                        &mut task,
+                        &record,
+                        &mut revision,
+                        &payer,
+                        Some(effective_message),
+                        now,
+                    )?;
+                    ReceiveTask::new()
+                        .run(ReceiveInput::ReissueReport {
+                            fresh,
+                            old_digest: digest,
+                        })
+                        .into_report()
+                }
+            }
+        }
     }
 }
 

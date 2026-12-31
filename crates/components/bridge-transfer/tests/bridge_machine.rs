@@ -18,11 +18,12 @@ use uniclaviger_component_bridge_transfer::{
     QuoteTransferInput, QuoteTransferOutcome, QuoteTransferStep, QuoteTransferTask,
     StepDigestInput, StepDigestTask, approve_flow, bridge_attestation_flow,
     bridge_step_execution_flow, bridge_step_simulation_flow, burn_flow, check_protocol_amount_flow,
-    list_routes_flow, prepare_transfer_flow, quote_transfer_flow, resolve_evidence_flow,
+    list_routes_flow, prepare_transfer_flow, quote_transfer_flow, receive_flow, resolve_evidence_flow,
     step_digest_flow,
 };
 use uniclaviger_component_bridge_transfer::{
-    BurnAllowanceDecision, BurnGateTask, BurnInput, BurnTask,
+    BurnAllowanceDecision, BurnGateTask, BurnInput, BurnTask, ReceiveGateTask, ReceiveInput,
+    ReceiveOutcome, ReceiveTask,
 };
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::shapes::{MintId, RequestId, Revision, Slot, Timestamp, WalletAddress};
@@ -599,6 +600,7 @@ fn every_machine_has_full_cells_and_bounded_reachable_paths() {
         &step_digest_flow::SPEC,
         &approve_flow::SPEC,
         &burn_flow::SPEC,
+        &receive_flow::SPEC,
         &bridge_step_simulation_flow::SPEC,
         &bridge_step_execution_flow::SPEC,
         &bridge_attestation_flow::SPEC,
@@ -880,6 +882,45 @@ fn every_machine_has_full_cells_and_bounded_reachable_paths() {
     );
     assert_eq!(
         burn_flow::State::Classifying.step(burn_flow::Event::Begin),
+        None
+    );
+
+    assert_eq!(
+        bounded_walk(
+            receive_flow::Event::ALL,
+            receive_flow::State::Requested,
+            3,
+            &|state, event| state.step(event),
+        ),
+        receive_flow::Event::ALL.len().pow(3)
+    );
+    for terminal in [
+        receive_flow::State::Intent,
+        receive_flow::State::Preview,
+        receive_flow::State::Execute,
+        receive_flow::State::Reissue,
+        receive_flow::State::Report,
+        receive_flow::State::Refused,
+    ] {
+        for event in receive_flow::Event::ALL {
+            assert_eq!(terminal.step(*event), None);
+        }
+    }
+    assert_eq!(
+        reachable_count(
+            receive_flow::State::Requested,
+            receive_flow::State::ALL,
+            receive_flow::Event::ALL,
+            |state, event| state.step(event),
+        ),
+        receive_flow::State::ALL.len()
+    );
+    assert_eq!(
+        receive_flow::State::Requested.step(receive_flow::Event::Intent),
+        None
+    );
+    assert_eq!(
+        receive_flow::State::Classifying.step(receive_flow::Event::Begin),
         None
     );
 
@@ -4185,4 +4226,154 @@ fn burn_operation_owns_intent_allowance_gate_and_reissue_report() {
         BridgeErrorCode::ConfirmationDigestMismatch
     );
     assert_eq!(reissued.next_step(), Some(BridgeNextStep::Burn));
+}
+
+#[test]
+fn receive_operation_owns_intent_gate_and_reissue_report() {
+    let task = ReceiveTask::new();
+    let route = eth_to_sol();
+    let base = burn_confirmed_record(route);
+    let payer = step_account(route, BridgeWriteStep::Receive);
+    let intent = task
+        .run(ReceiveInput::Intent {
+            record: &base,
+            destination: route.destination(),
+            payer: &payer,
+            message_id: None,
+        })
+        .into_intent()
+        .unwrap();
+    assert_eq!(intent.effective_message_id(), message_id(3));
+
+    let selected = task
+        .run(ReceiveInput::Intent {
+            record: &base,
+            destination: route.destination(),
+            payer: &payer,
+            message_id: Some(message_id(3)),
+        })
+        .into_intent()
+        .unwrap();
+    assert_eq!(selected.effective_message_id(), message_id(3));
+
+    let wrong_destination = task.run(ReceiveInput::Intent {
+        record: &base,
+        destination: route.source(),
+        payer: &payer,
+        message_id: None,
+    });
+    assert_eq!(wrong_destination.terminal_state(), receive_flow::State::Refused);
+    let error = wrong_destination.into_intent().unwrap_err();
+    assert_eq!(error.code(), BridgeErrorCode::WrongChain);
+    assert_eq!(error.stage(), BridgeStage::Receive);
+
+    let wrong_payer = task.run(ReceiveInput::Intent {
+        record: &base,
+        destination: route.destination(),
+        payer: &base.payer(),
+        message_id: None,
+    });
+    let error = wrong_payer.into_intent().unwrap_err();
+    assert_eq!(error.code(), BridgeErrorCode::WrongChain);
+
+    let wrong_message = task.run(ReceiveInput::Intent {
+        record: &base,
+        destination: route.destination(),
+        payer: &payer,
+        message_id: Some(message_id(9)),
+    });
+    assert_eq!(wrong_message.terminal_state(), receive_flow::State::Refused);
+    let error = wrong_message.into_intent().unwrap_err();
+    assert_eq!(error.code(), BridgeErrorCode::MessageMismatch);
+
+    let preview = task
+        .run(ReceiveInput::Preview {
+            record: &base,
+            step_account: &payer,
+        })
+        .into_preview_task()
+        .unwrap();
+    assert_eq!(preview.step_kind(), BridgeWriteStep::Receive);
+    assert_eq!(preview.request_mode(), BridgeRequestMode::Simulate);
+
+    let digest = BridgeDigest::from_bytes([7; 32]);
+    let execute = task
+        .run(ReceiveInput::Gate {
+            record: &base,
+            step_account: &payer,
+            digest,
+            replaceable: false,
+        })
+        .into_gate_task()
+        .unwrap();
+    match execute {
+        ReceiveGateTask::Execute(task) => {
+            assert_eq!(task.step_kind(), BridgeWriteStep::Receive);
+            assert_eq!(task.request_mode(), BridgeRequestMode::Execute(digest));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+
+    let simulated = receive_simulated_record(route, BridgeDigest::from_bytes([8; 32]));
+    let reissue = task
+        .run(ReceiveInput::Gate {
+            record: &simulated,
+            step_account: &payer,
+            digest,
+            replaceable: true,
+        })
+        .into_gate_task()
+        .unwrap();
+    match reissue {
+        ReceiveGateTask::Reissue(task) => {
+            assert_eq!(task.request_mode(), BridgeRequestMode::Simulate);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+
+    let fresh = BridgeReport::new(
+        BridgeCommand::Receive,
+        BridgeStepResult::Simulated,
+        SubmittedState::False,
+        BridgeTransferStatus::ReceiveSimulated,
+        Some(base.transfer_id().clone()),
+        Some(route),
+        Some(base.mode()),
+        Some(base.amount()),
+        None,
+        Some(tx_for(route.source(), 0x21)),
+        None,
+        Some(message_id(3)),
+        None,
+        Some(digest),
+        Some(Timestamp::from_millis(TIME + 300_000)),
+        Some(BridgeNextStep::Receive),
+        None,
+        Vec::new(),
+        vec![
+            BridgeFieldReason::new("quote", "not present for this result").unwrap(),
+            BridgeFieldReason::new("destinationTx", "not present for this result").unwrap(),
+            BridgeFieldReason::new("attestation", "not present for this result").unwrap(),
+        ],
+        Timestamp::from_millis(TIME),
+    )
+    .unwrap();
+    let reissued = task
+        .run(ReceiveInput::ReissueReport {
+            fresh,
+            old_digest: digest,
+        })
+        .into_report()
+        .unwrap();
+    assert_eq!(reissued.step_result(), BridgeStepResult::NeedsPreview);
+    assert_eq!(reissued.submitted(), SubmittedState::False);
+    assert_eq!(
+        reissued.error().unwrap().code(),
+        BridgeErrorCode::ConfirmationDigestMismatch
+    );
+    assert_eq!(reissued.next_step(), Some(BridgeNextStep::Receive));
+
+    // Wrong conversion answers are contract violations, not fabricated outcomes.
+    let outcome = ReceiveOutcome::Intent(intent);
+    assert!(outcome.into_preview_task().is_err());
 }

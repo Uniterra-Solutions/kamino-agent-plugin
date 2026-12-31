@@ -65,6 +65,7 @@ pub use status::{
 pub use task::{
     ApproveGateTask, ApproveInput, ApproveOutcome, ApproveTask, BridgeTaskRequirement,
     BridgeTaskStep, BridgeTransferTask, BurnAllowanceDecision, BurnExecutionTask, BurnGateTask,
-    BurnInput, BurnOutcome, BurnTask, approve_flow, bridge_step_execution_flow,
-    bridge_step_simulation_flow, burn_flow,
+    BurnInput, BurnOutcome, BurnTask, ReceiveGateTask, ReceiveInput, ReceiveIntent, ReceiveOutcome,
+    ReceiveTask, approve_flow, bridge_step_execution_flow, bridge_step_simulation_flow, burn_flow,
+    receive_flow,
 };
