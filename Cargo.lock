@@ -1104,6 +1104,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "uniclaviger-component-task-contract",
+ "uniclaviger-component-write-transaction",
  "uniclaviger-data",
  "uniclaviger-kernel",
  "uniclaviger-openssl-signer",

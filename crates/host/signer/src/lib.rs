@@ -20,12 +20,16 @@ mod server;
 
 pub use engine::{
     AuditEvent, DEFAULT_COOLDOWN_SECS, DEFAULT_IDLE_TIMEOUT_SECS, DEFAULT_MAX_FRAME_BYTES,
-    DEFAULT_MAX_UNLOCK_ATTEMPTS, DEFAULT_SOCKET_TIMEOUT_SECS, LockInput, LockOutcome, LockReason,
-    LockTarget, LockTask, MAX_COOLDOWN_SECS, MAX_IDLE_TIMEOUT_SECS, MAX_MAX_FRAME_BYTES,
-    MAX_MAX_UNLOCK_ATTEMPTS, MAX_SOCKET_TIMEOUT_SECS, MIN_COOLDOWN_SECS, MIN_IDLE_TIMEOUT_SECS,
-    MIN_MAX_FRAME_BYTES, MIN_MAX_UNLOCK_ATTEMPTS, MIN_SOCKET_TIMEOUT_SECS, SignerEngine,
-    SignerHostConfig, StatusInput, StatusOutcome, StatusTarget, StatusTask, UnlockInput,
-    UnlockOutcome, UnlockTask, lock_flow, status_flow, unlock_flow,
+    DEFAULT_MAX_UNLOCK_ATTEMPTS, DEFAULT_SOCKET_TIMEOUT_SECS, GetIdentityV1Input,
+    GetIdentityV1Outcome, GetIdentityV1Task, GetIdentityV2Input, GetIdentityV2Outcome,
+    GetIdentityV2Task, LockInput, LockOutcome, LockReason, LockTarget, LockTask,
+    MAX_COOLDOWN_SECS, MAX_IDLE_TIMEOUT_SECS, MAX_MAX_FRAME_BYTES, MAX_MAX_UNLOCK_ATTEMPTS,
+    MAX_SOCKET_TIMEOUT_SECS, MIN_COOLDOWN_SECS, MIN_IDLE_TIMEOUT_SECS, MIN_MAX_FRAME_BYTES,
+    MIN_MAX_UNLOCK_ATTEMPTS, MIN_SOCKET_TIMEOUT_SECS, SignChannel, SignMessageV1Input,
+    SignMessageV1Outcome, SignMessageV1Task, SignMessageV2Input, SignMessageV2Outcome,
+    SignMessageV2Task, SignerEngine, SignerHostConfig, StatusInput, StatusOutcome, StatusTarget,
+    StatusTask, UnlockInput, UnlockOutcome, UnlockTask, get_identity_v1_flow, get_identity_v2_flow,
+    lock_flow, sign_message_v1_flow, sign_message_v2_flow, status_flow, unlock_flow,
 };
 pub use server::{
     CONTROL_FRAME_VERSION, CONTROL_FRAME_VERSION_V2, CONTROL_MAX_FRAME_BYTES, LockCommandOutcome,

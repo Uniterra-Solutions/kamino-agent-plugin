@@ -17,10 +17,11 @@ use openssl::pkey::{PKey, Private};
 use openssl::symm::Cipher;
 use uniclaviger_data::signer::{EvmAddress, EvmPublicKey, EvmSignature};
 use uniclaviger_data::write::{MessageDigest, SignerPublicKey, WriteErrorCode};
+use uniclaviger_kernel::validate_machine;
 use uniclaviger_openssl_signer::{
     InspectKeyTask, KeyFileSnapshot, MIN_OPENSSL_NUMBER, PassphraseBytes, ProbeInput, ProbeTask,
-    UnlockPrimaryTask, UnlockSecondaryTask, UnlockedEvmKey, UnlockedKey,
-    evm_address_from_public_key, sign_evm_digest, verify_evm_digest,
+    SignDigestOutcome, SignDigestTask, UnlockPrimaryTask, UnlockSecondaryTask, UnlockedEvmKey,
+    UnlockedKey, evm_address_from_public_key, sign_digest_flow, verify_evm_digest,
 };
 
 fn unlock_primary(
@@ -256,7 +257,7 @@ fn known_public_vector_address_and_signature_verify() {
     assert_eq!(unlocked.public_key(), &public_key);
     assert_eq!(unlocked.address(), &address);
 
-    let signed = sign_evm_digest(&unlocked, &digest).unwrap();
+    let signed = SignDigestTask::new().sign(&unlocked, &digest).into_result().unwrap();
     verify_evm_digest(&public_key, &address, &digest, &signed).unwrap();
     verify_with_independent_openssl(&public_key, &digest, &signed);
 
@@ -285,7 +286,7 @@ fn correct_passphrase_unlocks_evm_signs_verifies_and_zeroizes() {
     assert!(!format!("{unlocked:?}").contains("PRIVATE KEY"));
 
     let digest = MessageDigest::from_bytes([0x5a; 32]);
-    let signature = sign_evm_digest(&unlocked, &digest).unwrap();
+    let signature = SignDigestTask::new().sign(&unlocked, &digest).into_result().unwrap();
     assert!(matches!(signature.v(), 27 | 28));
     assert_eq!(signature.bytes().len(), 65);
     verify_evm_digest(&key.public_key, &key.address, &digest, &signature).unwrap();
@@ -293,7 +294,7 @@ fn correct_passphrase_unlocks_evm_signs_verifies_and_zeroizes() {
 
     // A second independent signature over the same digest is also valid and
     // canonical low-S.
-    let second = sign_evm_digest(&unlocked, &digest).unwrap();
+    let second = SignDigestTask::new().sign(&unlocked, &digest).into_result().unwrap();
     verify_evm_digest(&key.public_key, &key.address, &digest, &second).unwrap();
     verify_with_independent_openssl(&key.public_key, &digest, &second);
 
@@ -602,5 +603,19 @@ fn probe_reports_secp256k1_and_ed25519_behaviour_is_unchanged() {
     assert_eq!(
         probe(ProbeInput::with_algorithms(MIN_OPENSSL_NUMBER, false, true)).err(),
         Some(WriteErrorCode::OpenSslUnsupported)
+    );
+    assert_eq!(validate_machine(&sign_digest_flow::SPEC), Ok(()));
+    assert!(sign_digest_flow::SPEC.open.is_empty());
+    assert_eq!(
+        sign_digest_flow::State::Requested.step(sign_digest_flow::Event::Signed),
+        None
+    );
+    assert_eq!(
+        sign_digest_flow::State::Signing.step(sign_digest_flow::Event::Start),
+        None
+    );
+    assert_eq!(
+        SignDigestOutcome::Rejected(WriteErrorCode::SignerDenied).terminal_state(),
+        sign_digest_flow::State::Rejected
     );
 }

@@ -17,16 +17,20 @@ use std::path::PathBuf;
 use sha2::{Digest, Sha256};
 use uniclaviger_data::bridge::{BridgeTransferId, BridgeWriteStep};
 use uniclaviger_data::shapes::{Network, RequestId};
+use uniclaviger_component_write_transaction::{
+    AuthorizeSignatureInput, AuthorizeSignatureOutcome, AuthorizeSignatureTask, MatchIdentityInput,
+    MatchIdentityOutcome, MatchIdentityTask,
+};
 use uniclaviger_data::signer::{
     EvmAddress, EvmPublicKey, SIGNER_EVENT_ACCOUNT_CAPABILITY_TTL_MS, SIGNER_PROTOCOL_VERSION,
     SIGNER_PROTOCOL_VERSION_V2, SignMessageRequest, SignMessageRequestV2, SignatureScheme,
     SignedMessage, SignedMessageV2, SignerAllocateEventAccountRequest, SignerCapability,
     SignerChain, SignerEventAccountAllocation, SignerEventAccountCapability,
     SignerEventAccountHandle, SignerEventAccountRetirement, SignerEventAccountSignature,
-    SignerIdentity, SignerIdentityV2, SignerKeySlot, SignerProtocolError, SignerProvider,
-    SignerResponse, SignerResponseV2, SignerRetireEventAccountRequest,
-    SignerSignEventAccountRequest, SignerSignature, SignerSlotIdentity, SignerSlotPublicIdentity,
-    SignerState,
+    SignerGetIdentityRequestV2, SignerIdentity, SignerIdentityV2, SignerKeySlot,
+    SignerProtocolError, SignerProvider, SignerResponseV2,
+    SignerRetireEventAccountRequest, SignerSignEventAccountRequest, SignerSignature,
+    SignerSlotIdentity, SignerSlotPublicIdentity, SignerState,
 };
 use uniclaviger_data::write::{
     MAX_TRANSACTION_BYTES, MessageDigest, SignerPublicKey, SignerSocketPath, WriteErrorCode,
@@ -34,10 +38,10 @@ use uniclaviger_data::write::{
 use uniclaviger_kernel::machine;
 use uniclaviger_openssl_signer::{
     DestroyKeyInput, DestroyKeyTask, EphemeralEventKey, InspectKeyTask, KeyFileSnapshot,
-    OpenSslCapabilities, PassphraseBytes, ProbeInput, ProbeTask, UnlockPrimaryOutcome,
+    OpenSslCapabilities, PassphraseBytes, ProbeInput, ProbeTask, SignDigestOutcome,
+    SignDigestTask, SignMessageOutcome, SignMessageTask, UnlockPrimaryOutcome,
     UnlockPrimaryTask, UnlockSecondaryOutcome, UnlockSecondaryTask, UnlockedEvmKey, UnlockedKey,
-    generate_event_account_key, sign_event_account_message, sign_evm_digest, sign_message,
-    verify_message,
+    generate_event_account_key, sign_event_account_message, verify_message,
 };
 
 use crate::host_internal::RuntimeHandles;
@@ -1091,7 +1095,7 @@ impl StatusTask {
         state = state
             .step(status_flow::Event::Start)
             .expect("status_flow accepts Start from Requested");
-        match engine.slot_identity(slot) {
+        match engine.configured_slot_identity(slot) {
             Ok(identity) => {
                 let terminal = state
                     .step(status_flow::Event::Resolved)
@@ -1105,6 +1109,824 @@ impl StatusTask {
                     .expect("status_flow declares SlotUnavailable");
                 debug_assert_eq!(terminal, status_flow::State::Unavailable);
                 StatusOutcome::Unavailable
+            }
+        }
+    }
+}
+
+/// Channel on which a sign request arrived. The sign socket carries only
+/// signature operations; control frames never enter these operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignChannel {
+    SignSocket,
+    ControlSocket,
+}
+
+machine! {
+    /// GetIdentityV1 operation: validate the sign channel and frozen v1 frame
+    /// version, then answer only the public Solana Ed25519 identity. Every
+    /// other cell is an explicit reject returning `None`.
+    pub get_identity_v1_flow {
+        initial: Requested;
+        states { Requested, Resolving }
+        terminal { Identity, Rejected }
+        events { Start, InvalidChannel, InvalidVersion, Resolved, Unavailable }
+        open {}
+        transitions {
+            Requested {
+                Start => Resolving,
+                InvalidChannel => Rejected,
+                InvalidVersion => Rejected,
+            }
+            Resolving {
+                Resolved => Identity,
+                Unavailable => Rejected,
+            }
+        }
+        reject {
+            Requested { Resolved, Unavailable }
+            Resolving { Start, InvalidChannel, InvalidVersion }
+        }
+    }
+}
+
+/// Input to the single v1 `GetIdentity` operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GetIdentityV1Input {
+    pub channel: SignChannel,
+    pub frame_version: u16,
+}
+
+/// Typed answer of the single v1 `GetIdentity` operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GetIdentityV1Outcome {
+    Identity(SignerIdentity),
+    Rejected(WriteErrorCode),
+}
+
+impl GetIdentityV1Outcome {
+    pub fn terminal_state(&self) -> get_identity_v1_flow::State {
+        match self {
+            Self::Identity(_) => get_identity_v1_flow::State::Identity,
+            Self::Rejected(_) => get_identity_v1_flow::State::Rejected,
+        }
+    }
+}
+
+/// The single public v1 `GetIdentity` operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct GetIdentityV1Task;
+
+impl GetIdentityV1Task {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn get_identity(
+        &self,
+        engine: &SignerEngine,
+        input: GetIdentityV1Input,
+    ) -> GetIdentityV1Outcome {
+        let mut state = get_identity_v1_flow::State::Requested;
+        if input.channel != SignChannel::SignSocket {
+            let terminal = state
+                .step(get_identity_v1_flow::Event::InvalidChannel)
+                .expect("get_identity_v1_flow declares InvalidChannel");
+            debug_assert_eq!(terminal, get_identity_v1_flow::State::Rejected);
+            return GetIdentityV1Outcome::Rejected(WriteErrorCode::ContractViolation);
+        }
+        if input.frame_version != SIGNER_PROTOCOL_VERSION {
+            let terminal = state
+                .step(get_identity_v1_flow::Event::InvalidVersion)
+                .expect("get_identity_v1_flow declares InvalidVersion");
+            debug_assert_eq!(terminal, get_identity_v1_flow::State::Rejected);
+            return GetIdentityV1Outcome::Rejected(WriteErrorCode::ContractViolation);
+        }
+        state = state
+            .step(get_identity_v1_flow::Event::Start)
+            .expect("get_identity_v1_flow accepts Start from Requested");
+        match engine.v1_identity() {
+            Ok(identity) => {
+                let terminal = state
+                    .step(get_identity_v1_flow::Event::Resolved)
+                    .expect("get_identity_v1_flow declares Resolved");
+                debug_assert_eq!(terminal, get_identity_v1_flow::State::Identity);
+                GetIdentityV1Outcome::Identity(identity)
+            }
+            Err(code) => {
+                let terminal = state
+                    .step(get_identity_v1_flow::Event::Unavailable)
+                    .expect("get_identity_v1_flow declares Unavailable");
+                debug_assert_eq!(terminal, get_identity_v1_flow::State::Rejected);
+                GetIdentityV1Outcome::Rejected(code)
+            }
+        }
+    }
+}
+
+machine! {
+    /// GetIdentityV2 operation: validate the sign channel, v2 frame/request
+    /// version and explicit slot/capability, then answer only that slot's
+    /// public identity and unlock state. Every other cell is an explicit reject
+    /// returning `None`.
+    pub get_identity_v2_flow {
+        initial: Requested;
+        states { Requested, Resolving }
+        terminal { Identity, Rejected }
+        events {
+            Start, InvalidChannel, InvalidVersion, InvalidCapability, Resolved, Unavailable
+        }
+        open {}
+        transitions {
+            Requested {
+                Start => Resolving,
+                InvalidChannel => Rejected,
+                InvalidVersion => Rejected,
+                InvalidCapability => Rejected,
+            }
+            Resolving {
+                Resolved => Identity,
+                Unavailable => Rejected,
+            }
+        }
+        reject {
+            Requested { Resolved, Unavailable }
+            Resolving { Start, InvalidChannel, InvalidVersion, InvalidCapability }
+        }
+    }
+}
+
+/// Input to the single v2 per-slot `GetIdentity` operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GetIdentityV2Input {
+    pub channel: SignChannel,
+    pub frame_version: u16,
+    pub request: SignerGetIdentityRequestV2,
+}
+
+/// Typed answer of the single v2 per-slot `GetIdentity` operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GetIdentityV2Outcome {
+    Identity(SignerSlotIdentity),
+    Rejected(SignerProtocolError),
+}
+
+impl GetIdentityV2Outcome {
+    pub fn terminal_state(&self) -> get_identity_v2_flow::State {
+        match self {
+            Self::Identity(_) => get_identity_v2_flow::State::Identity,
+            Self::Rejected(_) => get_identity_v2_flow::State::Rejected,
+        }
+    }
+}
+
+/// The single public v2 per-slot `GetIdentity` operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct GetIdentityV2Task;
+
+impl GetIdentityV2Task {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn get_identity(
+        &self,
+        engine: &SignerEngine,
+        input: GetIdentityV2Input,
+    ) -> GetIdentityV2Outcome {
+        let mut state = get_identity_v2_flow::State::Requested;
+        if input.channel != SignChannel::SignSocket {
+            let terminal = state
+                .step(get_identity_v2_flow::Event::InvalidChannel)
+                .expect("get_identity_v2_flow declares InvalidChannel");
+            debug_assert_eq!(terminal, get_identity_v2_flow::State::Rejected);
+            return GetIdentityV2Outcome::Rejected(SignerProtocolError::InvalidRequest);
+        }
+        if input.frame_version != SIGNER_PROTOCOL_VERSION_V2
+            || input.request.protocol_version() != SIGNER_PROTOCOL_VERSION_V2
+        {
+            let terminal = state
+                .step(get_identity_v2_flow::Event::InvalidVersion)
+                .expect("get_identity_v2_flow declares InvalidVersion");
+            debug_assert_eq!(terminal, get_identity_v2_flow::State::Rejected);
+            return GetIdentityV2Outcome::Rejected(
+                SignerProtocolError::UnsupportedProtocolVersion,
+            );
+        }
+        if input.request.capability() != input.request.slot().capability() {
+            let terminal = state
+                .step(get_identity_v2_flow::Event::InvalidCapability)
+                .expect("get_identity_v2_flow declares InvalidCapability from Requested");
+            debug_assert_eq!(terminal, get_identity_v2_flow::State::Rejected);
+            return GetIdentityV2Outcome::Rejected(SignerProtocolError::UnsupportedCapability);
+        }
+        state = state
+            .step(get_identity_v2_flow::Event::Start)
+            .expect("get_identity_v2_flow accepts Start from Requested");
+        match engine.configured_slot_identity(input.request.slot()) {
+            Ok(identity) => {
+                let terminal = state
+                    .step(get_identity_v2_flow::Event::Resolved)
+                    .expect("get_identity_v2_flow declares Resolved");
+                debug_assert_eq!(terminal, get_identity_v2_flow::State::Identity);
+                GetIdentityV2Outcome::Identity(identity)
+            }
+            Err(error) => {
+                let terminal = state
+                    .step(get_identity_v2_flow::Event::Unavailable)
+                    .expect("get_identity_v2_flow declares Unavailable");
+                debug_assert_eq!(terminal, get_identity_v2_flow::State::Rejected);
+                GetIdentityV2Outcome::Rejected(error)
+            }
+        }
+    }
+}
+
+machine! {
+    /// SignMessageV1 operation: validate channel/frame version, exact mainnet
+    /// v1 content, identity/purpose/digest authorization, slot availability
+    /// and cached key presence, then make exactly one provider signing call and
+    /// answer the signed message or rejection with audit. Every other cell is
+    /// an explicit reject returning `None`.
+    pub sign_message_v1_flow {
+        initial: Requested;
+        states { Requested, Validating, Authorizing, Signing }
+        terminal { Signed, Rejected }
+        events {
+            Start, InvalidChannel, InvalidVersion, Validated, Rejected, Authorized, Signed
+        }
+        open {}
+        transitions {
+            Requested {
+                Start => Validating,
+                InvalidChannel => Rejected,
+                InvalidVersion => Rejected,
+            }
+            Validating {
+                Validated => Authorizing,
+                Rejected => Rejected,
+            }
+            Authorizing {
+                Authorized => Signing,
+                Rejected => Rejected,
+            }
+            Signing {
+                Signed => Signed,
+                Rejected => Rejected,
+            }
+        }
+        reject {
+            Requested { Rejected, Validated, Authorized, Signed }
+            Validating { Start, InvalidChannel, InvalidVersion, Authorized, Signed }
+            Authorizing { Start, InvalidChannel, InvalidVersion, Validated, Signed }
+            Signing { Start, InvalidChannel, InvalidVersion, Validated, Authorized }
+        }
+    }
+}
+
+/// Input to the single v1 `SignMessage` operation.
+#[derive(Debug, Clone)]
+pub struct SignMessageV1Input {
+    pub channel: SignChannel,
+    pub frame_version: u16,
+    pub request: SignMessageRequest,
+    pub now_ms: u64,
+}
+
+/// Typed answer of the single v1 `SignMessage` operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignMessageV1Outcome {
+    Signed(SignedMessage),
+    Rejected(WriteErrorCode),
+}
+
+impl SignMessageV1Outcome {
+    pub fn terminal_state(&self) -> sign_message_v1_flow::State {
+        match self {
+            Self::Signed(_) => sign_message_v1_flow::State::Signed,
+            Self::Rejected(_) => sign_message_v1_flow::State::Rejected,
+        }
+    }
+}
+
+/// The single public v1 `SignMessage` operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SignMessageV1Task;
+
+enum PreparedSignatureV1 {
+    Signed(uniclaviger_data::write::SignatureBytes, SignerPublicKey),
+    Failed(WriteErrorCode),
+    Missing,
+}
+
+impl SignMessageV1Task {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn sign(
+        &self,
+        engine: &mut SignerEngine,
+        input: SignMessageV1Input,
+    ) -> SignMessageV1Outcome {
+        let SignMessageV1Input {
+            channel,
+            frame_version,
+            request,
+            now_ms,
+        } = input;
+        let mut state = sign_message_v1_flow::State::Requested;
+        if channel != SignChannel::SignSocket {
+            let terminal = state
+                .step(sign_message_v1_flow::Event::InvalidChannel)
+                .expect("sign_message_v1_flow declares InvalidChannel");
+            debug_assert_eq!(terminal, sign_message_v1_flow::State::Rejected);
+            return SignMessageV1Outcome::Rejected(WriteErrorCode::ContractViolation);
+        }
+        if frame_version != SIGNER_PROTOCOL_VERSION {
+            let terminal = state
+                .step(sign_message_v1_flow::Event::InvalidVersion)
+                .expect("sign_message_v1_flow declares InvalidVersion");
+            debug_assert_eq!(terminal, sign_message_v1_flow::State::Rejected);
+            return SignMessageV1Outcome::Rejected(WriteErrorCode::ContractViolation);
+        }
+        state = state
+            .step(sign_message_v1_flow::Event::Start)
+            .expect("sign_message_v1_flow accepts Start from Requested");
+        let request_id = request.request_id();
+        let digest_hex = request.message_digest().to_hex();
+        engine.tick(now_ms);
+        let reject = |engine: &mut SignerEngine,
+                      state: sign_message_v1_flow::State,
+                      code: WriteErrorCode|
+         -> SignMessageV1Outcome {
+            debug_assert_eq!(state, sign_message_v1_flow::State::Rejected);
+            engine.audit_sign_failed(
+                now_ms,
+                SignerKeySlot::SolanaEd25519,
+                request_id,
+                &digest_hex,
+                code.as_str(),
+            );
+            SignMessageV1Outcome::Rejected(code)
+        };
+        if !engine.solana.is_unlocked() {
+            let terminal = state
+                .step(sign_message_v1_flow::Event::Rejected)
+                .expect("sign_message_v1_flow declares Rejected");
+            return reject(engine, terminal, WriteErrorCode::SignerLocked);
+        }
+        if engine.config.provider != SignerProvider::OpenSsl {
+            let code = unsupported_provider_error(engine.config.provider);
+            let terminal = state
+                .step(sign_message_v1_flow::Event::Rejected)
+                .expect("sign_message_v1_flow declares Rejected");
+            return reject(engine, terminal, code);
+        }
+        if request.network() != Network::MainnetBeta {
+            let terminal = state
+                .step(sign_message_v1_flow::Event::Rejected)
+                .expect("sign_message_v1_flow declares Rejected");
+            return reject(engine, terminal, WriteErrorCode::UnsupportedNetwork);
+        }
+        if request.message_bytes().is_empty()
+            || request.message_bytes().len() > MAX_TRANSACTION_BYTES
+            || request_id.0.is_empty()
+            || request.context().is_empty()
+        {
+            let terminal = state
+                .step(sign_message_v1_flow::Event::Rejected)
+                .expect("sign_message_v1_flow declares Rejected");
+            return reject(engine, terminal, WriteErrorCode::ContractViolation);
+        }
+        let digest = Sha256::digest(request.message_bytes());
+        let mut expected_bytes = [0u8; 32];
+        expected_bytes.copy_from_slice(&digest);
+        let expected_digest = MessageDigest::from_bytes(expected_bytes);
+        let solana_identity = SignerSlotPublicIdentity::solana_ed25519(
+            engine.config.public_key.clone(),
+        );
+        let authorization = AuthorizeSignatureTask::new().authorize_signature(
+            &AuthorizeSignatureInput {
+                identity: MatchIdentityInput {
+                    slot: SignerKeySlot::SolanaEd25519,
+                    scheme: SignatureScheme::Ed25519,
+                    capability: SignerCapability::SolanaEd25519,
+                    chain: SignerChain::SolanaMainnetBeta,
+                    offered_capability: SignerCapability::SolanaEd25519,
+                    expected_public_identity: solana_identity.clone(),
+                    offered_public_identity: solana_identity,
+                },
+                purpose: request.context().to_string(),
+                expected_purpose: request.context().to_string(),
+                request_digest: request.message_digest(),
+                expected_digest,
+            },
+        );
+        let authorization_error = match authorization {
+            AuthorizeSignatureOutcome::Permitted => None,
+            AuthorizeSignatureOutcome::WrongDigest
+            | AuthorizeSignatureOutcome::WrongPurpose
+            | AuthorizeSignatureOutcome::SlotMismatch => Some(WriteErrorCode::ContractViolation),
+            AuthorizeSignatureOutcome::WrongIdentity => {
+                Some(WriteErrorCode::SignerIdentityMismatch)
+            }
+        };
+        if let Some(code) = authorization_error {
+            let terminal = state
+                .step(sign_message_v1_flow::Event::Rejected)
+                .expect("sign_message_v1_flow declares Rejected");
+            return reject(engine, terminal, code);
+        }
+        state = state
+            .step(sign_message_v1_flow::Event::Validated)
+            .expect("sign_message_v1_flow accepts Validated");
+        let prepared = match engine.solana.unlocked.as_ref() {
+            Some(key) => match SignMessageTask::new().sign(key, request.message_bytes()) {
+                SignMessageOutcome::Signed(signature) => {
+                    PreparedSignatureV1::Signed(signature, key.public_key().clone())
+                }
+                SignMessageOutcome::Rejected(code) => PreparedSignatureV1::Failed(code),
+            },
+            None => PreparedSignatureV1::Missing,
+        };
+        let (signature, public_key) = match prepared {
+            PreparedSignatureV1::Signed(signature, public_key) => {
+                state = state
+                    .step(sign_message_v1_flow::Event::Authorized)
+                    .expect("sign_message_v1_flow accepts Authorized");
+                (signature, public_key)
+            }
+            PreparedSignatureV1::Failed(code) => {
+                let terminal = state
+                    .step(sign_message_v1_flow::Event::Rejected)
+                    .expect("sign_message_v1_flow declares Rejected");
+                return reject(engine, terminal, code);
+            }
+            PreparedSignatureV1::Missing => {
+                let _ = LockTask::new().lock(
+                    engine,
+                    LockInput {
+                        target: LockTarget::Slot(SignerKeySlot::SolanaEd25519),
+                        now_ms,
+                        reason: LockReason::Explicit,
+                    },
+                );
+                let terminal = state
+                    .step(sign_message_v1_flow::Event::Rejected)
+                    .expect("sign_message_v1_flow declares Rejected");
+                return reject(engine, terminal, WriteErrorCode::SignerLocked);
+            }
+        };
+        let signed = match SignedMessage::new(request_id.clone(), signature, public_key) {
+            Ok(signed) => signed,
+            Err(_) => {
+                let terminal = state
+                    .step(sign_message_v1_flow::Event::Rejected)
+                    .expect("sign_message_v1_flow declares Rejected");
+                return reject(engine, terminal, WriteErrorCode::ContractViolation);
+            }
+        };
+        engine.touch_slot_after_sign(SignerKeySlot::SolanaEd25519, now_ms);
+        engine.audit_sign_ok(
+            now_ms,
+            SignerKeySlot::SolanaEd25519,
+            request_id,
+            &digest_hex,
+        );
+        let terminal = state
+            .step(sign_message_v1_flow::Event::Signed)
+            .expect("sign_message_v1_flow declares Signed");
+        debug_assert_eq!(terminal, sign_message_v1_flow::State::Signed);
+        SignMessageV1Outcome::Signed(signed)
+    }
+}
+
+machine! {
+    /// SignMessageV2 operation: validate channel/frame/request version, explicit
+    /// slot/expected identity/capability/chain binding, slot availability,
+    /// exact content digest and purpose authorization, then make exactly one
+    /// provider signing call for the requested slot and answer with audit.
+    /// Every other cell is an explicit reject returning `None`.
+    pub sign_message_v2_flow {
+        initial: Requested;
+        states { Requested, Validating, Authorizing, Signing }
+        terminal { Signed, Rejected }
+        events {
+            Start, InvalidChannel, InvalidVersion, Validated, Rejected, Authorized, Signed
+        }
+        open {}
+        transitions {
+            Requested {
+                Start => Validating,
+                InvalidChannel => Rejected,
+                InvalidVersion => Rejected,
+            }
+            Validating {
+                Validated => Authorizing,
+                Rejected => Rejected,
+            }
+            Authorizing {
+                Authorized => Signing,
+                Rejected => Rejected,
+            }
+            Signing {
+                Signed => Signed,
+                Rejected => Rejected,
+            }
+        }
+        reject {
+            Requested { Rejected, Validated, Authorized, Signed }
+            Validating { Start, InvalidChannel, InvalidVersion, Authorized, Signed }
+            Authorizing { Start, InvalidChannel, InvalidVersion, Validated, Signed }
+            Signing { Start, InvalidChannel, InvalidVersion, Validated, Authorized }
+        }
+    }
+}
+
+/// Input to the single v2 per-slot `SignMessage` operation.
+#[derive(Debug, Clone)]
+pub struct SignMessageV2Input {
+    pub channel: SignChannel,
+    pub frame_version: u16,
+    pub request: SignMessageRequestV2,
+    pub now_ms: u64,
+}
+
+/// Typed answer of the single v2 per-slot `SignMessage` operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignMessageV2Outcome {
+    Signed(SignedMessageV2),
+    Rejected(SignerProtocolError),
+}
+
+impl SignMessageV2Outcome {
+    pub fn terminal_state(&self) -> sign_message_v2_flow::State {
+        match self {
+            Self::Signed(_) => sign_message_v2_flow::State::Signed,
+            Self::Rejected(_) => sign_message_v2_flow::State::Rejected,
+        }
+    }
+}
+
+/// The single public v2 per-slot `SignMessage` operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SignMessageV2Task;
+
+enum PreparedSignatureV2 {
+    Solana {
+        signature: uniclaviger_data::write::SignatureBytes,
+        public_key: SignerPublicKey,
+    },
+    Evm {
+        signature: uniclaviger_data::signer::EvmSignature,
+        public_key: EvmPublicKey,
+        address: EvmAddress,
+    },
+    Failed,
+    Missing,
+}
+
+impl SignMessageV2Task {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn sign(
+        &self,
+        engine: &mut SignerEngine,
+        input: SignMessageV2Input,
+    ) -> SignMessageV2Outcome {
+        let SignMessageV2Input {
+            channel,
+            frame_version,
+            request,
+            now_ms,
+        } = input;
+        let mut state = sign_message_v2_flow::State::Requested;
+        if channel != SignChannel::SignSocket {
+            let terminal = state
+                .step(sign_message_v2_flow::Event::InvalidChannel)
+                .expect("sign_message_v2_flow declares InvalidChannel");
+            debug_assert_eq!(terminal, sign_message_v2_flow::State::Rejected);
+            return SignMessageV2Outcome::Rejected(SignerProtocolError::InvalidRequest);
+        }
+        if frame_version != SIGNER_PROTOCOL_VERSION_V2 {
+            let terminal = state
+                .step(sign_message_v2_flow::Event::InvalidVersion)
+                .expect("sign_message_v2_flow declares InvalidVersion");
+            debug_assert_eq!(terminal, sign_message_v2_flow::State::Rejected);
+            return SignMessageV2Outcome::Rejected(
+                SignerProtocolError::UnsupportedProtocolVersion,
+            );
+        }
+        state = state
+            .step(sign_message_v2_flow::Event::Start)
+            .expect("sign_message_v2_flow accepts Start from Requested");
+        let request_id = request.request_id();
+        let digest_hex = request.message_digest().to_hex();
+        let slot = request.slot();
+        engine.tick(now_ms);
+        let reject = |engine: &mut SignerEngine,
+                      state: sign_message_v2_flow::State,
+                      error: SignerProtocolError|
+         -> SignMessageV2Outcome {
+            debug_assert_eq!(state, sign_message_v2_flow::State::Rejected);
+            engine.audit_sign_failed(now_ms, slot, request_id, &digest_hex, error.as_str());
+            SignMessageV2Outcome::Rejected(error)
+        };
+        let identity = match engine.configured_identity_v2() {
+            Ok(identity) => identity,
+            Err(error) => {
+                let terminal = state
+                    .step(sign_message_v2_flow::Event::Rejected)
+                    .expect("sign_message_v2_flow declares Rejected");
+                return reject(engine, terminal, error);
+            }
+        };
+        if identity.protocol_version() != request.protocol_version() {
+            let terminal = state
+                .step(sign_message_v2_flow::Event::Rejected)
+                .expect("sign_message_v2_flow declares Rejected");
+            return reject(
+                engine,
+                terminal,
+                SignerProtocolError::UnsupportedProtocolVersion,
+            );
+        }
+        let Some(slot_identity) = identity.slot(slot) else {
+            let terminal = state
+                .step(sign_message_v2_flow::Event::Rejected)
+                .expect("sign_message_v2_flow declares Rejected");
+            return reject(
+                engine,
+                terminal,
+                SignerProtocolError::UnsupportedCapability,
+            );
+        };
+        let match_input = MatchIdentityInput {
+            slot,
+            scheme: request.scheme(),
+            capability: request.capability(),
+            chain: request.chain(),
+            offered_capability: slot_identity.capability(),
+            expected_public_identity: request.expected_public_identity().clone(),
+            offered_public_identity: slot_identity.public_identity().clone(),
+        };
+        let identity_error = match MatchIdentityTask::new().match_identity(&match_input) {
+            MatchIdentityOutcome::Matched => None,
+            MatchIdentityOutcome::SlotMismatch => Some(SignerProtocolError::UnsupportedCapability),
+            MatchIdentityOutcome::WrongIdentity => {
+                Some(SignerProtocolError::ExpectedIdentityMismatch)
+            }
+        };
+        if let Some(error) = identity_error {
+            let terminal = state
+                .step(sign_message_v2_flow::Event::Rejected)
+                .expect("sign_message_v2_flow declares Rejected");
+            return reject(engine, terminal, error);
+        }
+        if slot_identity.unlock_state() != SignerState::Unlocked {
+            let terminal = state
+                .step(sign_message_v2_flow::Event::Rejected)
+                .expect("sign_message_v2_flow declares Rejected");
+            return reject(engine, terminal, SignerProtocolError::SignerLocked);
+        }
+        let expected_digest = if request.scheme() == SignatureScheme::Ed25519 {
+            let digest = Sha256::digest(request.message_bytes());
+            let mut expected = [0u8; 32];
+            expected.copy_from_slice(&digest);
+            MessageDigest::from_bytes(expected)
+        } else {
+            request.message_digest()
+        };
+        let authorization = AuthorizeSignatureTask::new().authorize_signature(
+            &AuthorizeSignatureInput {
+                identity: match_input,
+                purpose: request.context().to_string(),
+                expected_purpose: request.context().to_string(),
+                request_digest: request.message_digest(),
+                expected_digest,
+            },
+        );
+        let authorization_error = match authorization {
+            AuthorizeSignatureOutcome::Permitted => None,
+            AuthorizeSignatureOutcome::WrongDigest
+            | AuthorizeSignatureOutcome::WrongPurpose
+            | AuthorizeSignatureOutcome::WrongIdentity
+            | AuthorizeSignatureOutcome::SlotMismatch => {
+                Some(SignerProtocolError::InvalidRequest)
+            }
+        };
+        if let Some(error) = authorization_error {
+            let terminal = state
+                .step(sign_message_v2_flow::Event::Rejected)
+                .expect("sign_message_v2_flow declares Rejected");
+            return reject(engine, terminal, error);
+        }
+        state = state
+            .step(sign_message_v2_flow::Event::Validated)
+            .expect("sign_message_v2_flow accepts Validated");
+        let prepared = match slot {
+            SignerKeySlot::SolanaEd25519 => match engine.solana.unlocked.as_ref() {
+                Some(key) => match SignMessageTask::new().sign(key, request.message_bytes()) {
+                    SignMessageOutcome::Signed(signature) => PreparedSignatureV2::Solana {
+                        signature,
+                        public_key: key.public_key().clone(),
+                    },
+                    SignMessageOutcome::Rejected(_) => PreparedSignatureV2::Failed,
+                },
+                None => PreparedSignatureV2::Missing,
+            },
+            SignerKeySlot::EvmEcdsa => match engine
+                .evm
+                .as_ref()
+                .and_then(|runtime| runtime.unlocked.as_ref())
+            {
+                Some(key) => match SignDigestTask::new().sign(key, &request.message_digest()) {
+                    SignDigestOutcome::Signed(signature) => PreparedSignatureV2::Evm {
+                        signature,
+                        public_key: key.public_key().clone(),
+                        address: key.address().clone(),
+                    },
+                    SignDigestOutcome::Rejected(_) => PreparedSignatureV2::Failed,
+                },
+                None => PreparedSignatureV2::Missing,
+            },
+        };
+        let signed = match prepared {
+            PreparedSignatureV2::Solana {
+                signature,
+                public_key,
+            } => {
+                state = state
+                    .step(sign_message_v2_flow::Event::Authorized)
+                    .expect("sign_message_v2_flow accepts Authorized");
+                SignedMessageV2::new(
+                    SIGNER_PROTOCOL_VERSION_V2,
+                    request_id.clone(),
+                    request.message_digest(),
+                    SignatureScheme::Ed25519,
+                    SignerChain::SolanaMainnetBeta,
+                    SignerKeySlot::SolanaEd25519,
+                    SignerCapability::SolanaEd25519,
+                    SignerSlotPublicIdentity::solana_ed25519(public_key),
+                    SignerSignature::Ed25519(signature),
+                )
+                .map_err(|_| SignerProtocolError::InvalidRequest)
+            }
+            PreparedSignatureV2::Evm {
+                signature,
+                public_key,
+                address,
+            } => {
+                state = state
+                    .step(sign_message_v2_flow::Event::Authorized)
+                    .expect("sign_message_v2_flow accepts Authorized");
+                SignedMessageV2::new(
+                    SIGNER_PROTOCOL_VERSION_V2,
+                    request_id.clone(),
+                    request.message_digest(),
+                    SignatureScheme::EvmEcdsa,
+                    request.chain(),
+                    SignerKeySlot::EvmEcdsa,
+                    SignerCapability::EvmEcdsa,
+                    SignerSlotPublicIdentity::evm_ecdsa(public_key, address),
+                    SignerSignature::EvmEcdsa(signature),
+                )
+                .map_err(|_| SignerProtocolError::InvalidRequest)
+            }
+            PreparedSignatureV2::Failed => Err(SignerProtocolError::InvalidRequest),
+            PreparedSignatureV2::Missing => {
+                let _ = LockTask::new().lock(
+                    engine,
+                    LockInput {
+                        target: LockTarget::Slot(slot),
+                        now_ms,
+                        reason: LockReason::Explicit,
+                    },
+                );
+                let terminal = state
+                    .step(sign_message_v2_flow::Event::Rejected)
+                    .expect("sign_message_v2_flow declares Rejected");
+                return reject(engine, terminal, SignerProtocolError::SignerLocked);
+            }
+        };
+        match signed {
+            Ok(signed) => {
+                state = state
+                    .step(sign_message_v2_flow::Event::Signed)
+                    .expect("sign_message_v2_flow declares Signed");
+                debug_assert_eq!(state, sign_message_v2_flow::State::Signed);
+                engine.touch_slot_after_sign(slot, now_ms);
+                engine.audit_sign_ok(now_ms, slot, request_id, &digest_hex);
+                SignMessageV2Outcome::Signed(signed)
+            }
+            Err(error) => {
+                let terminal = state
+                    .step(sign_message_v2_flow::Event::Rejected)
+                    .expect("sign_message_v2_flow declares Rejected");
+                reject(engine, terminal, error)
             }
         }
     }
@@ -1335,9 +2157,7 @@ impl SignerEngine {
         &self.audit
     }
 
-    /// Public v1 Solana-only identity response available in both `Locked` and
-    /// `Unlocked`.
-    pub fn identity(&self) -> Result<SignerIdentity, WriteErrorCode> {
+    fn v1_identity(&self) -> Result<SignerIdentity, WriteErrorCode> {
         SignerIdentity::new(
             SIGNER_PROTOCOL_VERSION,
             SignatureScheme::Ed25519,
@@ -1349,9 +2169,7 @@ impl SignerEngine {
         .map_err(|_| WriteErrorCode::ContractViolation)
     }
 
-    /// Complete v2 identity for every configured slot. Legacy single-key
-    /// startup yields exactly one Solana Ed25519 slot.
-    pub fn identity_v2(&self) -> Result<SignerIdentityV2, SignerProtocolError> {
+    fn configured_identity_v2(&self) -> Result<SignerIdentityV2, SignerProtocolError> {
         let mut slots = vec![configured_public_identity(
             &self.config,
             SignerKeySlot::SolanaEd25519,
@@ -1367,9 +2185,7 @@ impl SignerEngine {
         SignerIdentityV2::new(SIGNER_PROTOCOL_VERSION_V2, self.config.provider, slots)
     }
 
-    /// Public identity/status of one explicit slot. A slot that is not
-    /// configured is rejected and never guessed.
-    pub fn slot_identity(
+    fn configured_slot_identity(
         &self,
         slot: SignerKeySlot,
     ) -> Result<SignerSlotIdentity, SignerProtocolError> {
@@ -1377,13 +2193,6 @@ impl SignerEngine {
             .slot_state(slot)
             .ok_or(SignerProtocolError::UnsupportedCapability)?;
         configured_public_identity(&self.config, slot, signer_state(state))
-    }
-
-    pub fn identity_for_request(
-        &self,
-        request: &SignMessageRequestV2,
-    ) -> Result<SignerSlotIdentity, SignerProtocolError> {
-        self.slot_identity(request.slot())
     }
 
     fn wipe_event_accounts_for_process_end(&mut self, now_ms: u64) {
@@ -1526,248 +2335,6 @@ impl SignerEngine {
                     runtime.last_successful_sign_ms = Some(now_ms);
                     runtime.idle_deadline_ms = Some(deadline);
                 }
-            }
-        }
-    }
-
-    /// Validate and sign one exact unsigned v1 message with the Solana slot.
-    /// Only successful signing refreshes the Solana idle deadline.
-    pub fn sign(&mut self, request: &SignMessageRequest, now_ms: u64) -> SignerResponse {
-        let request_id = request.request_id();
-        let digest_hex = request.message_digest().to_hex();
-        self.tick(now_ms);
-        if !self.solana.is_unlocked() {
-            self.audit_sign_failed(
-                now_ms,
-                SignerKeySlot::SolanaEd25519,
-                request_id,
-                &digest_hex,
-                WriteErrorCode::SignerLocked.as_str(),
-            );
-            return SignerResponse::Error(WriteErrorCode::SignerLocked);
-        }
-        if self.config.provider != SignerProvider::OpenSsl {
-            let code = unsupported_provider_error(self.config.provider);
-            self.audit_sign_failed(
-                now_ms,
-                SignerKeySlot::SolanaEd25519,
-                request_id,
-                &digest_hex,
-                code.as_str(),
-            );
-            return SignerResponse::Error(code);
-        }
-        if request.network() != Network::MainnetBeta {
-            self.audit_sign_failed(
-                now_ms,
-                SignerKeySlot::SolanaEd25519,
-                request_id,
-                &digest_hex,
-                WriteErrorCode::UnsupportedNetwork.as_str(),
-            );
-            return SignerResponse::Error(WriteErrorCode::UnsupportedNetwork);
-        }
-        if request.message_bytes().is_empty()
-            || request.message_bytes().len() > MAX_TRANSACTION_BYTES
-            || request_id.0.is_empty()
-            || request.context().is_empty()
-        {
-            self.audit_sign_failed(
-                now_ms,
-                SignerKeySlot::SolanaEd25519,
-                request_id,
-                &digest_hex,
-                WriteErrorCode::ContractViolation.as_str(),
-            );
-            return SignerResponse::Error(WriteErrorCode::ContractViolation);
-        }
-        let digest = Sha256::digest(request.message_bytes());
-        let mut expected = [0u8; 32];
-        expected.copy_from_slice(&digest);
-        if request.message_digest().bytes() != expected {
-            self.audit_sign_failed(
-                now_ms,
-                SignerKeySlot::SolanaEd25519,
-                request_id,
-                &digest_hex,
-                WriteErrorCode::ContractViolation.as_str(),
-            );
-            return SignerResponse::Error(WriteErrorCode::ContractViolation);
-        }
-        let Some(key) = self.solana.unlocked.as_ref() else {
-            let _ = LockTask::new().lock(
-                self,
-                LockInput {
-                    target: LockTarget::Slot(SignerKeySlot::SolanaEd25519),
-                    now_ms,
-                    reason: LockReason::Explicit,
-                },
-            );
-            self.audit_sign_failed(
-                now_ms,
-                SignerKeySlot::SolanaEd25519,
-                request_id,
-                &digest_hex,
-                WriteErrorCode::SignerLocked.as_str(),
-            );
-            return SignerResponse::Error(WriteErrorCode::SignerLocked);
-        };
-        let signature = match sign_message(key, request.message_bytes()) {
-            Ok(signature) => signature,
-            Err(code) => {
-                self.audit_sign_failed(
-                    now_ms,
-                    SignerKeySlot::SolanaEd25519,
-                    request_id,
-                    &digest_hex,
-                    code.as_str(),
-                );
-                return SignerResponse::Error(code);
-            }
-        };
-        let signed =
-            match SignedMessage::new(request_id.clone(), signature, key.public_key().clone()) {
-                Ok(signed) => signed,
-                Err(_) => {
-                    self.audit_sign_failed(
-                        now_ms,
-                        SignerKeySlot::SolanaEd25519,
-                        request_id,
-                        &digest_hex,
-                        WriteErrorCode::ContractViolation.as_str(),
-                    );
-                    return SignerResponse::Error(WriteErrorCode::ContractViolation);
-                }
-            };
-        self.touch_slot_after_sign(SignerKeySlot::SolanaEd25519, now_ms);
-        self.audit_sign_ok(
-            now_ms,
-            SignerKeySlot::SolanaEd25519,
-            request_id,
-            &digest_hex,
-        );
-        SignerResponse::Signed(signed)
-    }
-
-    /// Validate and sign one exact v2 message bound to scheme, chain, slot,
-    /// expected public identity, digest and capability. The requested slot
-    /// must itself be unlocked; unlocking the other slot grants no capability.
-    pub fn sign_v2(&mut self, request: &SignMessageRequestV2, now_ms: u64) -> SignerResponseV2 {
-        let request_id = request.request_id();
-        let digest_hex = request.message_digest().to_hex();
-        let slot = request.slot();
-        self.tick(now_ms);
-
-        let identity = match self.identity_v2() {
-            Ok(identity) => identity,
-            Err(error) => {
-                self.audit_sign_failed(now_ms, slot, request_id, &digest_hex, error.as_str());
-                return SignerResponseV2::Error(error);
-            }
-        };
-        if let Err(error) = identity.validate_request(request) {
-            self.audit_sign_failed(now_ms, slot, request_id, &digest_hex, error.as_str());
-            return SignerResponseV2::Error(error);
-        }
-
-        if request.scheme() == SignatureScheme::Ed25519 {
-            let digest = Sha256::digest(request.message_bytes());
-            let mut expected = [0u8; 32];
-            expected.copy_from_slice(&digest);
-            if request.message_digest().bytes() != expected {
-                let error = SignerProtocolError::InvalidRequest;
-                self.audit_sign_failed(now_ms, slot, request_id, &digest_hex, error.as_str());
-                return SignerResponseV2::Error(error);
-            }
-        }
-
-        let signed = match slot {
-            SignerKeySlot::SolanaEd25519 => {
-                let outcome = match self.solana.unlocked.as_ref() {
-                    Some(key) => sign_message(key, request.message_bytes())
-                        .map(|signature| (signature, key.public_key().clone())),
-                    None => {
-                        let _ = LockTask::new().lock(
-                            self,
-                            LockInput {
-                                target: LockTarget::Slot(SignerKeySlot::SolanaEd25519),
-                                now_ms,
-                                reason: LockReason::Explicit,
-                            },
-                        );
-                        Err(WriteErrorCode::SignerLocked)
-                    }
-                };
-                match outcome {
-                    Ok((signature, public_key)) => SignedMessageV2::new(
-                        SIGNER_PROTOCOL_VERSION_V2,
-                        request_id.clone(),
-                        request.message_digest(),
-                        SignatureScheme::Ed25519,
-                        SignerChain::SolanaMainnetBeta,
-                        SignerKeySlot::SolanaEd25519,
-                        SignerCapability::SolanaEd25519,
-                        SignerSlotPublicIdentity::solana_ed25519(public_key),
-                        SignerSignature::Ed25519(signature),
-                    )
-                    .map_err(|_| SignerProtocolError::InvalidRequest),
-                    Err(code) if code == WriteErrorCode::SignerLocked => {
-                        Err(SignerProtocolError::SignerLocked)
-                    }
-                    Err(_) => Err(SignerProtocolError::InvalidRequest),
-                }
-            }
-            SignerKeySlot::EvmEcdsa => {
-                let outcome = match self
-                    .evm
-                    .as_ref()
-                    .and_then(|runtime| runtime.unlocked.as_ref())
-                {
-                    Some(key) => sign_evm_digest(key, &request.message_digest()).map(|signature| {
-                        (signature, key.public_key().clone(), key.address().clone())
-                    }),
-                    None => {
-                        let _ = LockTask::new().lock(
-                            self,
-                            LockInput {
-                                target: LockTarget::Slot(SignerKeySlot::EvmEcdsa),
-                                now_ms,
-                                reason: LockReason::Explicit,
-                            },
-                        );
-                        Err(WriteErrorCode::SignerLocked)
-                    }
-                };
-                match outcome {
-                    Ok((signature, public_key, address)) => SignedMessageV2::new(
-                        SIGNER_PROTOCOL_VERSION_V2,
-                        request_id.clone(),
-                        request.message_digest(),
-                        SignatureScheme::EvmEcdsa,
-                        request.chain(),
-                        SignerKeySlot::EvmEcdsa,
-                        SignerCapability::EvmEcdsa,
-                        SignerSlotPublicIdentity::evm_ecdsa(public_key, address),
-                        SignerSignature::EvmEcdsa(signature),
-                    )
-                    .map_err(|_| SignerProtocolError::InvalidRequest),
-                    Err(code) if code == WriteErrorCode::SignerLocked => {
-                        Err(SignerProtocolError::SignerLocked)
-                    }
-                    Err(_) => Err(SignerProtocolError::InvalidRequest),
-                }
-            }
-        };
-
-        match signed {
-            Ok(signed) => {
-                self.touch_slot_after_sign(slot, now_ms);
-                self.audit_sign_ok(now_ms, slot, request_id, &digest_hex);
-                SignerResponseV2::Signed(signed)
-            }
-            Err(error) => {
-                self.audit_sign_failed(now_ms, slot, request_id, &digest_hex, error.as_str());
-                SignerResponseV2::Error(error)
             }
         }
     }

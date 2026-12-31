@@ -44,7 +44,18 @@
 //! ```
 //!
 //! Cached key destruction is the closed `destroy_key_flow`/`DestroyKeyTask`
-//! operation.
+//! operation. Primary and secondary signing are the closed
+//! `sign_message_flow`/`SignMessageTask` and `sign_digest_flow`/`SignDigestTask`
+//! operations; the old bare `sign_message`/`sign_evm_digest` functions and raw
+//! key methods are withdrawn:
+//!
+//! ```compile_fail
+//! use uniclaviger_openssl_signer::sign_message;
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_openssl_signer::sign_evm_digest;
+//! ```
 use uniclaviger_data::signer::{EvmAddress, EvmPublicKey, EvmSignature};
 use uniclaviger_data::write::{MessageDigest, SignatureBytes, SignerPublicKey, WriteErrorCode};
 
@@ -62,15 +73,11 @@ pub use key_store::{EphemeralEventKey, KeyFileSnapshot, UnlockedEvmKey, Unlocked
 pub use task::{
     DestroyKeyInput, DestroyKeyOutcome, DestroyKeyTask, HardenOutcome, HardenTask,
     InspectKeyOutcome, InspectKeyTask, MIN_OPENSSL_NUMBER, OpenSslCapabilities, ProbeInput,
-    ProbeOutcome, ProbeTask, UnlockPrimaryOutcome, UnlockPrimaryTask, UnlockSecondaryOutcome,
+    ProbeOutcome, ProbeTask, SignDigestOutcome, SignDigestTask, SignMessageOutcome,
+    SignMessageTask, UnlockPrimaryOutcome, UnlockPrimaryTask, UnlockSecondaryOutcome,
     UnlockSecondaryTask, destroy_key_flow, harden_flow, inspect_key_flow, probe_flow,
-    unlock_primary_flow, unlock_secondary_flow,
+    sign_digest_flow, sign_message_flow, unlock_primary_flow, unlock_secondary_flow,
 };
-
-/// Sign the complete unsigned message bytes with a cached unlocked key.
-pub fn sign_message(key: &UnlockedKey, message: &[u8]) -> Result<SignatureBytes, WriteErrorCode> {
-    task::sign_message_task(key, message)
-}
 
 /// Verify one Ed25519 signature over the complete message bytes.
 pub fn verify_message(
@@ -86,15 +93,6 @@ pub fn evm_address_from_public_key(
     public_key: &EvmPublicKey,
 ) -> Result<EvmAddress, WriteErrorCode> {
     key_store::evm_address_from_public_key_bytes(public_key)
-}
-
-/// Sign a 32-byte digest with a cached unlocked EVM key, returning canonical
-/// Ethereum low-S `r||s||v` with `v` in {27, 28}.
-pub fn sign_evm_digest(
-    key: &UnlockedEvmKey,
-    digest: &MessageDigest,
-) -> Result<EvmSignature, WriteErrorCode> {
-    task::sign_evm_digest_task(key, digest)
 }
 
 /// Verify one EVM ECDSA signature over `digest` against the expected public

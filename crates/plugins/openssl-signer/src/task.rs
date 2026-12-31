@@ -12,6 +12,7 @@ use crate::key_store::{
     EphemeralEventKey, KeyFileSnapshot, UnlockedEvmKey, UnlockedKey, decrypt_ed25519_key,
     decrypt_evm_key, generate_ephemeral_event_key, inspect_key_file, install_unlocked_evm_key,
     install_unlocked_key, probe_secp256k1, random_event_account_handle, read_key_file,
+    sign_ed25519_bytes, sign_ephemeral_event_bytes, sign_evm_digest_bytes,
     verify_evm_digest_bytes, verify_message_bytes,
 };
 
@@ -260,6 +261,169 @@ impl DestroyKeyTask {
             .expect("destroy_key_flow declares Destroyed");
         debug_assert_eq!(terminal, destroy_key_flow::State::Destroyed);
         DestroyKeyOutcome::Destroyed
+    }
+}
+
+machine! {
+    /// SignMessage operation: sign one complete unsigned Ed25519 message with
+    /// the cached primary slot key through one provider call. Every other cell
+    /// is an explicit reject returning `None`.
+    pub sign_message_flow {
+        initial: Requested;
+        states { Requested, Signing }
+        terminal { Signed, Rejected }
+        events { Start, Signed, Rejected }
+        open {}
+        transitions {
+            Requested { Start => Signing }
+            Signing {
+                Signed => Signed,
+                Rejected => Rejected,
+            }
+        }
+        reject {
+            Requested { Signed, Rejected }
+            Signing { Start }
+        }
+    }
+}
+
+/// Typed answer of the single `SignMessage` operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignMessageOutcome {
+    Signed(SignatureBytes),
+    Rejected(WriteErrorCode),
+}
+
+impl SignMessageOutcome {
+    pub fn terminal_state(self) -> sign_message_flow::State {
+        match self {
+            Self::Signed(_) => sign_message_flow::State::Signed,
+            Self::Rejected(_) => sign_message_flow::State::Rejected,
+        }
+    }
+
+    pub fn into_result(self) -> Result<SignatureBytes, WriteErrorCode> {
+        match self {
+            Self::Signed(signature) => Ok(signature),
+            Self::Rejected(code) => Err(code),
+        }
+    }
+}
+
+/// The single public `SignMessage` operation handle: one Ed25519 provider
+/// call over the exact unsigned message bytes.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SignMessageTask;
+
+impl SignMessageTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn sign(&self, key: &UnlockedKey, message: &[u8]) -> SignMessageOutcome {
+        let mut state = sign_message_flow::State::Requested;
+        state = state
+            .step(sign_message_flow::Event::Start)
+            .expect("sign_message_flow accepts Start from Requested");
+        let outcome = match sign_ed25519_bytes(key, message) {
+            Ok(signature) => {
+                let terminal = state
+                    .step(sign_message_flow::Event::Signed)
+                    .expect("sign_message_flow declares Signed");
+                debug_assert_eq!(terminal, sign_message_flow::State::Signed);
+                SignMessageOutcome::Signed(signature)
+            }
+            Err(code) => {
+                let terminal = state
+                    .step(sign_message_flow::Event::Rejected)
+                    .expect("sign_message_flow declares Rejected");
+                debug_assert_eq!(terminal, sign_message_flow::State::Rejected);
+                SignMessageOutcome::Rejected(code)
+            }
+        };
+        outcome
+    }
+}
+
+machine! {
+    /// SignDigest operation: sign one 32-byte digest with the cached EVM slot
+    /// key through one provider call. Every other cell is an explicit reject
+    /// returning `None`.
+    pub sign_digest_flow {
+        initial: Requested;
+        states { Requested, Signing }
+        terminal { Signed, Rejected }
+        events { Start, Signed, Rejected }
+        open {}
+        transitions {
+            Requested { Start => Signing }
+            Signing {
+                Signed => Signed,
+                Rejected => Rejected,
+            }
+        }
+        reject {
+            Requested { Signed, Rejected }
+            Signing { Start }
+        }
+    }
+}
+
+/// Typed answer of the single `SignDigest` operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignDigestOutcome {
+    Signed(EvmSignature),
+    Rejected(WriteErrorCode),
+}
+
+impl SignDigestOutcome {
+    pub fn terminal_state(self) -> sign_digest_flow::State {
+        match self {
+            Self::Signed(_) => sign_digest_flow::State::Signed,
+            Self::Rejected(_) => sign_digest_flow::State::Rejected,
+        }
+    }
+
+    pub fn into_result(self) -> Result<EvmSignature, WriteErrorCode> {
+        match self {
+            Self::Signed(signature) => Ok(signature),
+            Self::Rejected(code) => Err(code),
+        }
+    }
+}
+
+/// The single public `SignDigest` operation handle: one secp256k1 provider
+/// call over the exact digest.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SignDigestTask;
+
+impl SignDigestTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn sign(&self, key: &UnlockedEvmKey, digest: &MessageDigest) -> SignDigestOutcome {
+        let mut state = sign_digest_flow::State::Requested;
+        state = state
+            .step(sign_digest_flow::Event::Start)
+            .expect("sign_digest_flow accepts Start from Requested");
+        match sign_evm_digest_bytes(key, digest) {
+            Ok(signature) => {
+                let terminal = state
+                    .step(sign_digest_flow::Event::Signed)
+                    .expect("sign_digest_flow declares Signed");
+                debug_assert_eq!(terminal, sign_digest_flow::State::Signed);
+                SignDigestOutcome::Signed(signature)
+            }
+            Err(code) => {
+                let terminal = state
+                    .step(sign_digest_flow::Event::Rejected)
+                    .expect("sign_digest_flow declares Rejected");
+                debug_assert_eq!(terminal, sign_digest_flow::State::Rejected);
+                SignDigestOutcome::Rejected(code)
+            }
+        }
     }
 }
 
@@ -780,26 +944,12 @@ fn harden_process_actual() -> Result<(), WriteErrorCode> {
     Err(WriteErrorCode::SignerUnavailable)
 }
 
-pub(crate) fn sign_message_task(
-    key: &UnlockedKey,
-    message: &[u8],
-) -> Result<SignatureBytes, WriteErrorCode> {
-    key.sign_message(message)
-}
-
 pub(crate) fn verify_message_task(
     public_key: &SignerPublicKey,
     message: &[u8],
     signature: &SignatureBytes,
 ) -> Result<(), WriteErrorCode> {
     verify_message_bytes(public_key, message, signature)
-}
-
-pub(crate) fn sign_evm_digest_task(
-    key: &UnlockedEvmKey,
-    digest: &MessageDigest,
-) -> Result<EvmSignature, WriteErrorCode> {
-    key.sign_digest(digest)
 }
 
 pub(crate) fn verify_evm_digest_task(
@@ -819,7 +969,7 @@ pub(crate) fn sign_ephemeral_event_message_task(
     key: &EphemeralEventKey,
     message: &[u8],
 ) -> Result<SignatureBytes, WriteErrorCode> {
-    key.sign_message(message)
+    sign_ephemeral_event_bytes(key, message)
 }
 
 pub(crate) fn random_event_account_handle_task() -> Result<String, WriteErrorCode> {

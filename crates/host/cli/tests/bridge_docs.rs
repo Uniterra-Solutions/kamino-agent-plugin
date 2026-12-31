@@ -795,8 +795,9 @@ fn dual_slot_signer_ephemeral_event_account_and_skills_match_actual_sources() {
         assert!(bridge_data.contains(token), "bridge data missing {token}");
     }
     assert!(openssl_lib.contains("generate_event_account_key"));
-    assert!(openssl_lib.contains("unlock_evm_key"));
-    assert!(openssl_lib.contains("sign_evm_digest"));
+    assert!(openssl_lib.contains("UnlockSecondaryTask"));
+    assert!(openssl_lib.contains("SignDigestTask"));
+    assert!(!openssl_lib.contains("sign_evm_digest"));
 
     for required in [
         "solana_ed25519",
