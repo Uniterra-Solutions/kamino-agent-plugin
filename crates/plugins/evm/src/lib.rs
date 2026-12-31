@@ -21,7 +21,7 @@
 //! ABI/wire helpers stay crate-private; only the profiles, closed operation
 //! machines (including BuildApproval/BuildBurn/BuildReceive/ValidateAsset/
 //! ValidateSpender/ValidateCall, DecodeAbiBytes, EncodeTransaction/
-//! DecodeTransaction/VerifyAndFreeze, ExtractDeposit/ExtractBurn/ExtractReceive/
+//! DecodeTransaction/VerifyAndFreeze/VerifySignature, ExtractDeposit/ExtractBurn/ExtractReceive/
 //! ExtractBurnCandidates/ExtractApproval, ParseReceipt and ReadReceipt), receipt/
 //! event types and the RPC task are exported:
 //!
@@ -80,8 +80,9 @@ pub use encode::{
     AccessListEntry, DecodeTransactionInput, DecodeTransactionOutcome, DecodeTransactionTask,
     DecodedEvmTransaction, EncodeTransactionInput, EncodeTransactionOutcome, EncodeTransactionTask,
     EncodedEvmTransaction, EvmTransaction, FrozenEvmTransaction, VerifyAndFreezeInput,
-    VerifyAndFreezeOutcome, VerifyAndFreezeTask, decode_transaction_flow, encode_transaction_flow,
-    keccak256, keccak256_hex, verify_and_freeze_flow,
+    VerifyAndFreezeOutcome, VerifyAndFreezeTask, VerifySignatureInput, VerifySignatureOutcome,
+    VerifySignatureTask, decode_transaction_flow, encode_transaction_flow, keccak256,
+    keccak256_hex, verify_and_freeze_flow, verify_signature_flow,
 };
 pub use endpoint::{
     EndpointPolicyMetadata, ResolvedEndpoint, resolve_endpoint, verify_endpoint_policy,

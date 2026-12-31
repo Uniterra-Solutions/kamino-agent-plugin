@@ -1799,6 +1799,8 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
     assert!(host_bridge.contains("ReadFeeQuoteTask::new("));
     assert!(host_bridge.contains("EstimateGasTask::new("));
     assert!(host_bridge.contains("EncodeTransactionTask::new("));
+    assert!(host_bridge.contains("VerifySignatureTask::new("));
+    assert!(host_bridge.contains("VerifyAndFreezeTask::new("));
     assert!(host_bridge.contains("ReadReceiptTask::new("));
     assert!(host_bridge.contains("ExtractBurnTask::new("));
     assert!(host_bridge.contains("ExtractBurnCandidatesTask::new("));
@@ -1818,6 +1820,11 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
         "signing_digest(",
         "transaction_hash(",
         "validate_signed_transaction_for_profile(",
+        "verify_evm_signature(",
+        "secp256k1",
+        "struct U256",
+        "fn field_p(",
+        "fn order_n(",
         "EvmTransaction::new(",
         "verify_chain_id()",
         "task.read_fee_quote(",
