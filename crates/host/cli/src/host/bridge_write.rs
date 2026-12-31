@@ -22,10 +22,10 @@ use uniclaviger_data::shapes::{
 };
 use uniclaviger_data::signer::{
     EvmAddress as SignerEvmAddress, EvmPublicKey, SIGNER_PROTOCOL_VERSION_V2, SignMessageRequestV2,
-    SignatureScheme, SignerAllocateEventAccountRequest, SignerCapability, SignerChain,
-    SignerEventAccountAllocation, SignerEventAccountCapability, SignerEventAccountHandle,
-    SignerKeySlot, SignerRetireEventAccountRequest, SignerSignEventAccountRequest, SignerSignature,
-    SignerSlotIdentity, SignerSlotPublicIdentity, SignerState,
+    SignerAllocateEventAccountRequest, SignerChain, SignerEventAccountAllocation,
+    SignerEventAccountCapability, SignerEventAccountHandle, SignerRetireEventAccountRequest,
+    SignerSignEventAccountRequest, SignerSignature, SignerSlotIdentity, SignerSlotPublicIdentity,
+    SignerState,
 };
 use uniclaviger_data::write::{MessageDigest, SignatureBytes, SignedTransaction, UnsignedMessage};
 use uniclaviger_evm::{
@@ -1634,15 +1634,17 @@ fn local_verify_and_artifact(
                 )));
             }
             let request_id = RuntimeNow::bridge_signer_request_id(&digest.to_hex(), step.as_str());
+            let signer_chain_value = signer_chain(*chain);
+            let slot = signer_chain_value.key_slot();
             let request = SignMessageRequestV2::new(
                 SIGNER_PROTOCOL_VERSION_V2,
                 request_id,
                 unsigned_bytes.clone(),
                 *digest_bytes,
-                signer_chain(*chain),
-                SignerKeySlot::EvmEcdsa,
-                SignatureScheme::EvmEcdsa,
-                SignerCapability::EvmEcdsa,
+                signer_chain_value,
+                slot,
+                slot.scheme(),
+                slot.capability(),
                 expected_identity.clone(),
                 format!("bridge {} {}", record.transfer_id().as_str(), step.as_str()),
             )
@@ -1728,15 +1730,17 @@ fn local_verify_and_artifact(
             }
             let owner_request_id =
                 RuntimeNow::bridge_owner_request_id(&digest.to_hex(), step.as_str());
+            let signer_chain_value = signer_chain(*chain);
+            let slot = signer_chain_value.key_slot();
             let owner_request = SignMessageRequestV2::new(
                 SIGNER_PROTOCOL_VERSION_V2,
                 owner_request_id,
                 compiled.unsigned_message().bytes().to_vec(),
                 compiled.message_digest(),
-                SignerChain::SolanaMainnetBeta,
-                SignerKeySlot::SolanaEd25519,
-                SignatureScheme::Ed25519,
-                SignerCapability::SolanaEd25519,
+                signer_chain_value,
+                slot,
+                slot.scheme(),
+                slot.capability(),
                 expected_identity.clone(),
                 format!("bridge {} {}", record.transfer_id().as_str(), step.as_str()),
             )
@@ -1985,17 +1989,9 @@ fn signer_chain(chain: BridgeChain) -> SignerChain {
 
 fn identity_matches_step(
     identity: &SignerSlotIdentity,
-    slot: SignerKeySlot,
-    scheme: SignatureScheme,
-    chain: BridgeChain,
     step_account: &ChainAccountAddress,
 ) -> bool {
-    if identity.slot() != slot
-        || identity.scheme() != scheme
-        || identity.capability() != slot.capability()
-        || identity.unlock_state() != SignerState::Unlocked
-        || !identity.chains().contains(&signer_chain(chain))
-    {
+    if identity.unlock_state() != SignerState::Unlocked {
         return false;
     }
     match (identity.public_identity(), step_account.address()) {
@@ -2799,7 +2795,7 @@ fn execute_task(
                         event_allocation = None;
                         prechecked_identity = None;
                         if needs_event_account {
-                            let slot = SignerKeySlot::SolanaEd25519;
+                            let slot = signer_chain(BridgeChain::SolanaMainnetBeta).key_slot();
                             let main_identity = deps.signer.slot_identity(slot)?;
                             if main_identity.unlock_state() != SignerState::Unlocked {
                                 return Err(bridge_error(
@@ -2809,13 +2805,7 @@ fn execute_task(
                                     "unlock the Solana main slot separately before allocating an event account",
                                 ));
                             }
-                            if !identity_matches_step(
-                                &main_identity,
-                                slot,
-                                slot.scheme(),
-                                BridgeChain::SolanaMainnetBeta,
-                                step_account,
-                            ) {
+                            if !identity_matches_step(&main_identity, step_account) {
                                 return Err(bridge_error(
                                     BridgeErrorCode::SignerIdentityMismatch,
                                     BridgeStage::Sign,
@@ -2921,16 +2911,11 @@ fn execute_task(
                             }
                         }
                     }
-                    BridgeTaskRequirement::CheckSignerIdentity {
-                        chain,
-                        slot,
-                        scheme,
-                    } => {
+                    BridgeTaskRequirement::CheckSignerIdentity { slot, .. } => {
                         let cached = prechecked_identity.take();
                         let verified = match cached {
                             Some(found) => {
-                                if identity_matches_step(&found, slot, scheme, chain, step_account)
-                                {
+                                if identity_matches_step(&found, step_account) {
                                     identity = Some(found);
                                     true
                                 } else {
@@ -2939,13 +2924,7 @@ fn execute_task(
                             }
                             None => match deps.signer.slot_identity(slot) {
                                 Ok(found) => {
-                                    if identity_matches_step(
-                                        &found,
-                                        slot,
-                                        scheme,
-                                        chain,
-                                        step_account,
-                                    ) {
+                                    if identity_matches_step(&found, step_account) {
                                         identity = Some(found);
                                         true
                                     } else {

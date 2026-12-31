@@ -14,20 +14,21 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use base64::Engine as _;
 use serde::{Deserialize, Serialize};
-use uniclaviger_data::bridge::{BridgeTransferId, BridgeWriteStep};
-use uniclaviger_data::shapes::{Network, RequestId, SafeErrorCode};
 use uniclaviger_data::signer::{
-    SignMessageRequest, SignMessageRequestV2, SignatureScheme, SignerAllocateEventAccountRequest,
-    SignerCapability, SignerChain, SignerEventAccountCapability, SignerEventAccountHandle,
-    SignerGetIdentityRequestV2, SignerKeySlot, SignerProtocolError, SignerProvider, SignerResponse,
-    SignerResponseV2, SignerRetireEventAccountRequest, SignerSignEventAccountRequest,
-    SignerSlotIdentity, SignerSlotPublicIdentity, SignerState,
+    SignerKeySlot, SignerProtocolError, SignerProvider, SignerRequestV2, SignerResponse,
+    SignerResponseV2, SignerSlotIdentity, SignerState,
 };
-use uniclaviger_data::write::{MessageDigest, SignerPublicKey, SignerSocketPath, WriteErrorCode};
+use uniclaviger_data::write::{SignerSocketPath, WriteErrorCode};
 use uniclaviger_openssl_signer::{ControlResponse, PassphraseBytes, harden_process};
+use uniclaviger_signer_client::{
+    DecodeRequestOutcome, DecodeRequestTask, DecodeRequestV2Outcome, DecodeRequestV2Task,
+    EncodeReplyOutcome, EncodeReplyTask, EncodeReplyV2Outcome, EncodeReplyV2Task, Frame, SignReply,
+    SIGN_KIND_GET_IDENTITY,
+};
 use zeroize::Zeroizing;
+
+pub use uniclaviger_signer_client::{SIGN_FRAME_VERSION, SIGN_FRAME_VERSION_V2};
 
 use crate::engine::{LockReason, SignerEngine, SignerHostConfig};
 use crate::host_internal::{
@@ -35,23 +36,6 @@ use crate::host_internal::{
     peer_uid, read_passphrase_from_fd, read_passphrase_from_tty, remove_socket, signal_received,
 };
 
-/// Sign-socket frame version implemented by the frozen v1 wire contract.
-pub const SIGN_FRAME_VERSION: u16 = 1;
-/// Sign-socket frame version for the explicit-slot v2 envelope protocol.
-pub const SIGN_FRAME_VERSION_V2: u16 = 2;
-/// Sign-socket request kinds.
-pub const SIGN_KIND_GET_IDENTITY: u8 = 1;
-pub const SIGN_KIND_SIGN_MESSAGE: u8 = 2;
-pub const SIGN_KIND_ALLOCATE_EVENT_ACCOUNT: u8 = 3;
-pub const SIGN_KIND_SIGN_EVENT_ACCOUNT: u8 = 4;
-pub const SIGN_KIND_RETIRE_EVENT_ACCOUNT: u8 = 5;
-/// Sign-socket response kinds.
-pub const SIGN_KIND_IDENTITY: u8 = 1;
-pub const SIGN_KIND_SIGNED: u8 = 2;
-pub const SIGN_KIND_ERROR: u8 = 3;
-pub const SIGN_KIND_EVENT_ACCOUNT_ALLOCATED: u8 = 4;
-pub const SIGN_KIND_EVENT_ACCOUNT_SIGNED: u8 = 5;
-pub const SIGN_KIND_EVENT_ACCOUNT_RETIRED: u8 = 6;
 /// Control-socket request/response kinds use a distinct namespace so a control
 /// frame can never be accepted by the sign socket and vice versa.
 pub const CONTROL_FRAME_VERSION: u16 = 1;
@@ -151,67 +135,39 @@ fn write_frame<W: Write>(
         .map_err(|_| FrameError::Io)
 }
 
-#[derive(Serialize, Deserialize)]
-struct WireSignMessageRequest {
-    request_id: RequestId,
-    message_bytes: String,
-    message_digest: MessageDigest,
-    network: Network,
-    context: String,
-}
-
-fn decode_sign_request(body: &[u8]) -> Result<SignMessageRequest, WriteErrorCode> {
-    let wire: WireSignMessageRequest =
-        serde_json::from_slice(body).map_err(|_| WriteErrorCode::ContractViolation)?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(wire.message_bytes.as_bytes())
-        .map_err(|_| WriteErrorCode::ContractViolation)?;
-    SignMessageRequest::new(
-        wire.request_id,
-        bytes,
-        wire.message_digest,
-        wire.network,
-        wire.context,
-    )
-    .map_err(|error| match error.code {
-        SafeErrorCode::UnsupportedSource => WriteErrorCode::UnsupportedNetwork,
-        _ => WriteErrorCode::ContractViolation,
-    })
-}
-
 fn encode_error(code: WriteErrorCode) -> Vec<u8> {
     serde_json::to_vec(&code).unwrap_or_else(|_| b"\"ContractViolation\"".to_vec())
 }
 
-fn write_sign_error(
+fn write_sign_reply_v1(
     stream: &mut UnixStream,
     max_frame_bytes: u32,
-    code: WriteErrorCode,
-) -> Result<(), FrameError> {
-    write_frame(
-        stream,
-        max_frame_bytes,
-        SIGN_FRAME_VERSION,
-        SIGN_KIND_ERROR,
-        &encode_error(code),
-    )
+    reply: &SignReply,
+) {
+    if let EncodeReplyOutcome::Frame(frame) =
+        EncodeReplyTask::new().encode_reply(reply, max_frame_bytes)
+    {
+        let _ = write_encoded_frame(stream, &frame);
+    }
 }
 
-fn write_sign_response_v2(
+fn write_sign_reply_v2(
     stream: &mut UnixStream,
     max_frame_bytes: u32,
     response: &SignerResponseV2,
-) -> Result<(), FrameError> {
-    let kind = match response {
-        SignerResponseV2::Identity(_) => SIGN_KIND_IDENTITY,
-        SignerResponseV2::Signed(_) => SIGN_KIND_SIGNED,
-        SignerResponseV2::Error(_) => SIGN_KIND_ERROR,
-        SignerResponseV2::EventAccountAllocated(_) => SIGN_KIND_EVENT_ACCOUNT_ALLOCATED,
-        SignerResponseV2::EventAccountSigned(_) => SIGN_KIND_EVENT_ACCOUNT_SIGNED,
-        SignerResponseV2::EventAccountRetired(_) => SIGN_KIND_EVENT_ACCOUNT_RETIRED,
-    };
-    let body = serde_json::to_vec(response).map_err(|_| FrameError::Protocol)?;
-    write_frame(stream, max_frame_bytes, SIGN_FRAME_VERSION_V2, kind, &body)
+) {
+    if let EncodeReplyV2Outcome::Frame(frame) =
+        EncodeReplyV2Task::new().encode_reply(response, max_frame_bytes)
+    {
+        let _ = write_encoded_frame(stream, &frame);
+    }
+}
+
+fn write_encoded_frame(stream: &mut UnixStream, frame: &Frame) -> Result<(), FrameError> {
+    stream
+        .write_all(&frame.to_bytes())
+        .and_then(|_| stream.flush())
+        .map_err(|_| FrameError::Io)
 }
 
 fn write_control_error(stream: &mut UnixStream, code: WriteErrorCode) -> Result<(), FrameError> {
@@ -254,149 +210,6 @@ fn write_control_identity_v2(
     )
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-enum SignerRequestV2Wire {
-    GetIdentity(SignerGetIdentityRequestV2Wire),
-    SignMessage(SignMessageRequestV2Wire),
-    AllocateEventAccount(SignerAllocateEventAccountRequestWire),
-    SignEventAccountDigest(SignerSignEventAccountRequestWire),
-    RetireEventAccount(SignerRetireEventAccountRequestWire),
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SignerGetIdentityRequestV2Wire {
-    protocol_version: u16,
-    slot: SignerKeySlot,
-    capability: SignerCapability,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SignMessageRequestV2Wire {
-    protocol_version: u16,
-    request_id: RequestId,
-    message_bytes: Vec<u8>,
-    message_digest: MessageDigest,
-    chain: SignerChain,
-    slot: SignerKeySlot,
-    scheme: SignatureScheme,
-    capability: SignerCapability,
-    expected_public_identity: SignerSlotPublicIdentity,
-    context: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SignerAllocateEventAccountRequestWire {
-    protocol_version: u16,
-    transfer_id: BridgeTransferId,
-    step: BridgeWriteStep,
-    chain: SignerChain,
-    capability: SignerEventAccountCapability,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SignerSignEventAccountRequestWire {
-    protocol_version: u16,
-    request_id: RequestId,
-    handle: SignerEventAccountHandle,
-    transfer_id: BridgeTransferId,
-    step: BridgeWriteStep,
-    chain: SignerChain,
-    capability: SignerEventAccountCapability,
-    event_public_key: SignerPublicKey,
-    message_bytes: Vec<u8>,
-    message_digest: MessageDigest,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SignerRetireEventAccountRequestWire {
-    protocol_version: u16,
-    handle: SignerEventAccountHandle,
-    transfer_id: BridgeTransferId,
-    step: BridgeWriteStep,
-    chain: SignerChain,
-    capability: SignerEventAccountCapability,
-    event_public_key: SignerPublicKey,
-}
-
-enum DecodedRequestV2 {
-    GetIdentity(SignerGetIdentityRequestV2),
-    SignMessage(SignMessageRequestV2),
-    AllocateEventAccount(SignerAllocateEventAccountRequest),
-    SignEventAccountDigest(SignerSignEventAccountRequest),
-    RetireEventAccount(SignerRetireEventAccountRequest),
-}
-
-fn decode_request_v2(kind: u8, body: &[u8]) -> Result<DecodedRequestV2, SignerProtocolError> {
-    let wire: SignerRequestV2Wire =
-        serde_json::from_slice(body).map_err(|_| SignerProtocolError::InvalidRequest)?;
-    match (kind, wire) {
-        (SIGN_KIND_GET_IDENTITY, SignerRequestV2Wire::GetIdentity(wire)) => {
-            let request =
-                SignerGetIdentityRequestV2::new(wire.protocol_version, wire.slot, wire.capability)?;
-            Ok(DecodedRequestV2::GetIdentity(request))
-        }
-        (SIGN_KIND_SIGN_MESSAGE, SignerRequestV2Wire::SignMessage(wire)) => {
-            let request = SignMessageRequestV2::new(
-                wire.protocol_version,
-                wire.request_id,
-                wire.message_bytes,
-                wire.message_digest,
-                wire.chain,
-                wire.slot,
-                wire.scheme,
-                wire.capability,
-                wire.expected_public_identity,
-                wire.context,
-            )?;
-            Ok(DecodedRequestV2::SignMessage(request))
-        }
-        (SIGN_KIND_ALLOCATE_EVENT_ACCOUNT, SignerRequestV2Wire::AllocateEventAccount(wire)) => {
-            let request = SignerAllocateEventAccountRequest::new(
-                wire.protocol_version,
-                wire.transfer_id,
-                wire.step,
-                wire.chain,
-                wire.capability,
-            )?;
-            Ok(DecodedRequestV2::AllocateEventAccount(request))
-        }
-        (SIGN_KIND_SIGN_EVENT_ACCOUNT, SignerRequestV2Wire::SignEventAccountDigest(wire)) => {
-            let request = SignerSignEventAccountRequest::new(
-                wire.protocol_version,
-                wire.request_id,
-                wire.handle,
-                wire.transfer_id,
-                wire.step,
-                wire.chain,
-                wire.capability,
-                wire.event_public_key,
-                wire.message_bytes,
-                wire.message_digest,
-            )?;
-            Ok(DecodedRequestV2::SignEventAccountDigest(request))
-        }
-        (SIGN_KIND_RETIRE_EVENT_ACCOUNT, SignerRequestV2Wire::RetireEventAccount(wire)) => {
-            let request = SignerRetireEventAccountRequest::new(
-                wire.protocol_version,
-                wire.handle,
-                wire.transfer_id,
-                wire.step,
-                wire.chain,
-                wire.capability,
-                wire.event_public_key,
-            )?;
-            Ok(DecodedRequestV2::RetireEventAccount(request))
-        }
-        _ => Err(SignerProtocolError::InvalidRequest),
-    }
-}
-
 fn handle_sign_connection_v1(
     mut stream: &mut UnixStream,
     engine: &mut SignerEngine,
@@ -405,70 +218,59 @@ fn handle_sign_connection_v1(
     kind: u8,
     body: &Zeroizing<Vec<u8>>,
 ) {
-    match kind {
-        SIGN_KIND_GET_IDENTITY => {
-            if !body.is_empty() {
-                let _ = write_sign_error(
-                    &mut stream,
-                    max_frame_bytes,
-                    WriteErrorCode::ContractViolation,
-                );
-                return;
-            }
-            match engine.identity() {
-                Ok(identity) => {
-                    if let Ok(encoded) = serde_json::to_vec(&identity) {
-                        let _ = write_frame(
-                            &mut stream,
-                            max_frame_bytes,
-                            SIGN_FRAME_VERSION,
-                            SIGN_KIND_IDENTITY,
-                            &encoded,
-                        );
-                    }
-                }
-                Err(code) => {
-                    let _ = write_sign_error(&mut stream, max_frame_bytes, code);
-                }
-            }
-        }
-        SIGN_KIND_SIGN_MESSAGE => {
-            let request = match decode_sign_request(body) {
-                Ok(request) => request,
-                Err(code) => {
-                    let _ = write_sign_error(&mut stream, max_frame_bytes, code);
-                    return;
-                }
-            };
-            match engine.sign(&request, now_ms) {
-                SignerResponse::Signed(signed) => {
-                    if let Ok(encoded) = serde_json::to_vec(&signed) {
-                        let _ = write_frame(
-                            &mut stream,
-                            max_frame_bytes,
-                            SIGN_FRAME_VERSION,
-                            SIGN_KIND_SIGNED,
-                            &encoded,
-                        );
-                    }
-                }
-                SignerResponse::Error(code) => {
-                    let _ = write_sign_error(&mut stream, max_frame_bytes, code);
-                }
-                SignerResponse::Identity(_) => {
-                    let _ = write_sign_error(
-                        &mut stream,
-                        max_frame_bytes,
-                        WriteErrorCode::ContractViolation,
-                    );
-                }
-            }
-        }
-        _ => {
-            let _ = write_sign_error(
+    if kind == SIGN_KIND_GET_IDENTITY {
+        if !body.is_empty() {
+            write_sign_reply_v1(
                 &mut stream,
                 max_frame_bytes,
-                WriteErrorCode::ContractViolation,
+                &SignReply::Error(WriteErrorCode::ContractViolation),
+            );
+            return;
+        }
+        match engine.identity() {
+            Ok(identity) => {
+                write_sign_reply_v1(
+                    &mut stream,
+                    max_frame_bytes,
+                    &SignReply::Identity(identity),
+                );
+            }
+            Err(code) => {
+                write_sign_reply_v1(&mut stream, max_frame_bytes, &SignReply::Error(code));
+            }
+        }
+        return;
+    }
+    let request = match DecodeRequestTask::new().decode_request(
+        SIGN_FRAME_VERSION,
+        kind,
+        body.as_slice(),
+    ) {
+        DecodeRequestOutcome::Request(request) => request,
+        other => {
+            let code = other
+                .error_code()
+                .unwrap_or(WriteErrorCode::ContractViolation);
+            write_sign_reply_v1(&mut stream, max_frame_bytes, &SignReply::Error(code));
+            return;
+        }
+    };
+    match engine.sign(&request, now_ms) {
+        SignerResponse::Signed(signed) => {
+            write_sign_reply_v1(
+                &mut stream,
+                max_frame_bytes,
+                &SignReply::Signed(signed),
+            );
+        }
+        SignerResponse::Error(code) => {
+            write_sign_reply_v1(&mut stream, max_frame_bytes, &SignReply::Error(code));
+        }
+        SignerResponse::Identity(_) => {
+            write_sign_reply_v1(
+                &mut stream,
+                max_frame_bytes,
+                &SignReply::Error(WriteErrorCode::ContractViolation),
             );
         }
     }
@@ -482,24 +284,33 @@ fn handle_sign_connection_v2(
     kind: u8,
     body: &Zeroizing<Vec<u8>>,
 ) {
-    let response = match decode_request_v2(kind, body) {
-        Ok(DecodedRequestV2::GetIdentity(request)) => match engine.slot_identity(request.slot()) {
-            Ok(identity) => SignerResponseV2::Identity(identity),
-            Err(error) => SignerResponseV2::Error(error),
+    let response = match DecodeRequestV2Task::new().decode_request(
+        SIGN_FRAME_VERSION_V2,
+        kind,
+        body.as_slice(),
+    ) {
+        DecodeRequestV2Outcome::Request(request) => match request {
+            SignerRequestV2::GetIdentity(request) => match engine.slot_identity(request.slot()) {
+                Ok(identity) => SignerResponseV2::Identity(identity),
+                Err(error) => SignerResponseV2::Error(error),
+            },
+            SignerRequestV2::SignMessage(request) => engine.sign_v2(&request, now_ms),
+            SignerRequestV2::AllocateEventAccount(request) => {
+                engine.allocate_event_account(&request, now_ms)
+            }
+            SignerRequestV2::SignEventAccountDigest(request) => {
+                engine.sign_event_account(&request, now_ms)
+            }
+            SignerRequestV2::RetireEventAccount(request) => {
+                engine.retire_event_account(&request, now_ms)
+            }
         },
-        Ok(DecodedRequestV2::SignMessage(request)) => engine.sign_v2(&request, now_ms),
-        Ok(DecodedRequestV2::AllocateEventAccount(request)) => {
-            engine.allocate_event_account(&request, now_ms)
+        DecodeRequestV2Outcome::BadVersion => {
+            SignerResponseV2::Error(SignerProtocolError::UnsupportedProtocolVersion)
         }
-        Ok(DecodedRequestV2::SignEventAccountDigest(request)) => {
-            engine.sign_event_account(&request, now_ms)
-        }
-        Ok(DecodedRequestV2::RetireEventAccount(request)) => {
-            engine.retire_event_account(&request, now_ms)
-        }
-        Err(error) => SignerResponseV2::Error(error),
+        DecodeRequestV2Outcome::Rejected(error) => SignerResponseV2::Error(error),
     };
-    let _ = write_sign_response_v2(&mut stream, max_frame_bytes, &response);
+    write_sign_reply_v2(&mut stream, max_frame_bytes, &response);
 }
 
 fn handle_sign_connection(
@@ -514,10 +325,10 @@ fn handle_sign_connection(
     let (version, kind, body) = match read_frame(&mut stream, max_frame_bytes) {
         Ok(frame) => frame,
         Err(FrameError::Protocol) => {
-            let _ = write_sign_error(
+            write_sign_reply_v1(
                 &mut stream,
                 max_frame_bytes,
-                WriteErrorCode::ContractViolation,
+                &SignReply::Error(WriteErrorCode::ContractViolation),
             );
             return;
         }
@@ -531,10 +342,10 @@ fn handle_sign_connection(
             handle_sign_connection_v2(&mut stream, engine, now_ms, max_frame_bytes, kind, &body);
         }
         _ => {
-            let _ = write_sign_error(
+            write_sign_reply_v1(
                 &mut stream,
                 max_frame_bytes,
-                WriteErrorCode::ContractViolation,
+                &SignReply::Error(WriteErrorCode::ContractViolation),
             );
         }
     }
