@@ -4623,3 +4623,232 @@ fn resolve_evidence_owns_record_observation_status_and_proof_answers() {
         BridgeTransferStatus::ManualIntervention
     );
 }
+
+fn record_with_last_known(
+    record: &BridgeTransferRecord,
+    facts: Vec<LastKnownFact>,
+) -> BridgeTransferRecord {
+    BridgeTransferRecord::new(
+        record.transfer_id().clone(),
+        record.route(),
+        record.source_request_id().clone(),
+        record.payer().clone(),
+        record.recipient().clone(),
+        record.amount(),
+        record.mode(),
+        record.fee_bound(),
+        record.status(),
+        record.next_step(),
+        record.burn_tx().cloned(),
+        record.message_id(),
+        record.verified().cloned(),
+        record.approve().clone(),
+        record.burn().clone(),
+        record.receive().clone(),
+        facts,
+        record.updated_at(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn resolve_evidence_owns_credit_evidence_and_consumed_without_credit_stays_pending() {
+    let task = ResolveEvidenceTask::new();
+    let route = eth_to_sol();
+    let now = Timestamp::from_millis(TIME);
+    let base = burn_confirmed_record(route);
+    let third_party_tx = tx_for(route.destination(), 0x52);
+    let credited = record_with_last_known(
+        &base,
+        vec![
+            LastKnownFact::new("destinationConsumed", "true", now).unwrap(),
+            LastKnownFact::new("destinationCreditEvidence", "true", now).unwrap(),
+            LastKnownFact::new(
+                "destinationThirdPartyTx",
+                SignatureBytes::from_bytes([0x52; 64]).to_base58(),
+                now,
+            )
+            .unwrap(),
+        ],
+    );
+    let credited_outcome = task.run(ResolveEvidenceInput::Status {
+        command: BridgeCommand::Status,
+        resume: false,
+        record: &credited,
+        source: None,
+        proof: None,
+        destination: None,
+        now,
+    });
+    let ResolveEvidenceOutcome::Matched(ResolvedEvidence::Status(credited_resolution)) =
+        credited_outcome
+    else {
+        panic!("credited third-party completion must match");
+    };
+    assert_eq!(
+        credited_resolution.report_status,
+        BridgeTransferStatus::Completed
+    );
+    assert_eq!(credited_resolution.next_step, BridgeNextStep::Complete);
+    assert_eq!(
+        credited_resolution.step_result,
+        BridgeStepResult::Completed
+    );
+    assert_eq!(credited_resolution.submitted, SubmittedState::True);
+    assert_eq!(
+        credited_resolution.destination_tx,
+        Some(third_party_tx.clone())
+    );
+    assert!(!credited_resolution.conflicting);
+    assert!(credited_resolution.error.is_none());
+    assert!(credited_resolution.proof_request.is_none());
+    assert_eq!(
+        credited_resolution.warnings,
+        vec![
+            "message already consumed on the destination chain by a third party; verified destination credit evidence; do not resend"
+                .to_string()
+        ]
+    );
+    assert_eq!(credited_resolution.record_transitions.len(), 1);
+    let transitioned = &credited_resolution.record_transitions[0].record;
+    assert_eq!(transitioned.status(), BridgeTransferStatus::Completed);
+    assert_eq!(transitioned.receive().state(), BridgeStepState::Confirmed);
+    assert_eq!(transitioned.receive().tx(), Some(&third_party_tx));
+
+    let consumed_missing_credit = record_with_last_known(
+        &base,
+        vec![LastKnownFact::new("destinationConsumed", "true", now).unwrap()],
+    );
+    let missing_outcome = task.run(ResolveEvidenceInput::Status {
+        command: BridgeCommand::Status,
+        resume: false,
+        record: &consumed_missing_credit,
+        source: None,
+        proof: None,
+        destination: None,
+        now,
+    });
+    let ResolveEvidenceOutcome::PendingVerification(ResolvedEvidence::Status(missing_resolution)) =
+        missing_outcome
+    else {
+        panic!("consumed without credit evidence must stay pending verification");
+    };
+    assert_eq!(
+        missing_resolution.report_status,
+        BridgeTransferStatus::ManualIntervention
+    );
+    assert_eq!(
+        missing_resolution.next_step,
+        BridgeNextStep::ManualIntervention
+    );
+    assert_eq!(missing_resolution.step_result, BridgeStepResult::Pending);
+    assert_eq!(missing_resolution.submitted, SubmittedState::False);
+    assert_eq!(missing_resolution.destination_tx, None);
+    assert!(!missing_resolution.conflicting);
+    assert!(missing_resolution.proof_request.is_none());
+    assert!(missing_resolution.record_transitions.is_empty());
+    assert_eq!(
+        missing_resolution.error.as_ref().map(BridgeError::code),
+        Some(BridgeErrorCode::ManualIntervention)
+    );
+    assert_eq!(
+        missing_resolution.warnings,
+        vec![
+            "message already consumed but destination credit evidence is missing; verify manually"
+                .to_string()
+        ]
+    );
+
+    let credit_without_tx = record_with_last_known(
+        &base,
+        vec![
+            LastKnownFact::new("destinationConsumed", "true", now).unwrap(),
+            LastKnownFact::new("destinationCreditEvidence", "true", now).unwrap(),
+        ],
+    );
+    let no_tx_outcome = task.run(ResolveEvidenceInput::Status {
+        command: BridgeCommand::Status,
+        resume: false,
+        record: &credit_without_tx,
+        source: None,
+        proof: None,
+        destination: None,
+        now,
+    });
+    let ResolveEvidenceOutcome::Conflicting(ResolvedEvidence::Status(no_tx_resolution)) =
+        no_tx_outcome
+    else {
+        panic!("credit evidence without the third-party transaction must be conflicting");
+    };
+    assert!(no_tx_resolution.conflicting);
+    assert_eq!(no_tx_resolution.destination_tx, None);
+    assert_eq!(
+        no_tx_resolution.report_status,
+        BridgeTransferStatus::ManualIntervention
+    );
+    assert_eq!(
+        no_tx_resolution.next_step,
+        BridgeNextStep::ManualIntervention
+    );
+    assert_eq!(
+        no_tx_resolution.error.as_ref().map(BridgeError::code),
+        Some(BridgeErrorCode::ManualIntervention)
+    );
+    assert_eq!(
+        no_tx_resolution.warnings,
+        vec![
+            "message already consumed but destination credit evidence is missing; verify manually"
+                .to_string()
+        ]
+    );
+    assert!(no_tx_resolution.record_transitions.is_empty());
+
+    let own_receive_tx = tx_for(route.destination(), 0x53);
+    let amount = amount();
+    let completed_own = make_record(
+        route,
+        "transfer-burn-001",
+        "request-burn-001",
+        payer(route),
+        recipient(route),
+        amount,
+        BridgeMode::Standard,
+        fee_bound(),
+        BridgeTransferStatus::Completed,
+        BridgeNextStep::Complete,
+        Some(tx_for(route.source(), 0x21)),
+        Some(message_id(3)),
+        Some(verified(route, amount)),
+        approve_skipped(),
+        step_record(
+            BridgeWriteStep::Burn,
+            BridgeStepState::Confirmed,
+            Some(tx_for(route.source(), 0x21)),
+            Some(BridgeDigest::from_bytes([4; 32])),
+        ),
+        step_record(
+            BridgeWriteStep::Receive,
+            BridgeStepState::Confirmed,
+            Some(own_receive_tx.clone()),
+            None,
+        ),
+    );
+    let own_outcome = task.run(ResolveEvidenceInput::Status {
+        command: BridgeCommand::Status,
+        resume: false,
+        record: &completed_own,
+        source: None,
+        proof: None,
+        destination: None,
+        now,
+    });
+    let ResolveEvidenceOutcome::Matched(ResolvedEvidence::Status(own_resolution)) = own_outcome
+    else {
+        panic!("confirmed receive completion must match");
+    };
+    assert_eq!(own_resolution.report_status, BridgeTransferStatus::Completed);
+    assert_eq!(own_resolution.next_step, BridgeNextStep::Complete);
+    assert_eq!(own_resolution.destination_tx, Some(own_receive_tx));
+    assert!(own_resolution.warnings.is_empty());
+    assert!(!own_resolution.conflicting);
+}
