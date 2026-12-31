@@ -326,6 +326,9 @@ pub enum QueryDispatch {
     Sections(SectionRequirement),
     AccountEvidence(AccountEvidenceRequirement),
     Fields(FieldSupplementRequirement),
+    /// Permit for the Host-owned ReconcilePositions attribution and
+    /// same-account identity answer over the frozen query dataset.
+    Reconcile(Dataset),
 }
 
 impl QueryDispatch {
@@ -334,6 +337,7 @@ impl QueryDispatch {
             QueryDispatch::Sections(requirement) => &requirement.target,
             QueryDispatch::AccountEvidence(requirement) => &requirement.target,
             QueryDispatch::Fields(requirement) => &requirement.target,
+            QueryDispatch::Reconcile(dataset) => &dataset.target,
         }
     }
 }
@@ -519,6 +523,7 @@ pub(crate) fn start_query(start: QueryStart, plan: QueryPlan) -> StartOutcome {
         collect_accounts: None,
         field_requirements_outstanding: BTreeMap::new(),
         accepted_fields: BTreeMap::new(),
+        reconcile_phase: None,
         pending_dispatches,
         report: None,
         terminal: None,
@@ -528,6 +533,12 @@ pub(crate) fn start_query(start: QueryStart, plan: QueryPlan) -> StartOutcome {
     };
     session.advance(query_flow::Event::TargetFrozen);
     StartOutcome::Started(Box::new(session))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReconcilePhase {
+    AfterCollect,
+    BeforeSeal,
 }
 
 /// One running query session driven by injected external results.
@@ -543,6 +554,7 @@ pub(crate) struct QuerySession {
     collect_accounts: Option<ExternalEvidence>,
     field_requirements_outstanding: BTreeMap<PositionKey, FieldSupplementRequirement>,
     accepted_fields: BTreeMap<PositionKey, ExternalEvidence>,
+    reconcile_phase: Option<ReconcilePhase>,
     pending_dispatches: VecDeque<QueryDispatch>,
     report: Option<Report>,
     terminal: Option<QueryTerminal>,
@@ -601,6 +613,7 @@ impl QuerySession {
         };
         self.pending_dispatches.clear();
         self.field_requirements_outstanding.clear();
+        self.reconcile_phase = None;
         let from = self.stage;
         self.stage = next;
         self.trace.push(QueryEdge {
@@ -632,6 +645,31 @@ impl QuerySession {
                 ReplyDisposition::IgnoredWrongType
             }
         }
+    }
+
+    /// Consume the single Host-owned ReconcilePositions attribution answer for
+    /// the current permit. Only the phase that requested it accepts it; a
+    /// mismatched target or out-of-order answer never advances the session.
+    pub(crate) fn accept_reconciled(&mut self, attributed: AttributedDataset) -> ReplyDisposition {
+        if self.terminal.is_some() {
+            self.record_contract_error(
+                "reconcile answer arrived after the query reached a terminal state",
+            );
+            return ReplyDisposition::IgnoredTerminal;
+        }
+        let Some(phase) = self.reconcile_phase.take() else {
+            self.record_contract_error("reconcile answer has no matching dispatched query task");
+            return ReplyDisposition::IgnoredWrongType;
+        };
+        if attributed.target != self.target {
+            self.reconcile_phase = Some(phase);
+            self.record_contract_error(
+                "stale reconcile answer does not match the frozen query target",
+            );
+            return ReplyDisposition::IgnoredStaleTarget;
+        }
+        self.apply_reconciled(phase, attributed);
+        ReplyDisposition::Accepted
     }
 
     fn record_contract_error(&mut self, message: &str) {
@@ -692,7 +730,10 @@ impl QuerySession {
         }
 
         if self.pending_collect.is_empty() {
-            self.on_collected();
+            self.reconcile_phase = Some(ReconcilePhase::AfterCollect);
+            let dataset = self.collect_dataset();
+            self.pending_dispatches
+                .push_back(QueryDispatch::Reconcile(dataset));
         }
         ReplyDisposition::Accepted
     }
@@ -733,19 +774,26 @@ impl QuerySession {
         self.accepted_fields.insert(key, reply.evidence);
 
         if self.field_requirements_outstanding.is_empty() {
-            self.advance(query_flow::Event::FieldsResolved);
+            self.reconcile_phase = Some(ReconcilePhase::BeforeSeal);
             let dataset = self.finish_field_dataset();
-            self.seal_and_terminal(dataset);
+            self.pending_dispatches
+                .push_back(QueryDispatch::Reconcile(dataset));
         }
         ReplyDisposition::Accepted
     }
 
-    fn on_collected(&mut self) {
-        let dataset = self.collect_dataset();
-        let assessment = assess_dataset(&dataset, &self.field_catalog);
+    fn apply_reconciled(&mut self, phase: ReconcilePhase, attributed: AttributedDataset) {
+        match phase {
+            ReconcilePhase::AfterCollect => self.apply_after_collect(attributed),
+            ReconcilePhase::BeforeSeal => self.apply_before_seal(attributed),
+        }
+    }
+
+    fn apply_after_collect(&mut self, attributed: AttributedDataset) {
+        let assessment = assess_dataset(&attributed, &self.field_catalog);
         if !assessment.usable_facts {
             self.advance(query_flow::Event::NoUsableFacts);
-            let report = self.emit_report(&dataset);
+            let report = self.emit_report(&attributed);
             let terminal = QueryTerminal::Error(report.clone());
             self.report = Some(report);
             self.terminal = Some(terminal);
@@ -753,7 +801,7 @@ impl QuerySession {
         }
         self.advance(query_flow::Event::FactsAvailable);
 
-        let keys = attributed_keys(&dataset);
+        let keys = attributed_keys(&attributed);
         let mut planned = Vec::new();
         for key in keys {
             let requirements = self.plan.requirements_for(key.kind);
@@ -765,7 +813,7 @@ impl QuerySession {
             // requirement; field-to-source mapping stays with the source.
             let mut grouped: Vec<(PricingBasis, Vec<FieldId>)> = Vec::new();
             for requirement in requirements {
-                if has_known_field(&dataset, &key, &requirement.field) {
+                if has_known_field(&attributed, &key, &requirement.field) {
                     continue;
                 }
                 if let Some((_, fields)) = grouped
@@ -786,7 +834,7 @@ impl QuerySession {
 
         if planned.is_empty() {
             self.advance(query_flow::Event::NoMoreFields);
-            self.seal_and_terminal(dataset);
+            self.seal_and_terminal(&attributed);
             return;
         }
 
@@ -808,8 +856,14 @@ impl QuerySession {
         }
     }
 
-    fn seal_and_terminal(&mut self, dataset: Dataset) {
-        let report = self.emit_report(&dataset);
+    fn apply_before_seal(&mut self, mut attributed: AttributedDataset) {
+        add_missing_required_fields(&mut attributed, &self.plan);
+        self.advance(query_flow::Event::FieldsResolved);
+        self.seal_and_terminal(&attributed);
+    }
+
+    fn seal_and_terminal(&mut self, dataset: &AttributedDataset) {
+        let report = self.emit_report(dataset);
         let event = match report.status {
             Completeness::Complete => query_flow::Event::SealedComplete,
             Completeness::Partial => query_flow::Event::SealedPartial,
@@ -825,7 +879,7 @@ impl QuerySession {
         self.terminal = Some(terminal);
     }
 
-    fn emit_report(&mut self, dataset: &Dataset) -> Report {
+    fn emit_report(&mut self, dataset: &AttributedDataset) -> Report {
         let report = seal_dataset(&self.frozen_binding, dataset, &self.field_catalog);
         self.reports_emitted += 1;
         report
@@ -858,7 +912,6 @@ impl QuerySession {
         for (key, evidence) in &self.accepted_fields {
             merge_evidence(&mut dataset, evidence, Some(key));
         }
-        add_missing_required_fields(&mut dataset, &self.plan);
         dataset
     }
 }
@@ -930,20 +983,13 @@ fn merge_evidence(
     }
 }
 
-fn attributed_keys(dataset: &Dataset) -> Vec<PositionKey> {
-    let target = &dataset.target;
+fn attributed_keys(dataset: &AttributedDataset) -> Vec<PositionKey> {
     let mut keys = BTreeSet::new();
     for observation in &dataset.observations {
-        if observation.key.network == target.scope.network
-            && observation.key.wallet == target.wallet
-        {
-            keys.insert(observation.key.clone());
-        }
+        keys.insert(observation.key.clone());
     }
     for conflict in &dataset.conflicts {
-        if conflict.key.network == target.scope.network && conflict.key.wallet == target.wallet {
-            keys.insert(conflict.key.clone());
-        }
+        keys.insert(conflict.key.clone());
     }
     keys.into_iter().collect()
 }
@@ -955,13 +1001,13 @@ fn is_known_value(value: &ObservationValue) -> bool {
     )
 }
 
-fn has_known_field(dataset: &Dataset, key: &PositionKey, field: &FieldId) -> bool {
+fn has_known_field(dataset: &AttributedDataset, key: &PositionKey, field: &FieldId) -> bool {
     dataset.observations.iter().any(|observation| {
         observation.key == *key && observation.field == *field && is_known_value(&observation.value)
     })
 }
 
-fn add_missing_required_fields(dataset: &mut Dataset, plan: &QueryPlan) {
+fn add_missing_required_fields(dataset: &mut AttributedDataset, plan: &QueryPlan) {
     let keys = attributed_keys(dataset);
     for key in keys {
         let requirements = plan.requirements_for(key.kind);

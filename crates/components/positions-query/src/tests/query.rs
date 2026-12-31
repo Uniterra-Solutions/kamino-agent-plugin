@@ -31,8 +31,160 @@ fn field_catalog() -> FieldCatalog {
         .expect("parse field catalog fixture")
 }
 
+fn attributed_for_fixture(dataset: &Dataset) -> AttributedDataset {
+    let target = &dataset.target;
+    let mut candidate_observations = Vec::new();
+    let mut foreign_issues = Vec::new();
+    for observation in &dataset.observations {
+        if observation.key.network == target.scope.network
+            && observation.key.wallet == target.wallet
+        {
+            candidate_observations.push(observation.clone());
+        } else {
+            foreign_issues.push(Issue {
+                code: IssueCode::OwnerMismatch,
+                affected: vec![AffectedItem::Position(observation.key.clone())],
+                reason:
+                    "observation belongs to a different network or wallet than the frozen target"
+                        .to_string(),
+                next_step: "discard the unrelated observation and re-query the frozen target"
+                    .to_string(),
+                retryable: false,
+            });
+        }
+    }
+    for conflict in &dataset.conflicts {
+        for observation in [&conflict.first, &conflict.second] {
+            if observation.key.network == target.scope.network
+                && observation.key.wallet == target.wallet
+                && !candidate_observations.contains(observation)
+            {
+                candidate_observations.push(observation.clone());
+            }
+        }
+    }
+    type Identity = (Network, WalletAddress, String, String);
+    let identity = |key: &PositionKey| match &key.subject {
+        PositionSubject::Obligation(locator) => Some((
+            key.network,
+            key.wallet.clone(),
+            locator.market.0.clone(),
+            locator.obligation.0.clone(),
+        )),
+        _ => None,
+    };
+    let rank = |kind: EquityKind| match kind {
+        EquityKind::Multiply => 3,
+        EquityKind::Leverage => 2,
+        EquityKind::Lending => 1,
+        _ => 0,
+    };
+    let mut kinds: BTreeMap<Identity, EquityKind> = BTreeMap::new();
+    for observation in &candidate_observations {
+        let Some(id) = identity(&observation.key) else {
+            continue;
+        };
+        let kind = observation.key.kind;
+        kinds
+            .entry(id)
+            .and_modify(|current| {
+                if rank(kind) > rank(*current) {
+                    *current = kind;
+                }
+            })
+            .or_insert(kind);
+    }
+    let canonical_key = |key: &PositionKey| {
+        let Some(id) = identity(key) else {
+            return key.clone();
+        };
+        let Some(kind) = kinds.get(&id) else {
+            return key.clone();
+        };
+        PositionKey {
+            network: key.network,
+            wallet: key.wallet.clone(),
+            kind: *kind,
+            subject: key.subject.clone(),
+        }
+    };
+    let rekey_issue = |issue: &Issue| {
+        let mut rekeyed = issue.clone();
+        for affected in &mut rekeyed.affected {
+            if let AffectedItem::Position(key) = affected {
+                *key = canonical_key(key);
+            }
+        }
+        rekeyed
+    };
+    let rekey_conflict = |conflict: &ConflictingObservation| {
+        let mut rekeyed = conflict.clone();
+        rekeyed.key = canonical_key(&conflict.key);
+        rekeyed.first.key = canonical_key(&conflict.first.key);
+        rekeyed.second.key = canonical_key(&conflict.second.key);
+        rekeyed
+    };
+    let canonical_pair = |mut conflict: ConflictingObservation| {
+        if serde_json::to_string(&conflict.first).unwrap_or_default()
+            > serde_json::to_string(&conflict.second).unwrap_or_default()
+        {
+            std::mem::swap(&mut conflict.first, &mut conflict.second);
+        }
+        conflict
+    };
+    let observations = candidate_observations
+        .into_iter()
+        .map(|mut observation| {
+            observation.key = canonical_key(&observation.key);
+            observation
+        })
+        .collect();
+    let issues = dataset.issues.iter().map(rekey_issue).collect();
+    let conflicts = dataset
+        .conflicts
+        .iter()
+        .filter(|conflict| {
+            conflict.key.network == target.scope.network && conflict.key.wallet == target.wallet
+        })
+        .map(|conflict| canonical_pair(rekey_conflict(conflict)))
+        .collect();
+    AttributedDataset {
+        target: target.clone(),
+        observations,
+        conflicts,
+        issues,
+        foreign_issues,
+        sections: dataset.sections.clone(),
+        accounts: dataset.accounts.clone(),
+        slot_range: dataset.slot_range,
+        observed_at: dataset.observed_at,
+    }
+}
+
 fn seal_dataset(binding: &Binding, dataset: &Dataset) -> Report {
-    crate::query::seal_dataset(binding, dataset, &field_catalog())
+    crate::query::seal_dataset(binding, &attributed_for_fixture(dataset), &field_catalog())
+}
+
+fn settle_reconciles(session: &mut QuerySession) -> Vec<QueryDispatch> {
+    let mut dispatches_out = Vec::new();
+    loop {
+        let dispatches = session.take_dispatches();
+        if dispatches.is_empty() {
+            return dispatches_out;
+        }
+        for dispatch in dispatches {
+            match dispatch {
+                QueryDispatch::Reconcile(dataset) => {
+                    let attributed = attributed_for_fixture(&dataset);
+                    assert_eq!(
+                        session.accept_reconciled(attributed),
+                        ReplyDisposition::Accepted
+                    );
+                }
+                other => dispatches_out.push(other),
+            }
+        }
+    }
 }
 
 fn ts(offset: i64) -> Timestamp {
@@ -895,7 +1047,8 @@ fn fault_table_decision_table_matches_sealed_reports() {
         }
 
         let dataset = fault_dataset(id).unwrap_or_else(|| panic!("missing builder for {id}"));
-        let assessment = crate::query::assess_dataset(&dataset, &field_catalog());
+        let assessment =
+            crate::query::assess_dataset(&attributed_for_fixture(&dataset), &field_catalog());
         let frozen_binding = Binding::bound(
             dataset.target.binding_revision,
             dataset.target.wallet.clone(),
@@ -1000,7 +1153,7 @@ fn scripted_session_ignores_wrong_typed_stale_duplicate_and_late_replies() {
         start_plan(Vec::new()),
     );
     assert_eq!(session.stage(), query_flow::State::Collect);
-    let dispatches = session.take_dispatches();
+    let dispatches = settle_reconciles(&mut session);
     assert_eq!(dispatches.len(), 2);
     assert!(matches!(dispatches[0], QueryDispatch::Sections(_)));
     assert!(matches!(dispatches[1], QueryDispatch::AccountEvidence(_)));
@@ -1096,6 +1249,7 @@ fn scripted_session_ignores_wrong_typed_stale_duplicate_and_late_replies() {
         session.accept_reply(QueryReply::sections(portfolio.clone())),
         ReplyDisposition::Accepted
     );
+    settle_reconciles(&mut session);
     assert!(matches!(
         session.terminal(),
         Some(QueryTerminal::Complete(_))
@@ -1144,7 +1298,7 @@ fn scripted_session_supplements_fields_per_key_and_preserves_partial_failures() 
         "req-fields",
         start_plan(vec![FieldId::new("borrowing.deposit_usd")]),
     );
-    session.take_dispatches();
+    settle_reconciles(&mut session);
     let portfolio = evidence(
         session.target(),
         EvidenceOutcome::Complete,
@@ -1182,8 +1336,8 @@ fn scripted_session_supplements_fields_per_key_and_preserves_partial_failures() 
         session.accept_reply(accounts_reply(klend)),
         ReplyDisposition::Accepted
     );
+    let metric_dispatches = settle_reconciles(&mut session);
     assert_eq!(session.stage(), query_flow::State::FillFields);
-    let metric_dispatches = session.take_dispatches();
     assert_eq!(metric_dispatches.len(), 2);
     let mut keys: Vec<PositionKey> = metric_dispatches
         .iter()
@@ -1277,6 +1431,7 @@ fn scripted_session_supplements_fields_per_key_and_preserves_partial_failures() 
     assert_eq!(session.reports_emitted(), 0);
 
     assert_eq!(session.accept_reply(reply_key1), ReplyDisposition::Accepted);
+    settle_reconciles(&mut session);
     let terminal = session.terminal().unwrap().clone();
     let report = match terminal {
         QueryTerminal::Partial(report) => report,
@@ -1317,7 +1472,7 @@ fn cancellation_seals_no_report_and_ignores_late_results() {
         "req-cancel",
         start_plan(Vec::new()),
     );
-    session.take_dispatches();
+    settle_reconciles(&mut session);
     assert_eq!(session.reports_emitted(), 0);
     assert!(session.cancel());
     assert!(!session.cancel());
@@ -1342,7 +1497,7 @@ fn concurrent_binding_change_never_attributed_to_new_wallet() {
         "req-concurrent",
         start_plan(Vec::new()),
     );
-    session.take_dispatches();
+    settle_reconciles(&mut session);
 
     // Simulate a concurrent rebind of the shared setting to wallet B while
     // the query is in flight. The session holds only its frozen target.
@@ -1394,6 +1549,7 @@ fn concurrent_binding_change_never_attributed_to_new_wallet() {
     );
     session.accept_reply(QueryReply::sections(portfolio));
     session.accept_reply(accounts_reply(klend));
+    settle_reconciles(&mut session);
     let report = session.terminal().unwrap().report().unwrap().clone();
     assert_eq!(report.target.as_ref().unwrap().wallet.as_str(), WALLET_A);
     assert_eq!(report.binding.wallet().unwrap().as_str(), WALLET_A);
@@ -1580,7 +1736,7 @@ fn run_walk_case(case: &WalkCase) -> (Option<QuerySession>, String, Option<Repor
         StartOutcome::Started(session) => *session,
     };
 
-    let initial_dispatches = session.take_dispatches();
+    let initial_dispatches = settle_reconciles(&mut session);
     assert_eq!(initial_dispatches.len(), 2);
     assert!(
         initial_dispatches
@@ -1740,7 +1896,7 @@ fn run_walk_case(case: &WalkCase) -> (Option<QuerySession>, String, Option<Repor
         }
     }
 
-    let metric_dispatches = session.take_dispatches();
+    let metric_dispatches = settle_reconciles(&mut session);
     if case.failure == BoundaryFailure::CancelledDuringFillFields
         && session.stage() == query_flow::State::FillFields
     {
@@ -1815,6 +1971,7 @@ fn run_walk_case(case: &WalkCase) -> (Option<QuerySession>, String, Option<Repor
                 session.accept_reply(reply.clone()),
                 ReplyDisposition::Accepted
             );
+            settle_reconciles(&mut session);
             if case.duplicate_reply && index == 0 {
                 let expected = if session.terminal().is_some() {
                     ReplyDisposition::IgnoredTerminal
@@ -1826,6 +1983,7 @@ fn run_walk_case(case: &WalkCase) -> (Option<QuerySession>, String, Option<Repor
         }
     }
 
+    settle_reconciles(&mut session);
     let terminal = session
         .terminal()
         .unwrap_or_else(|| panic!("case {case:?} did not reach a terminal state"))
@@ -2189,7 +2347,7 @@ fn mutation_checks_fail_fixed_expectations() {
         "req-mutation-field",
         start_plan(vec![FieldId::new("borrowing.deposit_usd")]),
     );
-    session.take_dispatches();
+    settle_reconciles(&mut session);
     let portfolio = evidence(
         session.target(),
         EvidenceOutcome::Complete,
@@ -2217,7 +2375,7 @@ fn mutation_checks_fail_fixed_expectations() {
     );
     session.accept_reply(QueryReply::sections(portfolio));
     session.accept_reply(accounts_reply(klend));
-    let dispatches = session.take_dispatches();
+    let dispatches = settle_reconciles(&mut session);
     assert_eq!(dispatches.len(), 1);
     let QueryDispatch::Fields(requirement) = &dispatches[0] else {
         panic!("expected field supplement dispatch");
@@ -2235,6 +2393,7 @@ fn mutation_checks_fail_fixed_expectations() {
         None,
     );
     session.accept_reply(fields_reply(key.clone(), missing_field_metrics));
+    settle_reconciles(&mut session);
     let report = session.terminal().unwrap().report().unwrap();
     assert_eq!(report.status, Completeness::Partial);
     assert!(
@@ -2253,7 +2412,7 @@ fn mutation_checks_fail_fixed_expectations() {
         "req-control-field",
         start_plan(vec![FieldId::new("borrowing.deposit_usd")]),
     );
-    control.take_dispatches();
+    settle_reconciles(&mut control);
     let portfolio = evidence(
         control.target(),
         EvidenceOutcome::Complete,
@@ -2281,7 +2440,7 @@ fn mutation_checks_fail_fixed_expectations() {
     );
     control.accept_reply(QueryReply::sections(portfolio));
     control.accept_reply(accounts_reply(klend));
-    let dispatches = control.take_dispatches();
+    let dispatches = settle_reconciles(&mut control);
     let QueryDispatch::Fields(requirement) = &dispatches[0] else {
         panic!("expected field supplement dispatch");
     };
@@ -2304,6 +2463,7 @@ fn mutation_checks_fail_fixed_expectations() {
             None,
         ),
     ));
+    settle_reconciles(&mut control);
     assert_eq!(
         control.terminal().unwrap().report().unwrap().status,
         Completeness::Complete

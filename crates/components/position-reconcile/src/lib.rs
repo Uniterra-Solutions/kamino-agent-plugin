@@ -19,6 +19,10 @@
 //! ```
 //!
 //! ```compile_fail
+//! use uniclaviger_component_position_reconcile::reconcile::attribute_query_dataset;
+//! ```
+//!
+//! ```compile_fail
 //! use uniclaviger_component_position_reconcile::reconcile::reconcile_task;
 //! ```
 //!

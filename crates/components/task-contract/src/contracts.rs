@@ -189,15 +189,6 @@ impl TaskContract for CollectKlendTask {
     const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
 }
 
-/// Reconciles attributed equity keys, field catalog and evidence.
-pub struct ReconcilePositionsTask;
-impl TaskContract for ReconcilePositionsTask {
-    type Input = Dataset;
-    type Output = ProcessResult<ReconciledPositions>;
-    const KIND: TaskKind = TaskKind::ReconcilePositions;
-    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
-}
-
 /// Seals the single report once from evidence.
 pub struct SealReportTask;
 impl TaskContract for SealReportTask {

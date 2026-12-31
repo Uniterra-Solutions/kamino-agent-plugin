@@ -30,7 +30,6 @@ use uniclaviger_data::write::{
 fn legacy_tasks() -> Vec<TaskDescriptor> {
     vec![
         CollectKlendTask::descriptor(),
-        ReconcilePositionsTask::descriptor(),
         SealReportTask::descriptor(),
         ProjectOutputTask::descriptor(),
         ValidateWriteIntentTask::descriptor(),
@@ -396,7 +395,7 @@ fn positive_bridge_authority_matrix_is_separate_from_every_legacy_writer() {
         );
         seen.push(task.kind);
     }
-    assert_eq!(seen.len(), 43);
+    assert_eq!(seen.len(), 42);
 
     // All read-only bridge operation tasks stay read-only.
     for task in [

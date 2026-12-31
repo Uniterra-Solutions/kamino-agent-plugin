@@ -296,6 +296,25 @@ data! {
 }
 
 data! {
+    /// Attribution and same-account identity answer for one frozen query
+    /// dataset: target-attributed canonical observations/conflicts, rekeyed
+    /// dataset issues, explicit foreign-observation attribution gaps, and the
+    /// unchanged section/account coverage facts.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct AttributedDataset {
+        pub target: QueryTarget,
+        pub observations: Vec<Observation>,
+        pub conflicts: Vec<ConflictingObservation>,
+        pub issues: Vec<Issue>,
+        pub foreign_issues: Vec<Issue>,
+        pub sections: Vec<SectionEvidence>,
+        pub accounts: Vec<AccountEvidence>,
+        pub slot_range: Option<SlotRange>,
+        pub observed_at: Timestamp,
+    }
+}
+
+data! {
     /// Reconciled records/groups before report sealing.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub struct ReconciledPositions {
