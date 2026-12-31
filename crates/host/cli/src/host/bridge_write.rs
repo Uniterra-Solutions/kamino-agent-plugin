@@ -15,7 +15,8 @@ use uniclaviger_component_bridge_transfer::task::ClaimStepPreviewAnswer;
 use uniclaviger_component_bridge_transfer::{
     ApproveGateTask, ApproveInput, ApproveTask, BridgeTaskRequirement, BridgeTaskStep,
     BridgeTransferTask, BurnAllowanceDecision, BurnGateTask, BurnInput, BurnTask,
-    ReceiveGateTask, ReceiveInput, ReceiveTask,
+    ObservedProofEvidence, ReceiveGateTask, ReceiveInput, ReceiveTask, RefreshProofInput,
+    RefreshProofTask,
 };
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::contracts::ProcessResult;
@@ -62,9 +63,9 @@ use uniclaviger_tx_submit::{
 
 use super::bridge_read::{
     MESSAGE_TRANSMITTER_PROGRAM, TOKEN_MESSENGER_PROGRAM, USDC_MINT, estimate_gas_task, fact_value,
-    load_record_by_id, parse_observed_message, read_allowance_task, read_evm_transaction_nonce,
-    read_fee_quote_task, read_nonce_task, read_receipt_task, read_solana_account,
-    recipient_from_input, record_burn_expectation, resolve_observed_message,
+    load_record_by_id, parse_observed_message, proof_evidence_state, read_allowance_task,
+    read_evm_transaction_nonce, read_fee_quote_task, read_nonce_task, read_receipt_task,
+    read_solana_account, recipient_from_input, record_burn_expectation, resolve_observed_message,
     resolve_recipient_address, resolve_record_evidence, resolved_effective_message_id,
     solana_tx_config, verify_attested_message_binding, verify_network_task,
 };
@@ -899,54 +900,35 @@ fn receive_proof_payload(
         error,
         diagnostics: iris_diagnostics.clone(),
     };
-    let attestation = match outcome.result_class {
-        IrisAttestationResultClass::Ready => outcome
-            .attestation
-            .as_ref()
-            .and_then(|att| att.attestation().map(|bytes| bytes.to_vec()))
-            .ok_or_else(|| {
-                fail(receive_invalid_attestation(
-                    "Iris returned no proof bytes for the message",
-                ))
-            })?,
-        IrisAttestationResultClass::Pending => {
-            return Err(fail(bridge_error(
-                BridgeErrorCode::AttestationPending,
-                BridgeStage::Receive,
-                true,
-                "wait for the Iris attestation or query status later",
-            )));
-        }
-        IrisAttestationResultClass::Expired | IrisAttestationResultClass::FastExpired => {
-            return Err(fail(bridge_error(
-                BridgeErrorCode::AttestationExpired,
-                BridgeStage::Receive,
-                false,
-                "request a fresh attestation from Iris before receive",
-            )));
-        }
-        IrisAttestationResultClass::RateLimited => {
-            return Err(fail(bridge_error(
-                BridgeErrorCode::AttestationRateLimited,
-                BridgeStage::Receive,
-                true,
-                "wait for Iris rate limiting to clear and retry status",
-            )));
-        }
-        IrisAttestationResultClass::Unavailable => {
-            return Err(fail(bridge_error(
-                BridgeErrorCode::ManualIntervention,
-                BridgeStage::Receive,
-                true,
-                "inspect the Iris endpoint manually; progress is preserved",
-            )));
-        }
-        IrisAttestationResultClass::Refused => {
-            return Err(fail(receive_invalid_attestation(
-                "fix the Iris attestation request before retrying",
-            )));
-        }
+    let refresh = {
+        let evidence = ObservedProofEvidence {
+            state: proof_evidence_state(&outcome),
+            attestation: outcome.attestation.as_ref(),
+            rebound_message_id: query.rebound_message_id,
+            observed_at: query.observed_at,
+        };
+        RefreshProofTask::new().run(RefreshProofInput {
+            record,
+            evidence: &evidence,
+        })
     };
+    if !refresh.answer().is_ready() {
+        let error = refresh
+            .answer()
+            .receive_error
+            .clone()
+            .expect("non-ready RefreshProof answer carries the receive refusal");
+        return Err(fail(error));
+    }
+    let attestation = outcome
+        .attestation
+        .as_ref()
+        .and_then(|att| att.attestation().map(|bytes| bytes.to_vec()))
+        .ok_or_else(|| {
+            fail(receive_invalid_attestation(
+                "Iris returned no proof bytes for the message",
+            ))
+        })?;
     let raw_message = outcome.raw_message.ok_or_else(|| {
         fail(receive_invalid_attestation(
             "Iris returned no attested message bytes for the receive proof",

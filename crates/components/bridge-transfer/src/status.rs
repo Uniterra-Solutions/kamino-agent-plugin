@@ -352,9 +352,9 @@ impl ResolveEvidenceTask {
                 proof,
                 destination,
                 now,
-            } => Ok(ResolvedEvidence::Status(judge_status(
-                record, source, proof, destination, now,
-            ))),
+            } => Ok(ResolvedEvidence::Status(
+                judge_status(record, source, proof, destination, now).0,
+            )),
         };
         let outcome = match judged {
             Ok(ResolvedEvidence::Status(resolution)) => {
@@ -917,24 +917,218 @@ fn rebuild_with_confirmed_receive(
     })
 }
 
-fn proof_status_from_state(
-    state: ProofEvidenceState,
-) -> (BridgeTransferStatus, BridgeNextStep, Option<BridgeError>) {
-    match state {
+uniclaviger_kernel::machine! {
+    /// RefreshProof operation: Lookup then Proof answers whether one refreshed
+    /// proof for the same transfer is Ready, Pending, Expired, RateLimited or
+    /// InvalidProof. It never grants signing or broadcasting authority and
+    /// never queries more than the original transfer's Iris record. Every
+    /// other cell is an explicit reject returning `None` with no self-loop.
+    pub refresh_proof_flow {
+        initial: Requested;
+        states { Requested, Refreshing }
+        terminal { Ready, Pending, Expired, RateLimited, InvalidProof }
+        events { Begin, Ready, Pending, Expired, RateLimited, InvalidProof }
+        open {}
+        transitions {
+            Requested { Begin => Refreshing }
+            Refreshing {
+                Ready => Ready,
+                Pending => Pending,
+                Expired => Expired,
+                RateLimited => RateLimited,
+                InvalidProof => InvalidProof,
+            }
+        }
+        reject {
+            Requested { Ready, Pending, Expired, RateLimited, InvalidProof }
+            Refreshing { Begin }
+        }
+    }
+}
+
+/// Declared input for one RefreshProof call: the durable record and the
+/// current-round proof observation for that same transfer.
+#[derive(Debug, Clone)]
+pub struct RefreshProofInput<'a> {
+    pub record: &'a BridgeTransferRecord,
+    pub evidence: &'a ObservedProofEvidence<'a>,
+}
+
+/// Shared proof-refresh answer used by status/resume/reattest inspection and
+/// by receive proof qualification. It carries only public progress/status
+/// facts and never grants signing or broadcasting authority.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefreshProofAnswer {
+    pub proof_state: ProofEvidenceState,
+    pub report_status: BridgeTransferStatus,
+    pub report_next_step: BridgeNextStep,
+    pub report_error: Option<BridgeError>,
+    pub receive_error: Option<BridgeError>,
+    pub conflicting: bool,
+}
+
+impl RefreshProofAnswer {
+    pub fn is_ready(&self) -> bool {
+        self.proof_state == ProofEvidenceState::Ready
+    }
+
+    pub fn is_expired(&self) -> bool {
+        matches!(
+            self.proof_state,
+            ProofEvidenceState::Expired | ProofEvidenceState::FastExpired
+        )
+    }
+}
+
+/// Typed answer of the single RefreshProof operation. Every outcome carries
+/// the shared answer; the variant names the proof qualification class.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RefreshProofOutcome {
+    Ready(RefreshProofAnswer),
+    Pending(RefreshProofAnswer),
+    Expired(RefreshProofAnswer),
+    RateLimited(RefreshProofAnswer),
+    InvalidProof(RefreshProofAnswer),
+}
+
+impl RefreshProofOutcome {
+    pub fn terminal_state(&self) -> refresh_proof_flow::State {
+        match self {
+            Self::Ready(_) => refresh_proof_flow::State::Ready,
+            Self::Pending(_) => refresh_proof_flow::State::Pending,
+            Self::Expired(_) => refresh_proof_flow::State::Expired,
+            Self::RateLimited(_) => refresh_proof_flow::State::RateLimited,
+            Self::InvalidProof(_) => refresh_proof_flow::State::InvalidProof,
+        }
+    }
+
+    pub fn answer(&self) -> &RefreshProofAnswer {
+        match self {
+            Self::Ready(answer)
+            | Self::Pending(answer)
+            | Self::Expired(answer)
+            | Self::RateLimited(answer)
+            | Self::InvalidProof(answer) => answer,
+        }
+    }
+}
+
+/// The single public RefreshProof operation handle. Proof eligibility,
+/// expiry, rate-limit and invalid-proof outcomes for the original transfer
+/// are judged only here; no outcome carries sign or send permission.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct RefreshProofTask;
+
+impl RefreshProofTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn run(&self, input: RefreshProofInput<'_>) -> RefreshProofOutcome {
+        let state = refresh_proof_flow::State::Requested
+            .step(refresh_proof_flow::Event::Begin)
+            .expect("refresh_proof_flow accepts Begin from Requested");
+        let answer = judge_refresh_proof(input.record, input.evidence);
+        let outcome = match answer.proof_state {
+            ProofEvidenceState::Ready => RefreshProofOutcome::Ready(answer),
+            ProofEvidenceState::Pending => RefreshProofOutcome::Pending(answer),
+            ProofEvidenceState::Expired | ProofEvidenceState::FastExpired => {
+                RefreshProofOutcome::Expired(answer)
+            }
+            ProofEvidenceState::RateLimited => RefreshProofOutcome::RateLimited(answer),
+            ProofEvidenceState::Unavailable | ProofEvidenceState::Refused => {
+                RefreshProofOutcome::InvalidProof(answer)
+            }
+        };
+        let event = match outcome.terminal_state() {
+            refresh_proof_flow::State::Ready => refresh_proof_flow::Event::Ready,
+            refresh_proof_flow::State::Pending => refresh_proof_flow::Event::Pending,
+            refresh_proof_flow::State::Expired => refresh_proof_flow::Event::Expired,
+            refresh_proof_flow::State::RateLimited => refresh_proof_flow::Event::RateLimited,
+            refresh_proof_flow::State::InvalidProof => refresh_proof_flow::Event::InvalidProof,
+            other => panic!("unexpected RefreshProof terminal {other:?}"),
+        };
+        let terminal = state
+            .step(event)
+            .expect("refresh_proof_flow declares the judged terminal");
+        debug_assert_eq!(terminal, outcome.terminal_state());
+        outcome
+    }
+}
+
+fn judge_refresh_proof(
+    record: &BridgeTransferRecord,
+    evidence: &ObservedProofEvidence<'_>,
+) -> RefreshProofAnswer {
+    let proof_id = evidence.rebound_message_id.or_else(|| {
+        evidence
+            .attestation
+            .as_ref()
+            .map(|attestation| attestation.message_id())
+    });
+    let identity_mismatch = match proof_id {
+        Some(id) if evidence.rebound_message_id != Some(id) => {
+            let effective = effective_message_id(record);
+            effective != Some(id) && record.message_id() != Some(id)
+        }
+        _ => false,
+    };
+    let state = if identity_mismatch {
+        ProofEvidenceState::Refused
+    } else {
+        evidence.state
+    };
+    let receive_error = match state {
+        ProofEvidenceState::Pending => Some(bridge_error(
+            BridgeErrorCode::AttestationPending,
+            BridgeStage::Receive,
+            true,
+            "wait for the Iris attestation or query status later",
+        )),
+        ProofEvidenceState::Expired | ProofEvidenceState::FastExpired => Some(bridge_error(
+            BridgeErrorCode::AttestationExpired,
+            BridgeStage::Receive,
+            false,
+            "request a fresh attestation from Iris before receive",
+        )),
+        ProofEvidenceState::RateLimited => Some(bridge_error(
+            BridgeErrorCode::AttestationRateLimited,
+            BridgeStage::Receive,
+            true,
+            "wait for Iris rate limiting to clear and retry status",
+        )),
+        ProofEvidenceState::Unavailable => Some(bridge_error(
+            BridgeErrorCode::ManualIntervention,
+            BridgeStage::Receive,
+            true,
+            "inspect the Iris endpoint manually; progress is preserved",
+        )),
+        ProofEvidenceState::Refused => Some(bridge_error(
+            BridgeErrorCode::InvalidAttestation,
+            BridgeStage::Receive,
+            false,
+            "fix the Iris attestation request before retrying",
+        )),
+        ProofEvidenceState::Ready => None,
+    };
+    let (report_status, report_next_step, report_error, conflicting) = match state {
         ProofEvidenceState::Ready => (
             BridgeTransferStatus::AttestationReady,
             BridgeNextStep::Receive,
             None,
+            false,
         ),
         ProofEvidenceState::Pending => (
             BridgeTransferStatus::AttestationPending,
             BridgeNextStep::WaitForAttestation,
             None,
+            false,
         ),
         ProofEvidenceState::Expired | ProofEvidenceState::FastExpired => (
             BridgeTransferStatus::AttestationExpired,
             BridgeNextStep::RequestReattestation,
             None,
+            false,
         ),
         ProofEvidenceState::RateLimited => (
             BridgeTransferStatus::AttestationPending,
@@ -945,6 +1139,7 @@ fn proof_status_from_state(
                 true,
                 "wait for Iris rate limiting to clear; keep the burn record and retry",
             )),
+            false,
         ),
         ProofEvidenceState::Unavailable => (
             BridgeTransferStatus::ManualIntervention,
@@ -955,6 +1150,7 @@ fn proof_status_from_state(
                 true,
                 "inspect the Iris endpoint and source facts manually; progress is preserved",
             )),
+            false,
         ),
         ProofEvidenceState::Refused => (
             BridgeTransferStatus::ManualIntervention,
@@ -965,7 +1161,218 @@ fn proof_status_from_state(
                 false,
                 "fix the attestation request or message binding before retrying",
             )),
+            true,
         ),
+    };
+    RefreshProofAnswer {
+        proof_state: state,
+        report_status,
+        report_next_step,
+        report_error,
+        receive_error,
+        conflicting,
+    }
+}
+
+uniclaviger_kernel::machine! {
+    /// InspectTransfer operation: Lookup then optional Source, Proof and
+    /// Destination observations answer transfer progress, whole-transfer
+    /// status and next-step recommendation. Both lookup kinds and all
+    /// read-only status/resume/reattest and receive evidence views consume
+    /// the same answer. Every other cell is an explicit reject returning
+    /// `None` with no self-loop.
+    pub inspect_transfer_flow {
+        initial: Requested;
+        states { Requested, Inspecting }
+        terminal { Progress, Partial, ManualIntervention, NotFound, AmbiguousSource }
+        events {
+            Begin, Progress, Partial, ManualIntervention, NotFound, AmbiguousSource
+        }
+        open {}
+        transitions {
+            Requested { Begin => Inspecting }
+            Inspecting {
+                Progress => Progress,
+                Partial => Partial,
+                ManualIntervention => ManualIntervention,
+                NotFound => NotFound,
+                AmbiguousSource => AmbiguousSource,
+            }
+        }
+        reject {
+            Requested { Progress, Partial, ManualIntervention, NotFound, AmbiguousSource }
+            Inspecting { Begin }
+        }
+    }
+}
+
+/// Declared input for one InspectTransfer call. `Inspect` carries the durable
+/// record and current-round observations for the optional Source/Proof/
+/// Destination permits; `NotFound` and `AmbiguousSource` carry lookup
+/// refusals without guessing a record.
+#[derive(Debug, Clone)]
+pub enum InspectTransferInput<'a> {
+    Inspect {
+        record: &'a BridgeTransferRecord,
+        source: Option<&'a ObservedSourceEvidence<'a>>,
+        proof: Option<&'a ObservedProofEvidence<'a>>,
+        destination: Option<ObservedDestinationEvidence>,
+        now: Timestamp,
+    },
+    NotFound,
+    AmbiguousSource,
+}
+
+/// InspectTransfer answer: progress, whole-transfer status, recommended next
+/// step, ordered record transitions and the shared proof answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InspectTransferAnswer {
+    pub complete: bool,
+    pub proof_request: Option<ProofQueryRequest>,
+    pub destination_query: Option<BridgeTransactionIdentity>,
+    pub record_transitions: Vec<RecordTransition>,
+    pub report_status: BridgeTransferStatus,
+    pub next_step: BridgeNextStep,
+    pub step_result: BridgeStepResult,
+    pub submitted: SubmittedState,
+    pub error: Option<BridgeError>,
+    pub warnings: Vec<String>,
+    pub source_tx: Option<BridgeTransactionIdentity>,
+    pub destination_tx: Option<BridgeTransactionIdentity>,
+    pub attestation: Option<IrisAttestation>,
+    pub message_id: Option<MessageId>,
+    pub conflicting: bool,
+    pub proof: Option<RefreshProofAnswer>,
+}
+
+/// Typed answer of the single InspectTransfer operation. Every inspect
+/// outcome carries the shared answer; NotFound and AmbiguousSource are named
+/// lookup refusals with no guessed record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InspectTransferOutcome {
+    Progress(InspectTransferAnswer),
+    Partial(InspectTransferAnswer),
+    ManualIntervention(InspectTransferAnswer),
+    NotFound,
+    AmbiguousSource,
+}
+
+impl InspectTransferOutcome {
+    pub fn terminal_state(&self) -> inspect_transfer_flow::State {
+        match self {
+            Self::Progress(_) => inspect_transfer_flow::State::Progress,
+            Self::Partial(_) => inspect_transfer_flow::State::Partial,
+            Self::ManualIntervention(_) => inspect_transfer_flow::State::ManualIntervention,
+            Self::NotFound => inspect_transfer_flow::State::NotFound,
+            Self::AmbiguousSource => inspect_transfer_flow::State::AmbiguousSource,
+        }
+    }
+
+    pub fn answer(&self) -> Option<&InspectTransferAnswer> {
+        match self {
+            Self::Progress(answer)
+            | Self::Partial(answer)
+            | Self::ManualIntervention(answer) => Some(answer),
+            Self::NotFound | Self::AmbiguousSource => None,
+        }
+    }
+
+    pub fn into_answer(self) -> Option<InspectTransferAnswer> {
+        match self {
+            Self::Progress(answer)
+            | Self::Partial(answer)
+            | Self::ManualIntervention(answer) => Some(answer),
+            Self::NotFound | Self::AmbiguousSource => None,
+        }
+    }
+}
+
+/// The single public InspectTransfer operation handle. Progress, whole
+/// transfer status, next recommendation and proof/status evidence answers
+/// are judged only here for both lookup kinds.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct InspectTransferTask;
+
+impl InspectTransferTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn run(&self, input: InspectTransferInput<'_>) -> InspectTransferOutcome {
+        let state = inspect_transfer_flow::State::Requested
+            .step(inspect_transfer_flow::Event::Begin)
+            .expect("inspect_transfer_flow accepts Begin from Requested");
+        let outcome = match input {
+            InspectTransferInput::NotFound => InspectTransferOutcome::NotFound,
+            InspectTransferInput::AmbiguousSource => InspectTransferOutcome::AmbiguousSource,
+            InspectTransferInput::Inspect {
+                record,
+                source,
+                proof,
+                destination,
+                now,
+            } => {
+                let answer = judge_inspect_transfer(record, source, proof, destination, now);
+                if answer.report_status == BridgeTransferStatus::ManualIntervention
+                    || answer.next_step == BridgeNextStep::ManualIntervention
+                    || answer
+                        .error
+                        .as_ref()
+                        .is_some_and(|error| error.code() == BridgeErrorCode::ManualIntervention)
+                {
+                    InspectTransferOutcome::ManualIntervention(answer)
+                } else if !answer.complete {
+                    InspectTransferOutcome::Partial(answer)
+                } else {
+                    InspectTransferOutcome::Progress(answer)
+                }
+            }
+        };
+        let event = match outcome.terminal_state() {
+            inspect_transfer_flow::State::Progress => inspect_transfer_flow::Event::Progress,
+            inspect_transfer_flow::State::Partial => inspect_transfer_flow::Event::Partial,
+            inspect_transfer_flow::State::ManualIntervention => {
+                inspect_transfer_flow::Event::ManualIntervention
+            }
+            inspect_transfer_flow::State::NotFound => inspect_transfer_flow::Event::NotFound,
+            inspect_transfer_flow::State::AmbiguousSource => {
+                inspect_transfer_flow::Event::AmbiguousSource
+            }
+            other => panic!("unexpected InspectTransfer terminal {other:?}"),
+        };
+        let terminal = state
+            .step(event)
+            .expect("inspect_transfer_flow declares the judged terminal");
+        debug_assert_eq!(terminal, outcome.terminal_state());
+        outcome
+    }
+}
+
+fn judge_inspect_transfer(
+    record: &BridgeTransferRecord,
+    source: Option<&ObservedSourceEvidence<'_>>,
+    proof: Option<&ObservedProofEvidence<'_>>,
+    destination: Option<ObservedDestinationEvidence>,
+    now: Timestamp,
+) -> InspectTransferAnswer {
+    let (resolution, proof_answer) = judge_status(record, source, proof, destination, now);
+    InspectTransferAnswer {
+        complete: resolution.complete,
+        proof_request: resolution.proof_request,
+        destination_query: resolution.destination_query,
+        record_transitions: resolution.record_transitions,
+        report_status: resolution.report_status,
+        next_step: resolution.next_step,
+        step_result: resolution.step_result,
+        submitted: resolution.submitted,
+        error: resolution.error,
+        warnings: resolution.warnings,
+        source_tx: resolution.source_tx,
+        destination_tx: resolution.destination_tx,
+        attestation: resolution.attestation,
+        message_id: resolution.message_id,
+        conflicting: resolution.conflicting,
+        proof: proof_answer,
     }
 }
 
@@ -976,9 +1383,10 @@ fn judge_status(
     proof: Option<&ObservedProofEvidence<'_>>,
     destination: Option<ObservedDestinationEvidence>,
     now: Timestamp,
-) -> StatusResolution {
+) -> (StatusResolution, Option<RefreshProofAnswer>) {
     let mut record = initial_record.clone();
     let mut transitions: Vec<RecordTransition> = Vec::new();
+    let mut proof_answer: Option<RefreshProofAnswer> = None;
     let (selected_source_step, source_tx) = source_identity(&record);
     let source_step = source.map(|observation| observation.step).or(selected_source_step);
     let source_state = source.map(|observation| observation.state);
@@ -1223,23 +1631,26 @@ fn judge_status(
 
     if let Some(request) = proof_request.as_ref() {
         let Some(proof_evidence) = proof else {
-            return StatusResolution {
-                complete: false,
-                proof_request: Some(request.clone()),
-                destination_query,
-                record_transitions: transitions,
-                report_status,
-                next_step,
-                step_result,
-                submitted,
-                error,
-                warnings,
-                source_tx,
-                destination_tx,
-                attestation: attestation_field,
-                message_id: effective_message_id(&record),
-                conflicting,
-            };
+            return (
+                StatusResolution {
+                    complete: false,
+                    proof_request: Some(request.clone()),
+                    destination_query,
+                    record_transitions: transitions,
+                    report_status,
+                    next_step,
+                    step_result,
+                    submitted,
+                    error,
+                    warnings,
+                    source_tx,
+                    destination_tx,
+                    attestation: attestation_field,
+                    message_id: effective_message_id(&record),
+                    conflicting,
+                },
+                proof_answer,
+            );
         };
         if let Some(canonical_id) = proof_evidence.rebound_message_id {
             if let Ok(rebound) =
@@ -1253,7 +1664,13 @@ fn judge_status(
             }
         }
         attestation_field = proof_evidence.attestation.cloned();
-        let (status, step_next, query_error) = proof_status_from_state(proof_evidence.state);
+        let refresh = judge_refresh_proof(&record, proof_evidence);
+        let status = refresh.report_status;
+        let step_next = refresh.report_next_step;
+        let query_error = refresh.report_error.clone();
+        let proof_ready = refresh.is_ready();
+        let proof_conflicting = refresh.conflicting;
+        proof_answer = Some(refresh);
         report_status = status;
         if matches!(source_state, Some(SourceEvidenceState::Confirmed)) {
             if let Ok(next_record) =
@@ -1267,7 +1684,7 @@ fn judge_status(
             }
         }
         if !consumed {
-            if matches!(proof_evidence.state, ProofEvidenceState::Ready) {
+            if proof_ready {
                 if record.receive().state() == BridgeStepState::NotStarted {
                     step_result = BridgeStepResult::Pending;
                     next_step = BridgeNextStep::Receive;
@@ -1283,30 +1700,33 @@ fn judge_status(
                 error = Some(query_error);
             }
         }
-        if matches!(proof_evidence.state, ProofEvidenceState::Refused) {
+        if proof_conflicting {
             conflicting = true;
         }
     }
 
     if let Some(query_tx) = destination_query.as_ref() {
         let Some(destination_evidence) = destination else {
-            return StatusResolution {
-                complete: false,
-                proof_request: None,
-                destination_query: Some(query_tx.clone()),
-                record_transitions: transitions,
-                report_status,
-                next_step,
-                step_result,
-                submitted,
-                error,
-                warnings,
-                source_tx,
-                destination_tx,
-                attestation: attestation_field,
-                message_id: effective_message_id(&record),
-                conflicting,
-            };
+            return (
+                StatusResolution {
+                    complete: false,
+                    proof_request: None,
+                    destination_query: Some(query_tx.clone()),
+                    record_transitions: transitions,
+                    report_status,
+                    next_step,
+                    step_result,
+                    submitted,
+                    error,
+                    warnings,
+                    source_tx,
+                    destination_tx,
+                    attestation: attestation_field,
+                    message_id: effective_message_id(&record),
+                    conflicting,
+                },
+                proof_answer,
+            );
         };
         if record.receive().state() == BridgeStepState::SubmitUnknown {
             if let Some(tx) = record.receive().tx().cloned() {
@@ -1433,23 +1853,26 @@ fn judge_status(
         report_status = BridgeTransferStatus::Completed;
     }
 
-    StatusResolution {
-        complete: true,
-        proof_request: None,
-        destination_query: None,
-        record_transitions: transitions,
-        report_status,
-        next_step,
-        step_result,
-        submitted,
-        error,
-        warnings,
-        source_tx,
-        destination_tx,
-        attestation: attestation_field,
-        message_id: effective_message_id(&record),
-        conflicting,
-    }
+    (
+        StatusResolution {
+            complete: true,
+            proof_request: None,
+            destination_query: None,
+            record_transitions: transitions,
+            report_status,
+            next_step,
+            step_result,
+            submitted,
+            error,
+            warnings,
+            source_tx,
+            destination_tx,
+            attestation: attestation_field,
+            message_id: effective_message_id(&record),
+            conflicting,
+        },
+        proof_answer,
+    )
 }
 
 fn legitimate_self(

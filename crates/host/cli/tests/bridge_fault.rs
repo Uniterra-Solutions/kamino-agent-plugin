@@ -1438,7 +1438,8 @@ fn resolve_evidence_operation_owns_source_status_evidence_and_removes_duplicate_
     }
     let read = std::fs::read_to_string(manifest_dir.join("src/host/bridge_read.rs")).unwrap();
     for required in [
-        "ResolveEvidenceInput::Status {",
+        "InspectTransferTask::new(",
+        "InspectTransferInput::Inspect {",
         "ResolveEvidenceTask::new(",
         "fn read_status_report(",
         "apply_status_transitions(",
@@ -1446,7 +1447,7 @@ fn resolve_evidence_operation_owns_source_status_evidence_and_removes_duplicate_
     ] {
         assert!(
             read.contains(required),
-            "Host bridge_read must route status evidence through ResolveEvidence: {required:?}"
+            "Host bridge_read must route status evidence through InspectTransfer and ResolveEvidence: {required:?}"
         );
     }
     for removed in [
@@ -1644,6 +1645,118 @@ fn resume_transfer_operation_owns_restored_steps_and_next_step_and_removes_dupli
         assert!(
             !store.contains(forbidden),
             "store bridge.rs must not keep duplicate status/state branches: {forbidden:?}"
+        );
+    }
+}
+
+#[test]
+fn inspect_transfer_and_refresh_proof_operations_own_status_progress_proof_and_receive_answers() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let status = std::fs::read_to_string(
+        manifest_dir.join("../../components/bridge-transfer/src/status.rs"),
+    )
+    .unwrap();
+    for required in [
+        "pub refresh_proof_flow {",
+        "terminal { Ready, Pending, Expired, RateLimited, InvalidProof }",
+        "pub struct RefreshProofTask",
+        "pub struct RefreshProofInput<'a>",
+        "pub enum RefreshProofOutcome {",
+        "Ready(RefreshProofAnswer)",
+        "Pending(RefreshProofAnswer)",
+        "Expired(RefreshProofAnswer)",
+        "RateLimited(RefreshProofAnswer)",
+        "InvalidProof(RefreshProofAnswer)",
+        "fn judge_refresh_proof(",
+        "pub inspect_transfer_flow {",
+        "terminal { Progress, Partial, ManualIntervention, NotFound, AmbiguousSource }",
+        "pub struct InspectTransferTask",
+        "pub enum InspectTransferInput<'a> {",
+        "pub enum InspectTransferOutcome {",
+        "Progress(InspectTransferAnswer)",
+        "Partial(InspectTransferAnswer)",
+        "ManualIntervention(InspectTransferAnswer)",
+        "NotFound",
+        "AmbiguousSource",
+        "fn judge_inspect_transfer(",
+    ] {
+        assert!(
+            status.contains(required),
+            "bridge-transfer InspectTransfer/RefreshProof must own status and proof answers: {required:?}"
+        );
+    }
+    for forbidden in [
+        "fn proof_status_from_state(",
+        "fn status_resolution(",
+    ] {
+        assert!(
+            !status.contains(forbidden),
+            "bridge-transfer must withdraw duplicate proof/status derivation: {forbidden:?}"
+        );
+    }
+    let read = std::fs::read_to_string(manifest_dir.join("src/host/bridge_read.rs")).unwrap();
+    for required in [
+        "InspectTransferTask::new(",
+        "InspectTransferInput::Inspect {",
+        "fn inspect_transfer_answer(",
+        "pub(crate) fn proof_evidence_state(",
+        "ResumeTransferTask::new(",
+    ] {
+        assert!(
+            read.contains(required),
+            "Host bridge_read must consume the InspectTransfer/RefreshProof answer: {required:?}"
+        );
+    }
+    for forbidden in [
+        "ResolveEvidenceInput::Status {",
+        "status_resolution(",
+        "fn proof_status_from_state(",
+    ] {
+        assert!(
+            !read.contains(forbidden),
+            "Host bridge_read must not keep duplicate status/proof derivation: {forbidden:?}"
+        );
+    }
+    let write = std::fs::read_to_string(manifest_dir.join("src/host/bridge_write.rs")).unwrap();
+    for required in [
+        "RefreshProofTask::new(",
+        "RefreshProofInput {",
+        "proof_evidence_state(&outcome)",
+    ] {
+        assert!(
+            write.contains(required),
+            "Host bridge_write receive must consume the shared RefreshProof answer: {required:?}"
+        );
+    }
+    for forbidden in [
+        "IrisAttestationResultClass::RateLimited",
+        "IrisAttestationResultClass::Unavailable",
+        "IrisAttestationResultClass::Refused",
+        "wait for the Iris attestation or query status later",
+        "request a fresh attestation from Iris before receive",
+        "wait for Iris rate limiting to clear and retry status",
+        "inspect the Iris endpoint manually; progress is preserved",
+        "fix the Iris attestation request before retrying",
+    ] {
+        assert!(
+            !write.contains(forbidden),
+            "Host bridge_write must not keep duplicate receive proof-state mapping: {forbidden:?}"
+        );
+    }
+    let cctp_message = std::fs::read_to_string(
+        manifest_dir.join("../../plugins/cctp/src/message.rs"),
+    )
+    .unwrap();
+    assert!(
+        cctp_message.contains("pub(crate) fn verify_proof("),
+        "cctp must keep protocol proof binding on the same message"
+    );
+    let store =
+        std::fs::read_to_string(manifest_dir.join("../../plugins/store/src/bridge.rs")).unwrap();
+    for forbidden in ["fn effective_message_id(", "\"attestedMessageId\""] {
+        assert!(
+            !store.contains(forbidden),
+            "store bridge.rs must not re-derive proof/status identity: {forbidden:?}"
         );
     }
 }
