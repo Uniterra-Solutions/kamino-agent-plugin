@@ -398,7 +398,6 @@ pub(crate) fn validate_plan(
     let policy = plan.policy();
     if policy.policy_version() != PolicyVersion(POSITION_POLICY_VERSION)
         || policy.max_transaction_bytes() as usize != MAX_TRANSACTION_BYTES
-        || policy.preview_ttl_millis() as i64 != PREVIEW_TTL_MILLIS
     {
         return Err(PositionError::UnsupportedConfiguration);
     }

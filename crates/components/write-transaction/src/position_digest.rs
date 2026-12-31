@@ -414,6 +414,89 @@ fn risk_fields(plan: &PositionPlan, out: &mut Vec<u8>) {
     risk_value_fields("after", plan.risk().after(), out);
 }
 
+/// Fixed execution-authorization window for a v2 position confirmation.
+///
+/// This is the single owner of the fixed 300,000 ms TTL: it derives the
+/// expiry from the issue time, validates a supplied issue/expiry pair against
+/// that fixed TTL and answers validity at an observed clock instant. The
+/// window is half-open: `issued_at <= now < expires_at` is valid, a backwards
+/// clock (`now < issued_at`) is rejected and `now >= expires_at` is expired.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PositionConfirmationWindow {
+    issued_at: Timestamp,
+    expires_at: Timestamp,
+}
+
+/// Why supplied issue/expiry bounds do not form a fixed-TTL window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConfirmationWindowError {
+    NegativeIssue,
+    ExpiryOverflow,
+    ExpiryMismatch,
+}
+
+/// Validity of an observed timestamp inside a confirmation window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConfirmationWindowState {
+    Valid,
+    Expired,
+    ClockRegressed,
+}
+
+impl PositionConfirmationWindow {
+    pub(crate) fn ttl_millis() -> i64 {
+        PREVIEW_TTL_MILLIS
+    }
+
+    pub(crate) fn expiry_for(issued_at: Timestamp) -> Option<Timestamp> {
+        issued_at
+            .as_millis()
+            .checked_add(Self::ttl_millis())
+            .map(Timestamp::from_millis)
+    }
+
+    fn issue(issued_at: Timestamp) -> Result<Self, ConfirmationWindowError> {
+        if issued_at.as_millis() < 0 {
+            return Err(ConfirmationWindowError::NegativeIssue);
+        }
+        let expires_at =
+            Self::expiry_for(issued_at).ok_or(ConfirmationWindowError::ExpiryOverflow)?;
+        Ok(Self {
+            issued_at,
+            expires_at,
+        })
+    }
+
+    pub(crate) fn validate(
+        issued_at: Timestamp,
+        expires_at: Timestamp,
+    ) -> Result<Self, ConfirmationWindowError> {
+        let window = Self::issue(issued_at)?;
+        if expires_at.as_millis() != window.expires_at.as_millis() {
+            return Err(ConfirmationWindowError::ExpiryMismatch);
+        }
+        Ok(window)
+    }
+
+    pub(crate) fn issued_at(&self) -> Timestamp {
+        self.issued_at
+    }
+
+    pub(crate) fn expires_at(&self) -> Timestamp {
+        self.expires_at
+    }
+
+    pub(crate) fn state_at(&self, now: Timestamp) -> ConfirmationWindowState {
+        if now.as_millis() < self.issued_at.as_millis() {
+            ConfirmationWindowState::ClockRegressed
+        } else if now.as_millis() >= self.expires_at.as_millis() {
+            ConfirmationWindowState::Expired
+        } else {
+            ConfirmationWindowState::Valid
+        }
+    }
+}
+
 /// Semantic contract for a v2 confirmation binding: the frozen plan fields,
 /// the confirmation purpose (domain plus action/unit), and the authorization
 /// policy binding (policy version, fee/rent bounds, transaction size, preview
@@ -423,8 +506,7 @@ fn risk_fields(plan: &PositionPlan, out: &mut Vec<u8>) {
 pub(crate) struct PositionConfirmationBinding<'a> {
     plan: &'a PositionPlan,
     nonce: &'a str,
-    issued_at: Timestamp,
-    expires_at: Timestamp,
+    window: PositionConfirmationWindow,
 }
 
 impl<'a> PositionConfirmationBinding<'a> {
@@ -434,21 +516,20 @@ impl<'a> PositionConfirmationBinding<'a> {
         issued_at: Timestamp,
         expires_at: Timestamp,
     ) -> Result<Self, PositionError> {
-        if issued_at.as_millis() < 0 {
-            return Err(invalid_digest_input());
-        }
-        let expected_expiry = issued_at
-            .as_millis()
-            .checked_add(PREVIEW_TTL_MILLIS)
-            .ok_or_else(invalid_digest_input)?;
-        if expires_at.as_millis() != expected_expiry {
-            return Err(PositionError::Write {
-                code: WriteErrorCode::ConfirmationExpired,
-            });
-        }
+        let window = match PositionConfirmationWindow::validate(issued_at, expires_at) {
+            Ok(window) => window,
+            Err(ConfirmationWindowError::ExpiryMismatch) => {
+                return Err(PositionError::Write {
+                    code: WriteErrorCode::ConfirmationExpired,
+                });
+            }
+            Err(
+                ConfirmationWindowError::NegativeIssue | ConfirmationWindowError::ExpiryOverflow,
+            ) => return Err(invalid_digest_input()),
+        };
         let policy = plan.policy();
         if policy.policy_version() != PolicyVersion(POSITION_POLICY_VERSION)
-            || policy.preview_ttl_millis() as i64 != PREVIEW_TTL_MILLIS
+            || policy.preview_ttl_millis() as i64 != PositionConfirmationWindow::ttl_millis()
             || policy.max_transaction_bytes() as usize != MAX_TRANSACTION_BYTES
         {
             return Err(invalid_digest_input());
@@ -456,13 +537,17 @@ impl<'a> PositionConfirmationBinding<'a> {
         Ok(Self {
             plan,
             nonce,
-            issued_at,
-            expires_at,
+            window,
         })
     }
 
     pub(crate) fn canonical_payload(&self) -> Result<Vec<u8>, PositionError> {
-        encode_confirmation_binding(self.plan, self.nonce, self.issued_at, self.expires_at)
+        encode_confirmation_binding(
+            self.plan,
+            self.nonce,
+            self.window.issued_at(),
+            self.window.expires_at(),
+        )
     }
 }
 
