@@ -24,11 +24,7 @@ fn dependency_edges_are_allowlisted_and_no_network_or_key_crates_are_used() {
     let cargo = fs::read_to_string(root.join("Cargo.toml")).expect("read Cargo.toml");
     for line in cargo.lines().map(str::trim) {
         if line.starts_with("uniclaviger-") {
-            let allowed = [
-                "uniclaviger-data",
-                "uniclaviger-kernel",
-                "uniclaviger-component-task-contract",
-            ];
+            let allowed = ["uniclaviger-data", "uniclaviger-kernel"];
             assert!(
                 allowed
                     .iter()
@@ -90,7 +86,7 @@ const ALLOWED_PUBLIC_DECLARATIONS: &[&str] = &[
     "pub addresses: Vec<AccountId>,",
     "pub assemble_flow {",
     "pub bytes: Vec<u8>,",
-    "pub compile_flow {",
+    "pub compile_position_flow {",
     "pub const fn as_str(self) -> &'static str {",
     "pub const fn is_too_large(self) -> bool {",
     "pub const fn write_error_code(self) -> WriteErrorCode {",
@@ -98,11 +94,11 @@ const ALLOWED_PUBLIC_DECLARATIONS: &[&str] = &[
     "pub decode_flow {",
     "pub decoded: Option<T>,",
     "pub enum AssembleResultClass {",
+    "pub enum CompilePositionInput {",
     "pub enum CompileResultClass {",
     "pub enum DecodeResultClass {",
     "pub enum MessageVersion {",
     "pub enum TransactionError {",
-    "pub error: Option<TransactionError>,",
     "pub error: Option<TransactionError>,",
     "pub error: Option<TransactionError>,",
     "pub error: Option<TransactionError>,",
@@ -112,29 +108,24 @@ const ALLOWED_PUBLIC_DECLARATIONS: &[&str] = &[
     "pub fee_payer: AccountId,",
     "pub fn assemble(&self, request: &AssembleRequest) -> AssembleOutcome {",
     "pub fn assemble_position(",
-    "pub fn compile(&self, plan: &PositionPlan, recent_blockhash: &str) -> PositionCompileOutcome {",
-    "pub fn compile(&self, request: &CompileRequest) -> CompileOutcome {",
-    "pub fn compile_task(&self, input: (PositionPlan, String)) -> ProcessResult<PositionExecution> {",
+    "pub fn compile(&self, input: &CompilePositionInput) -> CompilePositionOutcome {",
     "pub fn decode_base64_transaction(",
     "pub fn decode_message(&self, request: &DecodeRequest) -> DecodeOutcome<DecodedMessage> {",
     "pub fn decode_signed_transaction(",
     "pub fn from_terminal(state: assemble_flow::State) -> Option<Self> {",
-    "pub fn from_terminal(state: compile_flow::State) -> Option<Self> {",
+    "pub fn from_terminal(state: compile_position_flow::State) -> Option<Self> {",
     "pub fn from_terminal(state: decode_flow::State) -> Option<Self> {",
-    "pub fn into_process_result(self) -> ProcessResult<PositionExecution> {",
-    "pub fn into_process_result(self) -> ProcessResult<UnsignedMessage> {",
-    "pub fn into_result(self) -> Result<PositionExecution, TransactionError> {",
+    "pub fn into_message_process_result(self) -> ProcessResult<UnsignedMessage> {",
+    "pub fn into_message_result(self) -> Result<UnsignedMessage, TransactionError> {",
+    "pub fn into_position_process_result(self) -> ProcessResult<PositionExecution> {",
+    "pub fn into_position_result(self) -> Result<PositionExecution, TransactionError> {",
     "pub fn into_result(self) -> Result<SignedTransaction, TransactionError> {",
     "pub fn into_result(self) -> Result<T, TransactionError> {",
-    "pub fn into_result(self) -> Result<UnsignedMessage, TransactionError> {",
     "pub fn new() -> Self {",
     "pub fn new() -> Self {",
     "pub fn new() -> Self {",
-    "pub fn new() -> Self {",
-    "pub fn task_kind(&self) -> TaskKind {",
-    "pub fn task_kind(&self) -> TaskKind {",
     "pub fn terminal_state(self) -> assemble_flow::State {",
-    "pub fn terminal_state(self) -> compile_flow::State {",
+    "pub fn terminal_state(self) -> compile_position_flow::State {",
     "pub fn terminal_state(self) -> decode_flow::State {",
     "pub instructions: Vec<DecodedInstruction>,",
     "pub key: AccountId,",
@@ -159,7 +150,6 @@ const ALLOWED_PUBLIC_DECLARATIONS: &[&str] = &[
     "pub required_signers: Vec<AccountId>,",
     "pub result_class: AssembleResultClass,",
     "pub result_class: CompileResultClass,",
-    "pub result_class: CompileResultClass,",
     "pub result_class: DecodeResultClass,",
     "pub signature: SignatureBytes,",
     "pub signatures: Vec<SignatureBytes>,",
@@ -167,7 +157,8 @@ const ALLOWED_PUBLIC_DECLARATIONS: &[&str] = &[
     "pub signer_public_key: SignerPublicKey,",
     "pub struct AssembleOutcome {",
     "pub struct AssembleRequest {",
-    "pub struct CompileOutcome {",
+    "pub struct CompilePositionOutcome {",
+    "pub struct CompilePositionTask;",
     "pub struct CompileRequest {",
     "pub struct DecodeOutcome<T> {",
     "pub struct DecodeRequest {",
@@ -176,15 +167,11 @@ const ALLOWED_PUBLIC_DECLARATIONS: &[&str] = &[
     "pub struct DecodedMessage {",
     "pub struct DecodedTransaction {",
     "pub struct LookupTable {",
-    "pub struct PositionCompileOutcome {",
-    "pub struct PositionTransactionCompiler;",
     "pub struct TransactionAssembler;",
-    "pub struct TransactionCompiler;",
     "pub struct TransactionDecoder;",
     "pub table: AccountId,",
     "pub terminal: assemble_flow::State,",
-    "pub terminal: compile_flow::State,",
-    "pub terminal: compile_flow::State,",
+    "pub terminal: compile_position_flow::State,",
     "pub terminal: decode_flow::State,",
     "pub unsigned_message: UnsignedMessage,",
     "pub use task::{",
@@ -258,7 +245,7 @@ fn public_surface_declarations_and_v2_exports_are_allowlisted() {
         "use uniclaviger_solana_tx::decode::decode_transaction;",
         "use uniclaviger_solana_tx::codec::encode_message;",
         "use uniclaviger_solana_tx::sign::verify_signature;",
-        "use uniclaviger_solana_tx::task::TransactionCompiler;",
+        "use uniclaviger_solana_tx::task::CompilePositionTask;",
         "use uniclaviger_solana_tx::position::compile_position_plan;",
     ] {
         assert!(
@@ -267,13 +254,31 @@ fn public_surface_declarations_and_v2_exports_are_allowlisted() {
         );
     }
     assert!(lib.contains("```compile_fail"));
+
+    // Bridge instructions and programs must never enter the KLend-only
+    // compile allowlist or its source modules.
+    for bridge_program in [
+        "CCTPV2vPZJS2u2BBsUoscuikbYjnpFmbFsvVuJdgUMQe",
+        "CCTPV2Sm4AdWt5296sk4P66VBZ7bEhcARwFaaS9YPbeC",
+    ] {
+        for path in &files {
+            let text = fs::read_to_string(path).expect("read source file");
+            assert!(
+                !text.contains(bridge_program),
+                "bridge program leaked into solana-tx source {}",
+                path.display()
+            );
+        }
+    }
 }
 
 const EXPECTED_TASK_EXPORTS: &[&str] = &[
     "AssembleOutcome",
     "AssembleRequest",
     "AssembleResultClass",
-    "CompileOutcome",
+    "CompilePositionInput",
+    "CompilePositionOutcome",
+    "CompilePositionTask",
     "CompileRequest",
     "CompileResultClass",
     "DecodeOutcome",
@@ -285,13 +290,10 @@ const EXPECTED_TASK_EXPORTS: &[&str] = &[
     "DecodedTransaction",
     "LookupTable",
     "MessageVersion",
-    "PositionCompileOutcome",
-    "PositionTransactionCompiler",
     "TransactionAssembler",
-    "TransactionCompiler",
     "TransactionDecoder",
     "TransactionError",
     "assemble_flow",
-    "compile_flow",
+    "compile_position_flow",
     "decode_flow",
 ];

@@ -9,11 +9,10 @@
 //! `HostTasks` execution port.
 
 use uniclaviger_component_task_contract::contracts::{
-    CheckPositionSignatureStatusTask, CompilePositionPlanTask, DecodeScopePricesTask,
-    DescribePricesTask, PositionPlannerTask, PreviewStoreTask, ProjectPositionOutputTask,
-    QuotePositionFeeTask, QuotePositionRentTask, ReadPositionBlockHeightTask,
-    ReadPositionSnapshotTask, SimulatePositionTransactionTask, SubmitTransactionTask, TaskContract,
-    TaskDescriptor, TaskKind,
+    CheckPositionSignatureStatusTask, DecodeScopePricesTask, DescribePricesTask,
+    PositionPlannerTask, PreviewStoreTask, ProjectPositionOutputTask, QuotePositionFeeTask,
+    QuotePositionRentTask, ReadPositionBlockHeightTask, ReadPositionSnapshotTask,
+    SimulatePositionTransactionTask, SubmitTransactionTask, TaskContract, TaskDescriptor, TaskKind,
 };
 use uniclaviger_component_wallet_binding::ResolveWalletOutcome;
 use uniclaviger_component_write_transaction::{
@@ -34,7 +33,7 @@ use uniclaviger_data::write::{
 };
 use uniclaviger_klend::KlendAccountSource;
 use uniclaviger_rpc::{PositionReadEndpoint, RpcTransport};
-use uniclaviger_solana_tx::PositionTransactionCompiler;
+use uniclaviger_solana_tx::{CompilePositionInput, CompilePositionTask};
 use uniclaviger_store::{LocalStore, PreviewSignatureStage, PreviewStoreTask as StorePreview};
 use uniclaviger_terminal::PositionReportProjectionTask;
 use uniclaviger_tx_submit::{PositionRpcTask, SendOutcome, SolanaRpcTransport, TxSubmitError};
@@ -645,7 +644,7 @@ impl<'a> HostPositionSession<'a> {
     ) -> Result<PositionTaskStep, PositionError> {
         let plan = state.plan.clone().ok_or_else(|| contract_error())?;
         let snapshot = state.snapshot.clone().ok_or_else(|| contract_error())?;
-        run.record(CompilePositionPlanTask::descriptor().kind);
+        run.record(TaskKind::CompilePositionPlan);
         run.enter("position-compile");
         let config = match self.transports.tx_config() {
             Ok(config) => config,
@@ -671,9 +670,10 @@ impl<'a> HostPositionSession<'a> {
             }
         };
         state.blockhash_context_slot = Some(blockhash.context_slot);
-        let compiled = PositionTransactionCompiler::new().compile_task((plan, blockhash.blockhash));
+        let compiled = CompilePositionTask::new()
+            .compile(&CompilePositionInput::Position(plan, blockhash.blockhash));
         run.leave();
-        let execution = match compiled {
+        let execution = match compiled.into_position_process_result() {
             ProcessResult::Completed(execution) => execution,
             ProcessResult::Refused(error)
             | ProcessResult::Unavailable(error)

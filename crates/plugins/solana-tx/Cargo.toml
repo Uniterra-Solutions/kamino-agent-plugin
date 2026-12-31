@@ -7,7 +7,6 @@ publish.workspace = true
 [dependencies]
 base64.workspace = true
 ed25519-dalek.workspace = true
-uniclaviger-component-task-contract.workspace = true
 uniclaviger-data.workspace = true
 uniclaviger-kernel.workspace = true
 sha2.workspace = true

@@ -51,8 +51,13 @@ fn fixed_legacy_and_v0_alt_vectors_compile_roundtrip_and_match_fixture() {
             recent_blockhash: vector["recent_blockhash"].as_str().unwrap().to_string(),
             lookup_tables: lookup_tables.clone(),
         };
-        let outcome = TransactionCompiler::new().compile(&request);
-        assert_eq!(outcome.terminal, compile_flow::State::Compiled, "{name}");
+        let outcome =
+            CompilePositionTask::new().compile(&CompilePositionInput::Transaction(request.clone()));
+        assert_eq!(
+            outcome.terminal,
+            compile_position_flow::State::Compiled,
+            "{name}"
+        );
         let message = outcome.message.expect("compiled message");
         let digest = outcome.message_digest.expect("compiled digest");
         let expected = vector["expected_message_base64"]
@@ -93,12 +98,14 @@ fn fixed_legacy_and_v0_alt_vectors_compile_roundtrip_and_match_fixture() {
         };
         assert_eq!(decoded.version, expected_version, "{name}");
 
-        let recompiled = TransactionCompiler::new().compile(&CompileRequest {
-            plan: serde_json::from_value(vector["plan"].clone()).unwrap(),
-            fee_payer: AccountId::new(vector["fee_payer"].as_str().unwrap()),
-            recent_blockhash: vector["recent_blockhash"].as_str().unwrap().to_string(),
-            lookup_tables,
-        });
+        let recompiled = CompilePositionTask::new().compile(&CompilePositionInput::Transaction(
+            CompileRequest {
+                plan: serde_json::from_value(vector["plan"].clone()).unwrap(),
+                fee_payer: AccountId::new(vector["fee_payer"].as_str().unwrap()),
+                recent_blockhash: vector["recent_blockhash"].as_str().unwrap().to_string(),
+                lookup_tables,
+            },
+        ));
         assert_eq!(
             recompiled.message.unwrap(),
             message,

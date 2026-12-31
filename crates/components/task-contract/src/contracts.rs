@@ -244,15 +244,6 @@ impl TaskContract for PlanKlendObligationInitTask {
     const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
 }
 
-/// Compiles a canonical plan into unsigned message bytes.
-pub struct CompileTransactionTask;
-impl TaskContract for CompileTransactionTask {
-    type Input = TransactionPlan;
-    type Output = ProcessResult<UnsignedMessage>;
-    const KIND: TaskKind = TaskKind::CompileTransaction;
-    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
-}
-
 /// Simulates the exact unsigned message before any signature request.
 pub struct SimulateTransactionTask;
 impl TaskContract for SimulateTransactionTask {
@@ -336,16 +327,6 @@ impl TaskContract for PositionPlannerTask {
     type Input = PositionPlanningInput;
     type Output = PositionTaskResult<PlannedPosition>;
     const KIND: TaskKind = TaskKind::PlanPosition;
-    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
-}
-
-/// Compiles one v2 position plan with a fresh blockhash into an unsigned
-/// message and its digest inside the shared compile core.
-pub struct CompilePositionPlanTask;
-impl TaskContract for CompilePositionPlanTask {
-    type Input = (PositionPlan, String);
-    type Output = ProcessResult<PositionExecution>;
-    const KIND: TaskKind = TaskKind::CompilePositionPlan;
     const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
 }
 
