@@ -251,6 +251,38 @@ machine! {
     }
 }
 
+machine! {
+    /// Private v2 SignEvent socket exchange: one request encode, one exchange
+    /// and event-sign reply binding validation; a refusal or disconnected
+    /// reply returns the error without retry or re-sign.
+    sign_event_account_flow {
+        initial: Requested;
+        states { Requested, Exchanging, Validating }
+        terminal { Completed, Rejected }
+        events { Start, Received, Rejected, Validated }
+        open {}
+        transitions {
+            Requested {
+                Start => Exchanging,
+                Rejected => Rejected,
+            }
+            Exchanging {
+                Received => Validating,
+                Rejected => Rejected,
+            }
+            Validating {
+                Validated => Completed,
+                Rejected => Rejected,
+            }
+        }
+        reject {
+            Requested { Received, Validated }
+            Exchanging { Start, Validated }
+            Validating { Start, Received }
+        }
+    }
+}
+
 /// Sign-socket client bound to one `SignerConnectionConfig`.
 #[derive(Debug, Clone)]
 pub struct SignerClient {
@@ -683,14 +715,44 @@ impl SignerClient {
         &self,
         request: &SignerSignEventAccountRequest,
     ) -> Result<SignerEventAccountSignature, SignerClientError> {
+        let mut state = sign_event_account_flow::State::Requested;
+        state = state
+            .step(sign_event_account_flow::Event::Start)
+            .expect("sign_event_account_flow accepts Start from Requested");
         let expectation = ValidateReplyV2Expectation::SignEventAccount(request.clone());
-        let response = self.exchange_v2_operation(
+        let response = match self.exchange_v2_operation(
             &SignerRequestV2::SignEventAccountDigest(request.clone()),
             &expectation,
-        )?;
+        ) {
+            Ok(response) => {
+                state = state
+                    .step(sign_event_account_flow::Event::Received)
+                    .expect("sign_event_account_flow accepts Received");
+                response
+            }
+            Err(error) => {
+                let terminal = state
+                    .step(sign_event_account_flow::Event::Rejected)
+                    .expect("sign_event_account_flow declares Rejected");
+                debug_assert_eq!(terminal, sign_event_account_flow::State::Rejected);
+                return Err(error);
+            }
+        };
         match response {
-            SignerResponseV2::EventAccountSigned(signed) => Ok(signed),
-            _ => Err(SignerClientError::Write(WriteErrorCode::ContractViolation)),
+            SignerResponseV2::EventAccountSigned(signed) => {
+                let terminal = state
+                    .step(sign_event_account_flow::Event::Validated)
+                    .expect("sign_event_account_flow declares Completed");
+                debug_assert_eq!(terminal, sign_event_account_flow::State::Completed);
+                Ok(signed)
+            }
+            _ => {
+                let terminal = state
+                    .step(sign_event_account_flow::Event::Rejected)
+                    .expect("sign_event_account_flow declares Rejected");
+                debug_assert_eq!(terminal, sign_event_account_flow::State::Rejected);
+                Err(SignerClientError::Write(WriteErrorCode::ContractViolation))
+            }
         }
     }
 

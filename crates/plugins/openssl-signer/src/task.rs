@@ -591,6 +591,87 @@ impl SignDigestTask {
     }
 }
 
+machine! {
+    /// SignEvent operation: sign one complete unsigned Solana transaction
+    /// message with one one-time ephemeral event-account key through one
+    /// provider call. Every other cell is an explicit reject returning `None`.
+    pub sign_event_flow {
+        initial: Requested;
+        states { Requested, Signing }
+        terminal { Signed, Rejected }
+        events { Start, Signed, Rejected }
+        open {}
+        transitions {
+            Requested { Start => Signing }
+            Signing {
+                Signed => Signed,
+                Rejected => Rejected,
+            }
+        }
+        reject {
+            Requested { Signed, Rejected }
+            Signing { Start }
+        }
+    }
+}
+
+/// Typed answer of the single `SignEvent` operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignEventOutcome {
+    Signed(SignatureBytes),
+    Rejected(WriteErrorCode),
+}
+
+impl SignEventOutcome {
+    pub fn terminal_state(self) -> sign_event_flow::State {
+        match self {
+            Self::Signed(_) => sign_event_flow::State::Signed,
+            Self::Rejected(_) => sign_event_flow::State::Rejected,
+        }
+    }
+
+    pub fn into_result(self) -> Result<SignatureBytes, WriteErrorCode> {
+        match self {
+            Self::Signed(signature) => Ok(signature),
+            Self::Rejected(code) => Err(code),
+        }
+    }
+}
+
+/// The single public `SignEvent` operation handle: one Ed25519 provider call
+/// over the exact complete unsigned Solana burn transaction message bytes.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SignEventTask;
+
+impl SignEventTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn sign(&self, key: &EphemeralEventKey, message: &[u8]) -> SignEventOutcome {
+        let mut state = sign_event_flow::State::Requested;
+        state = state
+            .step(sign_event_flow::Event::Start)
+            .expect("sign_event_flow accepts Start from Requested");
+        match sign_ephemeral_event_bytes(key, message) {
+            Ok(signature) => {
+                let terminal = state
+                    .step(sign_event_flow::Event::Signed)
+                    .expect("sign_event_flow declares Signed");
+                debug_assert_eq!(terminal, sign_event_flow::State::Signed);
+                SignEventOutcome::Signed(signature)
+            }
+            Err(code) => {
+                let terminal = state
+                    .step(sign_event_flow::Event::Rejected)
+                    .expect("sign_event_flow declares Rejected");
+                debug_assert_eq!(terminal, sign_event_flow::State::Rejected);
+                SignEventOutcome::Rejected(code)
+            }
+        }
+    }
+}
+
 /// Typed answer of the single `UnlockPrimary` operation.
 pub enum UnlockPrimaryOutcome {
     Unlocked(UnlockedKey),
@@ -1125,9 +1206,3 @@ pub(crate) fn verify_evm_digest_task(
     verify_evm_digest_bytes(public_key, address, digest, signature)
 }
 
-pub(crate) fn sign_ephemeral_event_message_task(
-    key: &EphemeralEventKey,
-    message: &[u8],
-) -> Result<SignatureBytes, WriteErrorCode> {
-    sign_ephemeral_event_bytes(key, message)
-}

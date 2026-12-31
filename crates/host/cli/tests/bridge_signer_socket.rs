@@ -228,6 +228,9 @@ fn bridge_cli_consumes_runtime_resource_ids_and_signer_handles_without_minting()
         "signer returned a mismatched event account capability",
         "event account capability does not match this transfer burn step",
         "event account capability does not match the frozen burn message",
+        "signer returned a mismatched event account signature binding",
+        "validate_against_request(&event_request)",
+        "event_signed.event_public_key() != allocation.event_public_key()",
     ] {
         assert!(
             !write.contains(removed),

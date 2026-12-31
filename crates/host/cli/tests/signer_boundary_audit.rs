@@ -620,7 +620,8 @@ fn signer_host_source_owns_both_slots_and_event_account_capability_while_cli_doe
         "AllocateEventTask",
         "allocate_event_flow",
         "allocate_event_account_handle",
-        "sign_event_account",
+        "SignEventTask",
+        "sign_event_flow",
         "retire_event_account",
         "EventAccount",
         "event_account_wipe",
@@ -644,6 +645,7 @@ fn signer_host_source_owns_both_slots_and_event_account_capability_while_cli_doe
         "pub fn sign_v2(",
         "sign_evm_digest(",
         "pub fn allocate_event_account(",
+        "pub fn sign_event_account(",
     ] {
         assert!(
             !signer_engine.contains(removed),
@@ -673,6 +675,7 @@ fn signer_host_source_owns_both_slots_and_event_account_capability_while_cli_doe
     );
     for required in [
         "AllocateEventTask::new().allocate(",
+        "SignEventTask::new().sign(",
         "GetIdentityV1Task::new().get_identity(",
         "GetIdentityV2Task::new().get_identity(",
         "SignMessageV1Task::new().sign(",
@@ -685,19 +688,23 @@ fn signer_host_source_owns_both_slots_and_event_account_capability_while_cli_doe
     }
     for required in [
         "pub allocate_event_flow {",
+        "pub sign_event_flow {",
         "pub get_identity_v1_flow {",
         "pub get_identity_v2_flow {",
         "pub sign_message_v1_flow {",
         "pub sign_message_v2_flow {",
         "pub struct AllocateEventTask;",
+        "pub struct SignEventTask;",
         "pub struct GetIdentityV1Task;",
         "pub struct GetIdentityV2Task;",
         "pub struct SignMessageV1Task;",
         "pub struct SignMessageV2Task;",
         "AuthorizeSignatureTask::new().authorize_signature(",
+        "AuthorizeEventUseTask::new().authorize_event_use(",
         "MatchIdentityTask::new().match_identity(",
         "GenerateEventKeyTask::new().generate()",
         "SignMessageTask::new().sign(",
+        "OpenSslSignEventTask::new().sign(",
         "SignDigestTask::new().sign(",
     ] {
         assert!(
@@ -712,6 +719,7 @@ fn signer_host_source_owns_both_slots_and_event_account_capability_while_cli_doe
         "pub fn sign_evm_digest(",
         "pub fn generate_event_account_key(",
         "pub fn random_event_account_handle(",
+        "pub fn sign_event_account_message(",
     ] {
         assert!(
             !openssl_lib.contains(removed),
@@ -729,6 +737,8 @@ fn signer_host_source_owns_both_slots_and_event_account_capability_while_cli_doe
         "pub struct SignMessageTask;",
         "pub sign_digest_flow {",
         "pub struct SignDigestTask;",
+        "pub sign_event_flow {",
+        "pub struct SignEventTask;",
     ] {
         assert!(
             openssl_task.contains(required),
@@ -747,6 +757,7 @@ fn signer_host_source_owns_both_slots_and_event_account_capability_while_cli_doe
         .unwrap();
     for required in [
         "allocate_event_account_flow {",
+        "sign_event_account_flow {",
         "get_identity_v1_flow {",
         "sign_message_v1_flow {",
         "get_identity_v2_flow {",
