@@ -20,11 +20,12 @@ use std::str::FromStr;
 use sha2::{Digest, Sha256};
 use solana_pubkey::Pubkey;
 use uniclaviger_data::position::{
-    PositionAccountSnapshot, PositionAction, PositionError, PositionPlan, PositionQuote,
-    PositionSnapshot, PositionTaskResult, SimulatedAccountDiff, SimulationReceipt,
+    PositionAccountSnapshot, PositionAction, PositionError, PositionFailure, PositionPlan,
+    PositionQuote, PositionSnapshot, PositionTaskResult, SimulatedAccountDiff, SimulationReceipt,
 };
 use uniclaviger_data::shapes::{AccountId, ExactDecimal, Slot};
 use uniclaviger_data::write::{InstructionKind, SimulationOutcome, WriteErrorCode};
+use uniclaviger_kernel::machine;
 
 use crate::collateral::position_farm::{FarmConfig, farm_sync_enabled};
 use crate::collateral::{
@@ -84,6 +85,83 @@ fn decode_hex_pubkey_allow_default(bytes: &[u8]) -> Result<String, PositionError
     Pubkey::try_from(bytes)
         .map(|key| key.to_string())
         .map_err(|_| simulation_error())
+}
+
+machine! {
+    /// DescribePostAccounts operation: derive the exact post-simulation account
+    /// demand (minimum context floor and required before snapshots) from one
+    /// frozen plan and observed snapshot. Every undeclared cell is an explicit
+    /// reject returning `None`.
+    pub(crate) describe_post_accounts_flow {
+        initial: Accepted;
+        states { Accepted, Deriving, Finalizing }
+        terminal { Demand, Refused }
+        events { Accept, Derived, Reject, ReachDemand, ReachRefused }
+        open {}
+        transitions {
+            Accepted {
+                Accept => Deriving,
+            }
+            Deriving {
+                Derived => Finalizing,
+                Reject => Finalizing,
+            }
+            Finalizing {
+                ReachDemand => Demand,
+                ReachRefused => Refused,
+            }
+        }
+        reject {
+            Accepted {
+                Derived, Reject, ReachDemand, ReachRefused
+            }
+            Deriving {
+                Accept, ReachDemand, ReachRefused
+            }
+            Finalizing {
+                Accept, Derived, Reject
+            }
+        }
+    }
+}
+
+machine! {
+    /// ValidateSimulation operation: validate one same-call simulation receipt
+    /// against the derived T24 and Farm post-account expectations. Every
+    /// undeclared cell is an explicit reject returning `None`.
+    pub(crate) validate_simulation_flow {
+        initial: Accepted;
+        states { Accepted, Validating, Finalizing }
+        terminal { VerifiedDiff, MissingPostAccount, ReceiptMismatch }
+        events { Accept, Verified, Missing, Mismatched, ReachVerified, ReachMissing, ReachMismatch }
+        open {}
+        transitions {
+            Accepted {
+                Accept => Validating,
+            }
+            Validating {
+                Verified => Finalizing,
+                Missing => Finalizing,
+                Mismatched => Finalizing,
+            }
+            Finalizing {
+                ReachVerified => VerifiedDiff,
+                ReachMissing => MissingPostAccount,
+                ReachMismatch => ReceiptMismatch,
+            }
+        }
+        reject {
+            Accepted {
+                Verified, Missing, Mismatched, ReachVerified, ReachMissing, ReachMismatch
+            }
+            Validating {
+                Accept, ReachVerified, ReachMissing, ReachMismatch
+            }
+            Finalizing {
+                Accept, Verified, Missing, Mismatched
+            }
+        }
+    }
 }
 
 /// Lifecycle expected for one post-simulation account.
@@ -445,21 +523,70 @@ impl BuildState {
 /// re-review slot for automatic selection or creation; `blockhash_context_slot`
 /// is the slot observed on the compiled blockhash.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn build_simulation_evidence(
+pub(crate) fn describe_post_accounts(
     plan: &PositionPlan,
     snapshot: &PositionSnapshot,
     selection_review_slot: Option<Slot>,
     blockhash_context_slot: Slot,
 ) -> PositionTaskResult<SimulationEvidence> {
-    result(build_simulation_evidence_inner(
+    let mut state = describe_step(
+        describe_post_accounts_flow::State::Accepted,
+        describe_post_accounts_flow::Event::Accept,
+    );
+    match describe_post_accounts_inner(
         plan,
         snapshot,
         selection_review_slot,
         blockhash_context_slot,
+    ) {
+        Ok(evidence) => {
+            state = describe_step(state, describe_post_accounts_flow::Event::Derived);
+            state = describe_step(state, describe_post_accounts_flow::Event::ReachDemand);
+            debug_assert_eq!(state, describe_post_accounts_flow::State::Demand);
+            PositionTaskResult::Completed(evidence)
+        }
+        Err(error) => {
+            state = describe_step(state, describe_post_accounts_flow::Event::Reject);
+            state = describe_step(state, describe_post_accounts_flow::Event::ReachRefused);
+            debug_assert_eq!(state, describe_post_accounts_flow::State::Refused);
+            PositionTaskResult::Failed(PositionFailure::new(error))
+        }
+    }
+}
+
+fn describe_step(
+    state: describe_post_accounts_flow::State,
+    event: describe_post_accounts_flow::Event,
+) -> describe_post_accounts_flow::State {
+    state.step(event).unwrap_or_else(|| {
+        panic!("describe_post_accounts_flow has no cell from {state:?} on {event:?}")
+    })
+}
+
+pub(crate) fn simulation_floor(
+    batch_slot: Slot,
+    min_context_slot: Slot,
+    selection_review_slot: Option<Slot>,
+    blockhash_context_slot: Slot,
+) -> Result<Slot, PositionError> {
+    if batch_slot.get() == 0 || blockhash_context_slot.get() == 0 {
+        return Err(contract_error());
+    }
+    if let Some(review) = selection_review_slot
+        && review.get() == 0
+    {
+        return Err(contract_error());
+    }
+    Ok(Slot(
+        batch_slot
+            .get()
+            .max(min_context_slot.get())
+            .max(selection_review_slot.map_or(0, Slot::get))
+            .max(blockhash_context_slot.get()),
     ))
 }
 
-fn build_simulation_evidence_inner(
+fn describe_post_accounts_inner(
     plan: &PositionPlan,
     snapshot: &PositionSnapshot,
     selection_review_slot: Option<Slot>,
@@ -472,22 +599,12 @@ fn build_simulation_evidence_inner(
     {
         return Err(contract_error());
     }
-    let batch_slot = snapshot.batch().slot();
-    if batch_slot.get() == 0 || blockhash_context_slot.get() == 0 {
-        return Err(contract_error());
-    }
-    if let Some(review) = selection_review_slot
-        && review.get() == 0
-    {
-        return Err(contract_error());
-    }
-    let minimum_slot = Slot(
-        batch_slot
-            .get()
-            .max(snapshot.evidence().min_context_slot().get())
-            .max(selection_review_slot.map_or(0, Slot::get))
-            .max(blockhash_context_slot.get()),
-    );
+    let minimum_slot = simulation_floor(
+        snapshot.batch().slot(),
+        snapshot.evidence().min_context_slot(),
+        selection_review_slot,
+        blockhash_context_slot,
+    )?;
 
     let program = AccountId::new(klend_program_text());
     let mut by_address: BTreeMap<String, &PositionAccountSnapshot> = BTreeMap::new();
@@ -1143,33 +1260,82 @@ fn build_simulation_evidence_inner(
     })
 }
 
+enum SimulationValidationFailure {
+    MissingPostAccount,
+    Mismatch(PositionError),
+}
+
+impl From<PositionError> for SimulationValidationFailure {
+    fn from(error: PositionError) -> Self {
+        Self::Mismatch(error)
+    }
+}
+
+fn mismatch() -> SimulationValidationFailure {
+    SimulationValidationFailure::Mismatch(simulation_error())
+}
+
+fn validate_step(
+    state: validate_simulation_flow::State,
+    event: validate_simulation_flow::Event,
+) -> validate_simulation_flow::State {
+    state.step(event).unwrap_or_else(|| {
+        panic!("validate_simulation_flow has no cell from {state:?} on {event:?}")
+    })
+}
+
 /// Validate one same-call simulation readback against the derived evidence.
 /// The receipt must have passed, bind the exact message digest, sit at or
 /// above the newest context floor and return every required post account with
 /// the expected lifecycle, before state and delta.
-pub(crate) fn validate_simulation_evidence(
+pub(crate) fn validate_simulation(
     evidence: &SimulationEvidence,
     receipt: &SimulationReceipt,
 ) -> PositionTaskResult<SimulationReceipt> {
-    result(validate_simulation_evidence_inner(evidence, receipt))
+    let mut state = validate_step(
+        validate_simulation_flow::State::Accepted,
+        validate_simulation_flow::Event::Accept,
+    );
+    match validate_simulation_inner(evidence, receipt) {
+        Ok(receipt) => {
+            state = validate_step(state, validate_simulation_flow::Event::Verified);
+            state = validate_step(state, validate_simulation_flow::Event::ReachVerified);
+            debug_assert_eq!(state, validate_simulation_flow::State::VerifiedDiff);
+            PositionTaskResult::Completed(receipt)
+        }
+        Err(SimulationValidationFailure::MissingPostAccount) => {
+            state = validate_step(state, validate_simulation_flow::Event::Missing);
+            state = validate_step(state, validate_simulation_flow::Event::ReachMissing);
+            debug_assert_eq!(state, validate_simulation_flow::State::MissingPostAccount);
+            PositionTaskResult::Failed(PositionFailure::new(simulation_error()))
+        }
+        Err(SimulationValidationFailure::Mismatch(error)) => {
+            state = validate_step(state, validate_simulation_flow::Event::Mismatched);
+            state = validate_step(state, validate_simulation_flow::Event::ReachMismatch);
+            debug_assert_eq!(state, validate_simulation_flow::State::ReceiptMismatch);
+            PositionTaskResult::Failed(PositionFailure::new(error))
+        }
+    }
 }
 
-fn validate_simulation_evidence_inner(
+fn validate_simulation_inner(
     evidence: &SimulationEvidence,
     receipt: &SimulationReceipt,
-) -> Result<SimulationReceipt, PositionError> {
+) -> Result<SimulationReceipt, SimulationValidationFailure> {
     match receipt.outcome() {
         SimulationOutcome::Passed { .. } => {}
         SimulationOutcome::Failed { error, .. } => {
-            return Err(PositionError::from_write(*error));
+            return Err(SimulationValidationFailure::Mismatch(
+                PositionError::from_write(*error),
+            ));
         }
     }
     let digest = Sha256::digest(receipt.message().bytes());
     if digest.as_slice() != receipt.message_digest().bytes() {
-        return Err(simulation_error());
+        return Err(mismatch());
     }
     if receipt.slot().get() < evidence.minimum_slot.get() {
-        return Err(simulation_error());
+        return Err(mismatch());
     }
 
     let mut diffs: BTreeMap<String, &SimulatedAccountDiff> = BTreeMap::new();
@@ -1178,17 +1344,20 @@ fn validate_simulation_evidence_inner(
             .insert(diff.address().as_str().to_string(), diff)
             .is_some()
         {
-            return Err(simulation_error());
+            return Err(mismatch());
         }
     }
-    if diffs.len() != evidence.accounts.len() {
-        return Err(simulation_error());
+    if diffs.len() < evidence.accounts.len() {
+        return Err(SimulationValidationFailure::MissingPostAccount);
+    }
+    if diffs.len() > evidence.accounts.len() {
+        return Err(mismatch());
     }
     for expectation in &evidence.accounts {
         let diff = diffs
             .get(expectation.address.as_str())
             .copied()
-            .ok_or_else(simulation_error)?;
+            .ok_or(SimulationValidationFailure::MissingPostAccount)?;
         validate_account(evidence, expectation, diff, receipt.slot())?;
     }
     Ok(receipt.clone())
@@ -1201,20 +1370,20 @@ fn is_closed(diff: &SimulatedAccountDiff) -> bool {
 fn validate_before(
     expectation: &SimulationAccountExpectation,
     diff: &SimulatedAccountDiff,
-) -> Result<(), PositionError> {
+) -> Result<(), SimulationValidationFailure> {
     match expectation.lifecycle {
         AccountLifecycle::Created => {
             if expectation.before.is_some()
                 || diff.lamports_before() != 0
                 || !diff.data_before().is_empty()
             {
-                return Err(simulation_error());
+                return Err(mismatch());
             }
         }
         AccountLifecycle::Existing | AccountLifecycle::Closed => {
-            let before = expectation.before.as_ref().ok_or_else(simulation_error)?;
+            let before = expectation.before.as_ref().ok_or_else(mismatch)?;
             if diff.lamports_before() != before.lamports() || diff.data_before() != before.data() {
-                return Err(simulation_error());
+                return Err(mismatch());
             }
         }
     }
@@ -1227,12 +1396,12 @@ fn validate_progression(
     after_slot: u64,
     after_timestamp: u32,
     receipt_slot: Slot,
-) -> Result<(), PositionError> {
+) -> Result<(), SimulationValidationFailure> {
     if after_slot < before_slot || after_timestamp < before_timestamp {
-        return Err(simulation_error());
+        return Err(mismatch());
     }
     if after_slot == 0 || after_slot > receipt_slot.get() {
-        return Err(simulation_error());
+        return Err(mismatch());
     }
     Ok(())
 }
@@ -1242,51 +1411,51 @@ fn validate_account(
     expectation: &SimulationAccountExpectation,
     diff: &SimulatedAccountDiff,
     receipt_slot: Slot,
-) -> Result<(), PositionError> {
+) -> Result<(), SimulationValidationFailure> {
     validate_before(expectation, diff)?;
     if diff.owner() != &expectation.owner
         && !(expectation.lifecycle == AccountLifecycle::Closed
             && diff.owner().as_str() == system_program_text())
     {
-        return Err(simulation_error());
+        return Err(mismatch());
     }
 
     match expectation.lifecycle {
         AccountLifecycle::Created => {
             if is_closed(diff) {
-                return Err(simulation_error());
+                return Err(mismatch());
             }
             if let Some(min_lamports) = expectation.min_lamports_after
                 && diff.lamports_after() < min_lamports
             {
-                return Err(simulation_error());
+                return Err(mismatch());
             }
             if diff.lamports_after() == 0 {
-                return Err(simulation_error());
+                return Err(mismatch());
             }
         }
         AccountLifecycle::Closed => {
             if !is_closed(diff) {
-                return Err(simulation_error());
+                return Err(mismatch());
             }
             if matches!(expectation.requirement, PostRequirement::Obligation(_))
                 && !evidence.closes_position
             {
-                return Err(simulation_error());
+                return Err(mismatch());
             }
             return Ok(());
         }
         AccountLifecycle::Existing => {
             if is_closed(diff) {
-                return Err(simulation_error());
+                return Err(mismatch());
             }
             if diff.lamports_after() == 0 {
-                return Err(simulation_error());
+                return Err(mismatch());
             }
             if let Some(min_lamports) = expectation.min_lamports_after
                 && diff.lamports_after() < min_lamports
             {
-                return Err(simulation_error());
+                return Err(mismatch());
             }
         }
     }
@@ -1303,7 +1472,7 @@ fn validate_account(
         PostRequirement::UserState(user) => validate_user_state(user, expectation, diff)?,
         PostRequirement::CreatedMetadata => {
             if diff.data_after().is_empty() {
-                return Err(simulation_error());
+                return Err(mismatch());
             }
         }
     }
@@ -1314,7 +1483,7 @@ fn validate_token(
     expectation: &SimulationAccountExpectation,
     token: &TokenExpectation,
     diff: &SimulatedAccountDiff,
-) -> Result<(), PositionError> {
+) -> Result<(), SimulationValidationFailure> {
     let (before_mint, before_owner, before_amount) =
         if expectation.lifecycle == AccountLifecycle::Created {
             (token.mint.clone(), token.token_owner.clone(), 0u64)
@@ -1322,26 +1491,26 @@ fn validate_token(
             token_account_facts(diff.data_before())?
         };
     if before_mint != token.mint || before_owner != token.token_owner {
-        return Err(simulation_error());
+        return Err(mismatch());
     }
     if let Some(expected) = token.balance_before
         && before_amount != expected
     {
-        return Err(simulation_error());
+        return Err(mismatch());
     }
     let (after_mint, after_owner, after_amount) = token_account_facts(diff.data_after())?;
     if after_mint != token.mint || after_owner != token.token_owner {
-        return Err(simulation_error());
+        return Err(mismatch());
     }
     if let Some(expected) = token.balance_after
         && after_amount != expected
     {
-        return Err(simulation_error());
+        return Err(mismatch());
     }
     if expectation.lifecycle == AccountLifecycle::Existing
         && diff.lamports_after() != diff.lamports_before()
     {
-        return Err(simulation_error());
+        return Err(mismatch());
     }
     Ok(())
 }
@@ -1361,7 +1530,7 @@ fn target_debt(
     obligation: &crate::layout::DecodedObligation,
     reserve: &str,
     liquidity_decimals: u8,
-) -> Result<ExactDecimal, PositionError> {
+) -> Result<ExactDecimal, SimulationValidationFailure> {
     match obligation
         .borrows
         .iter()
@@ -1369,9 +1538,9 @@ fn target_debt(
     {
         Some(borrow) => {
             scaled_fraction_to_token_amount(borrow.borrowed_amount_sf, liquidity_decimals)
-                .map_err(|_| simulation_error())
+                .map_err(|_| mismatch())
         }
-        None => ExactDecimal::parse("0").map_err(|_| simulation_error()),
+        None => ExactDecimal::parse("0").map_err(|_| mismatch()),
     }
 }
 
@@ -1392,23 +1561,22 @@ fn validate_obligation(
     expectation: &SimulationAccountExpectation,
     diff: &SimulatedAccountDiff,
     receipt_slot: Slot,
-) -> Result<(), PositionError> {
-    let after = decode_obligation(diff.data_after()).map_err(|_| simulation_error())?;
+) -> Result<(), SimulationValidationFailure> {
+    let after = decode_obligation(diff.data_after()).map_err(|_| mismatch())?;
     if after.lending_market != expected.market || after.owner != expected.wallet {
-        return Err(simulation_error());
+        return Err(mismatch());
     }
     if after.pending_owner != Pubkey::default().to_string() {
-        return Err(simulation_error());
+        return Err(mismatch());
     }
     match expectation.lifecycle {
         AccountLifecycle::Existing => {
-            let before = expectation.before.as_ref().ok_or_else(simulation_error)?;
-            let before_decoded =
-                decode_obligation(before.data()).map_err(|_| simulation_error())?;
+            let before = expectation.before.as_ref().ok_or_else(mismatch)?;
+            let before_decoded = decode_obligation(before.data()).map_err(|_| mismatch())?;
             if before_decoded.lending_market != expected.market
                 || before_decoded.owner != expected.wallet
             {
-                return Err(simulation_error());
+                return Err(mismatch());
             }
             validate_progression(
                 before_decoded.last_update_slot,
@@ -1418,23 +1586,25 @@ fn validate_obligation(
                 receipt_slot,
             )?;
             if after.last_update_slot != receipt_slot.get() {
-                return Err(simulation_error());
+                return Err(mismatch());
             }
             if diff.data_after() == diff.data_before() {
-                return Err(simulation_error());
+                return Err(mismatch());
             }
         }
         AccountLifecycle::Created => {
             if after.last_update_slot != receipt_slot.get() {
-                return Err(simulation_error());
+                return Err(mismatch());
             }
         }
-        AccountLifecycle::Closed => return Err(contract_error()),
+        AccountLifecycle::Closed => {
+            return Err(SimulationValidationFailure::Mismatch(contract_error()));
+        }
     }
     if obligation_target_collateral(&after, &expected.target_reserve)
         != expected.expected_collateral
     {
-        return Err(simulation_error());
+        return Err(mismatch());
     }
     if let Some(debt) = &expected.expected_debt
         && &target_debt(
@@ -1443,13 +1613,13 @@ fn validate_obligation(
             expected.liquidity_decimals,
         )? != debt
     {
-        return Err(simulation_error());
+        return Err(mismatch());
     }
     if expected.closes_position && !position_closed(&after) {
-        return Err(simulation_error());
+        return Err(mismatch());
     }
     if evidence.closes_position && !position_closed(&after) {
-        return Err(simulation_error());
+        return Err(mismatch());
     }
     Ok(())
 }
@@ -1459,12 +1629,12 @@ fn validate_reserve(
     expectation: &SimulationAccountExpectation,
     diff: &SimulatedAccountDiff,
     receipt_slot: Slot,
-) -> Result<(), PositionError> {
-    let before = expectation.before.as_ref().ok_or_else(simulation_error)?;
-    let before_decoded = decode_reserve(before.data()).map_err(|_| simulation_error())?;
-    let after = decode_reserve(diff.data_after()).map_err(|_| simulation_error())?;
+) -> Result<(), SimulationValidationFailure> {
+    let before = expectation.before.as_ref().ok_or_else(mismatch)?;
+    let before_decoded = decode_reserve(before.data()).map_err(|_| mismatch())?;
+    let after = decode_reserve(diff.data_after()).map_err(|_| mismatch())?;
     if before_decoded.lending_market != expected.market || after.lending_market != expected.market {
-        return Err(simulation_error());
+        return Err(mismatch());
     }
     validate_progression(
         before_decoded.last_update_slot,
@@ -1474,13 +1644,13 @@ fn validate_reserve(
         receipt_slot,
     )?;
     if after.last_update_slot != receipt_slot.get() {
-        return Err(simulation_error());
+        return Err(mismatch());
     }
     if !expected.target && after.stale {
-        return Err(simulation_error());
+        return Err(mismatch());
     }
     if expected.target && diff.data_after() == diff.data_before() {
-        return Err(simulation_error());
+        return Err(mismatch());
     }
     Ok(())
 }
@@ -1489,25 +1659,25 @@ fn validate_farm_state(
     expected: &FarmStateExpectation,
     expectation: &SimulationAccountExpectation,
     diff: &SimulatedAccountDiff,
-) -> Result<(), PositionError> {
+) -> Result<(), SimulationValidationFailure> {
     if diff.lamports_after() == 0 || diff.lamports_after() != diff.lamports_before() {
-        return Err(simulation_error());
+        return Err(mismatch());
     }
     if diff.owner().as_str() != expected.farms_program {
-        return Err(simulation_error());
+        return Err(mismatch());
     }
-    let before = expectation.before.as_ref().ok_or_else(simulation_error)?;
-    let before_facts = decode_farm_state(before.data()).map_err(|_| simulation_error())?;
-    let after_facts = decode_farm_state(diff.data_after()).map_err(|_| simulation_error())?;
+    let before = expectation.before.as_ref().ok_or_else(mismatch)?;
+    let before_facts = decode_farm_state(before.data()).map_err(|_| mismatch())?;
+    let after_facts = decode_farm_state(diff.data_after()).map_err(|_| mismatch())?;
     let farms_program = parse_pubkey(&expected.farms_program)?;
     let market_authority = parse_pubkey(&expected.market_authority)?;
     let farm_key = parse_pubkey(expectation.address.as_str())?;
     let before_verified =
         validate_farm_state_relations(&before_facts, &farm_key, &market_authority, &farms_program)
-            .map_err(|_| simulation_error())?;
+            .map_err(|_| mismatch())?;
     let after_verified =
         validate_farm_state_relations(&after_facts, &farm_key, &market_authority, &farms_program)
-            .map_err(|_| simulation_error())?;
+            .map_err(|_| mismatch())?;
     if before_facts.num_reward_tokens != after_facts.num_reward_tokens
         || before_facts.farm_vaults_authority != after_facts.farm_vaults_authority
         || before_facts.farm_vaults_authority_bump != after_facts.farm_vaults_authority_bump
@@ -1518,21 +1688,21 @@ fn validate_farm_state(
         || before_facts.is_farm_delegated != after_facts.is_farm_delegated
         || before_facts.total_pending_stake_scaled != after_facts.total_pending_stake_scaled
     {
-        return Err(simulation_error());
+        return Err(mismatch());
     }
     let delta = i128::from(expected.stake_after) - i128::from(expected.stake_before);
     let signed_total = i128::from(before_verified.total_staked_amount) + delta;
     if signed_total < 0
-        || u64::try_from(signed_total).map_err(|_| simulation_error())?
+        || u64::try_from(signed_total).map_err(|_| mismatch())?
             != after_verified.total_staked_amount
         || after_verified.total_staked_amount != expected.total_after
         || after_verified.total_active_stake_scaled
             != u128::from(after_verified.total_staked_amount)
     {
-        return Err(simulation_error());
+        return Err(mismatch());
     }
     if expected.user_state.is_empty() {
-        return Err(simulation_error());
+        return Err(mismatch());
     }
     Ok(())
 }
@@ -1541,16 +1711,16 @@ fn validate_user_state(
     expected: &UserStateExpectation,
     expectation: &SimulationAccountExpectation,
     diff: &SimulatedAccountDiff,
-) -> Result<(), PositionError> {
+) -> Result<(), SimulationValidationFailure> {
     if diff.lamports_after() == 0 || diff.lamports_after() != diff.lamports_before() {
-        return Err(simulation_error());
+        return Err(mismatch());
     }
     if diff.owner().as_str() != expected.farms_program {
-        return Err(simulation_error());
+        return Err(mismatch());
     }
-    let before = expectation.before.as_ref().ok_or_else(simulation_error)?;
-    let before_facts = decode_user_state(before.data()).map_err(|_| simulation_error())?;
-    let after_facts = decode_user_state(diff.data_after()).map_err(|_| simulation_error())?;
+    let before = expectation.before.as_ref().ok_or_else(mismatch)?;
+    let before_facts = decode_user_state(before.data()).map_err(|_| mismatch())?;
+    let after_facts = decode_user_state(diff.data_after()).map_err(|_| mismatch())?;
     let farms_program = parse_pubkey(&expected.farms_program)?;
     let farm_key = parse_pubkey(&expected.farm_state)?;
     let wallet_key = parse_pubkey(&expected.wallet)?;
@@ -1564,7 +1734,7 @@ fn validate_user_state(
         &obligation_key,
         &farms_program,
     )
-    .map_err(|_| simulation_error())?;
+    .map_err(|_| mismatch())?;
     let after_verified = validate_user_state_relations(
         &after_facts,
         &user_key,
@@ -1573,19 +1743,19 @@ fn validate_user_state(
         &obligation_key,
         &farms_program,
     )
-    .map_err(|_| simulation_error())?;
+    .map_err(|_| mismatch())?;
     if before_facts.farm_state != after_facts.farm_state
         || before_facts.owner != after_facts.owner
         || before_facts.is_farm_delegated != after_facts.is_farm_delegated
         || before_facts.bump != after_facts.bump
         || before_facts.delegatee != after_facts.delegatee
     {
-        return Err(simulation_error());
+        return Err(mismatch());
     }
     if before_verified.active_stake_scaled != u128::from(expected.stake_before)
         || after_verified.active_stake_scaled != u128::from(expected.stake_after)
     {
-        return Err(simulation_error());
+        return Err(mismatch());
     }
     Ok(())
 }

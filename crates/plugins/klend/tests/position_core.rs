@@ -940,7 +940,7 @@ fn to_u128_limbs(limbs: [u64; 4]) -> u128 {
 use std::collections::VecDeque;
 
 use position_core::{
-    AccountLifecycle, SimulationEvidence, build_simulation_evidence, validate_simulation_evidence,
+    AccountLifecycle, SimulationEvidence, describe_post_accounts, validate_simulation,
 };
 use position_support::ScriptedAccounts;
 use position_support::rpc::{KlendAccountSource, ScanPage};
@@ -1538,10 +1538,30 @@ fn t24_replace_diff(
 
 #[test]
 fn t24_evidence_rejects_insufficient_and_mismatched_readback_before_accepting() {
+    assert!(
+        position_core::describe_post_accounts_flow::SPEC
+            .open
+            .is_empty()
+    );
+    assert!(
+        position_core::validate_simulation_flow::SPEC
+            .open
+            .is_empty()
+    );
+    assert_eq!(
+        position_core::describe_post_accounts_flow::State::Accepted
+            .step(position_core::describe_post_accounts_flow::Event::Derived),
+        None
+    );
+    assert_eq!(
+        position_core::validate_simulation_flow::State::Accepted
+            .step(position_core::validate_simulation_flow::Event::Verified),
+        None
+    );
     let (snapshot, plan, base_slot) = t24_existing_deposit_plan();
     let review_slot = Slot(base_slot.get() + 2);
     let blockhash_slot = Slot(base_slot.get() + 3);
-    let evidence = build_simulation_evidence(&plan, &snapshot, Some(review_slot), blockhash_slot)
+    let evidence = describe_post_accounts(&plan, &snapshot, Some(review_slot), blockhash_slot)
         .completed()
         .expect("simulation evidence");
     assert_eq!(evidence.minimum_slot(), blockhash_slot);
@@ -1559,10 +1579,21 @@ fn t24_evidence_rejects_insufficient_and_mismatched_readback_before_accepting() 
     );
 
     // Counterexample: minimum floor calculation never accepts zero slots.
-    let bad_floor = build_simulation_evidence(&plan, &snapshot, Some(Slot(0)), blockhash_slot);
+    let bad_floor = describe_post_accounts(&plan, &snapshot, Some(Slot(0)), blockhash_slot);
     t24_expect_failure(bad_floor, "ContractViolation");
-    let bad_blockhash = build_simulation_evidence(&plan, &snapshot, Some(review_slot), Slot(0));
+    let bad_blockhash = describe_post_accounts(&plan, &snapshot, Some(review_slot), Slot(0));
     t24_expect_failure(bad_blockhash, "ContractViolation");
+    assert!(position_core::simulation_floor(Slot(0), Slot(0), Some(Slot(1)), Slot(2)).is_err());
+    assert!(position_core::simulation_floor(Slot(1), Slot(0), Some(Slot(0)), Slot(2)).is_err());
+    assert!(position_core::simulation_floor(Slot(1), Slot(0), Some(Slot(2)), Slot(0)).is_err());
+    assert_eq!(
+        position_core::simulation_floor(Slot(100), Slot(0), Some(Slot(120)), Slot(130)).unwrap(),
+        Slot(130)
+    );
+    assert_eq!(
+        position_core::simulation_floor(Slot(100), Slot(0), None, Slot(120)).unwrap(),
+        Slot(120)
+    );
 
     let receipt_slot = Slot(base_slot.get() + 5);
     let valid_diffs = t24_build_diffs(&evidence, receipt_slot);
@@ -1570,16 +1601,13 @@ fn t24_evidence_rejects_insufficient_and_mismatched_readback_before_accepting() 
 
     // Counterexample: err=null with empty evidence is still rejected.
     let empty = t24_receipt(&evidence, receipt_slot, Vec::new());
-    t24_expect_failure(
-        validate_simulation_evidence(&evidence, &empty),
-        "SimulationFailed",
-    );
+    t24_expect_failure(validate_simulation(&evidence, &empty), "SimulationFailed");
 
     // Counterexample: missing one required post account.
     let mut missing = valid_diffs.clone();
     missing.pop();
     t24_expect_failure(
-        validate_simulation_evidence(&evidence, &t24_receipt(&evidence, receipt_slot, missing)),
+        validate_simulation(&evidence, &t24_receipt(&evidence, receipt_slot, missing)),
         "SimulationFailed",
     );
 
@@ -1598,7 +1626,7 @@ fn t24_evidence_rejects_insufficient_and_mismatched_readback_before_accepting() 
         .unwrap(),
     );
     t24_expect_failure(
-        validate_simulation_evidence(&evidence, &t24_receipt(&evidence, receipt_slot, extra)),
+        validate_simulation(&evidence, &t24_receipt(&evidence, receipt_slot, extra)),
         "SimulationFailed",
     );
 
@@ -1615,7 +1643,7 @@ fn t24_evidence_rejects_insufficient_and_mismatched_readback_before_accepting() 
         )
     });
     t24_expect_failure(
-        validate_simulation_evidence(
+        validate_simulation(
             &evidence,
             &t24_receipt(&evidence, receipt_slot, wrong_before),
         ),
@@ -1652,7 +1680,7 @@ fn t24_evidence_rejects_insufficient_and_mismatched_readback_before_accepting() 
         )
     });
     t24_expect_failure(
-        validate_simulation_evidence(
+        validate_simulation(
             &evidence,
             &t24_receipt(&evidence, receipt_slot, wrong_delta),
         ),
@@ -1688,7 +1716,7 @@ fn t24_evidence_rejects_insufficient_and_mismatched_readback_before_accepting() 
         )
     });
     t24_expect_failure(
-        validate_simulation_evidence(
+        validate_simulation(
             &evidence,
             &t24_receipt(&evidence, receipt_slot, wrong_collateral),
         ),
@@ -1709,7 +1737,7 @@ fn t24_evidence_rejects_insufficient_and_mismatched_readback_before_accepting() 
         )
     });
     t24_expect_failure(
-        validate_simulation_evidence(&evidence, &t24_receipt(&evidence, receipt_slot, regression)),
+        validate_simulation(&evidence, &t24_receipt(&evidence, receipt_slot, regression)),
         "SimulationFailed",
     );
 
@@ -1728,7 +1756,7 @@ fn t24_evidence_rejects_insufficient_and_mismatched_readback_before_accepting() 
         )
     });
     t24_expect_failure(
-        validate_simulation_evidence(
+        validate_simulation(
             &evidence,
             &t24_receipt(&evidence, receipt_slot, reserve_regression),
         ),
@@ -1747,7 +1775,7 @@ fn t24_evidence_rejects_insufficient_and_mismatched_readback_before_accepting() 
         )
     });
     t24_expect_failure(
-        validate_simulation_evidence(
+        validate_simulation(
             &evidence,
             &t24_receipt(&evidence, receipt_slot, unexpected_close),
         ),
@@ -1761,10 +1789,7 @@ fn t24_evidence_rejects_insufficient_and_mismatched_readback_before_accepting() 
         early_slot,
         t24_build_diffs(&evidence, early_slot),
     );
-    t24_expect_failure(
-        validate_simulation_evidence(&evidence, &early),
-        "SimulationFailed",
-    );
+    t24_expect_failure(validate_simulation(&evidence, &early), "SimulationFailed");
 
     // Counterexample: message digest is not bound to the receipt message.
     let (message, _) = t24_message();
@@ -1777,7 +1802,7 @@ fn t24_evidence_rejects_insufficient_and_mismatched_readback_before_accepting() 
     )
     .unwrap();
     t24_expect_failure(
-        validate_simulation_evidence(&evidence, &wrong_digest_receipt),
+        validate_simulation(&evidence, &wrong_digest_receipt),
         "SimulationFailed",
     );
 
@@ -1792,12 +1817,12 @@ fn t24_evidence_rejects_insufficient_and_mismatched_readback_before_accepting() 
     )
     .unwrap();
     t24_expect_failure(
-        validate_simulation_evidence(&evidence, &failed_receipt),
+        validate_simulation(&evidence, &failed_receipt),
         "InsufficientLiquidity",
     );
 
     // Positive: newer receipt slot is valid once every expected change matches.
-    let completed = validate_simulation_evidence(&evidence, &valid_receipt)
+    let completed = validate_simulation(&evidence, &valid_receipt)
         .completed()
         .expect("valid readback");
     assert_eq!(completed, valid_receipt);
@@ -1807,7 +1832,7 @@ fn t24_evidence_rejects_insufficient_and_mismatched_readback_before_accepting() 
 #[test]
 fn t24_creation_and_closure_have_explicit_decisions() {
     let (snapshot, plan, base_slot) = t24_create_deposit_plan();
-    let evidence = build_simulation_evidence(&plan, &snapshot, None, Slot(base_slot.get() + 1))
+    let evidence = describe_post_accounts(&plan, &snapshot, None, Slot(base_slot.get() + 1))
         .completed()
         .expect("create evidence");
     let created: Vec<_> = evidence
@@ -1851,7 +1876,7 @@ fn t24_creation_and_closure_have_explicit_decisions() {
         .cloned()
         .collect::<Vec<_>>();
     t24_expect_failure(
-        validate_simulation_evidence(
+        validate_simulation(
             &evidence,
             &t24_receipt(&evidence, receipt_slot, missing_created),
         ),
@@ -1870,7 +1895,7 @@ fn t24_creation_and_closure_have_explicit_decisions() {
         )
     });
     t24_expect_failure(
-        validate_simulation_evidence(
+        validate_simulation(
             &evidence,
             &t24_receipt(&evidence, receipt_slot, fake_before),
         ),
@@ -1889,7 +1914,7 @@ fn t24_creation_and_closure_have_explicit_decisions() {
         )
     });
     t24_expect_failure(
-        validate_simulation_evidence(
+        validate_simulation(
             &evidence,
             &t24_receipt(&evidence, receipt_slot, closed_creation),
         ),
@@ -1898,7 +1923,7 @@ fn t24_creation_and_closure_have_explicit_decisions() {
 
     // Positive: all created accounts present with expected delta are accepted.
     assert_eq!(
-        validate_simulation_evidence(&evidence, &valid_receipt)
+        validate_simulation(&evidence, &valid_receipt)
             .completed()
             .expect("valid creation readback")
             .slot(),
@@ -1908,7 +1933,7 @@ fn t24_creation_and_closure_have_explicit_decisions() {
     // Closure decision: an existing account explicitly expected to close.
     let (existing_snapshot, existing_plan, existing_slot) = t24_existing_deposit_plan();
     let mut closable =
-        build_simulation_evidence(&existing_plan, &existing_snapshot, None, existing_slot)
+        describe_post_accounts(&existing_plan, &existing_snapshot, None, existing_slot)
             .completed()
             .expect("existing evidence");
     let close_address = closable
@@ -1935,7 +1960,7 @@ fn t24_creation_and_closure_have_explicit_decisions() {
     });
     // Without an explicit closure expectation the same close is rejected.
     t24_expect_failure(
-        validate_simulation_evidence(
+        validate_simulation(
             &closable,
             &t24_receipt(&closable, close_receipt_slot, closed_diffs.clone()),
         ),
@@ -1948,7 +1973,7 @@ fn t24_creation_and_closure_have_explicit_decisions() {
         .completed()
         .expect("mark expected closure");
     t24_expect_failure(
-        validate_simulation_evidence(
+        validate_simulation(
             &closable,
             &t24_receipt(&closable, close_receipt_slot, still_present),
         ),
@@ -1956,7 +1981,7 @@ fn t24_creation_and_closure_have_explicit_decisions() {
     );
     // Positive: expected closure with explicit closed readback is accepted.
     assert_eq!(
-        validate_simulation_evidence(
+        validate_simulation(
             &closable,
             &t24_receipt(&closable, close_receipt_slot, closed_diffs),
         )
@@ -1967,7 +1992,7 @@ fn t24_creation_and_closure_have_explicit_decisions() {
     );
     // Creation expectations cannot be retargeted as closures.
     let mut creation_check =
-        build_simulation_evidence(&plan, &snapshot, None, Slot(base_slot.get() + 1))
+        describe_post_accounts(&plan, &snapshot, None, Slot(base_slot.get() + 1))
             .completed()
             .unwrap();
     t24_expect_failure(
@@ -2177,7 +2202,7 @@ fn t36_transaction_evidence_checks_refresh_roles_and_scope_feed_meta() {
         .unwrap()
     };
     // Baseline evidence accepts the canonical six-meta refresh instructions.
-    assert!(position_core::build_simulation_evidence(&plan, &snapshot, None, slot).is_completed());
+    assert!(position_core::describe_post_accounts(&plan, &snapshot, None, slot).is_completed());
     let reserve_index = plan
         .instructions()
         .iter()
@@ -2201,7 +2226,7 @@ fn t36_transaction_evidence_checks_refresh_roles_and_scope_feed_meta() {
     .unwrap();
     let bad_meta = rebuilt(mutated);
     assert!(
-        position_core::build_simulation_evidence(&bad_meta, &snapshot, None, slot)
+        position_core::describe_post_accounts(&bad_meta, &snapshot, None, slot)
             .failure()
             .is_some()
     );
@@ -2217,7 +2242,7 @@ fn t36_transaction_evidence_checks_refresh_roles_and_scope_feed_meta() {
     )
     .unwrap();
     assert!(
-        position_core::build_simulation_evidence(&rebuilt(mutated), &snapshot, None, slot)
+        position_core::describe_post_accounts(&rebuilt(mutated), &snapshot, None, slot)
             .failure()
             .is_some()
     );
@@ -2225,7 +2250,7 @@ fn t36_transaction_evidence_checks_refresh_roles_and_scope_feed_meta() {
     let mut missing = plan.instructions().to_vec();
     missing.remove(reserve_index);
     assert!(
-        position_core::build_simulation_evidence(&rebuilt(missing), &snapshot, None, slot)
+        position_core::describe_post_accounts(&rebuilt(missing), &snapshot, None, slot)
             .failure()
             .is_some()
     );
@@ -2882,7 +2907,7 @@ fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
     let base_slot = scenario.slot;
     let review_slot = Slot(base_slot.get() + 2);
     let blockhash_slot = Slot(base_slot.get() + 3);
-    let evidence = build_simulation_evidence(
+    let evidence = describe_post_accounts(
         &scenario.plan,
         &scenario.snapshot,
         Some(review_slot),
@@ -2957,7 +2982,7 @@ fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
             });
         });
         t24_expect_failure(
-            build_simulation_evidence(
+            describe_post_accounts(
                 &scenario.plan,
                 &executable_snapshot,
                 Some(review_slot),
@@ -2978,7 +3003,7 @@ fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
             });
         });
         t24_expect_failure(
-            build_simulation_evidence(
+            describe_post_accounts(
                 &scenario.plan,
                 &wrong_owner_source,
                 Some(review_slot),
@@ -2999,7 +3024,7 @@ fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
             });
         });
         t24_expect_failure(
-            build_simulation_evidence(
+            describe_post_accounts(
                 &scenario.plan,
                 &zero_lamports,
                 Some(review_slot),
@@ -3022,7 +3047,7 @@ fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
             });
         });
         t24_expect_failure(
-            build_simulation_evidence(
+            describe_post_accounts(
                 &scenario.plan,
                 &short_data,
                 Some(review_slot),
@@ -3034,7 +3059,7 @@ fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
             accounts.retain(|account| account.address() != address);
         });
         t24_expect_failure(
-            build_simulation_evidence(
+            describe_post_accounts(
                 &scenario.plan,
                 &missing_account,
                 Some(review_slot),
@@ -3063,7 +3088,7 @@ fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
         });
     });
     t24_expect_failure(
-        build_simulation_evidence(
+        describe_post_accounts(
             &scenario.plan,
             &bad_old_stake,
             Some(review_slot),
@@ -3087,7 +3112,7 @@ fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
         });
     });
     t24_expect_failure(
-        build_simulation_evidence(
+        describe_post_accounts(
             &scenario.plan,
             &debt_configured,
             Some(review_slot),
@@ -3121,7 +3146,7 @@ fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
     )
     .unwrap();
     t24_expect_failure(
-        build_simulation_evidence(
+        describe_post_accounts(
             &bad_order_plan,
             &scenario.snapshot,
             Some(review_slot),
@@ -3141,7 +3166,7 @@ fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
             .cloned()
             .collect();
         t24_expect_failure(
-            validate_simulation_evidence(&evidence, &t24_receipt(&evidence, receipt_slot, missing)),
+            validate_simulation(&evidence, &t24_receipt(&evidence, receipt_slot, missing)),
             "SimulationFailed",
         );
     }
@@ -3164,7 +3189,7 @@ fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
         )
         .unwrap();
         t24_expect_failure(
-            validate_simulation_evidence(
+            validate_simulation(
                 &evidence,
                 &t24_receipt(&evidence, receipt_slot, wrong_owner),
             ),
@@ -3197,7 +3222,7 @@ fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
             )
             .unwrap();
             t24_expect_failure(
-                validate_simulation_evidence(&evidence, &t24_receipt(&evidence, receipt_slot, bad)),
+                validate_simulation(&evidence, &t24_receipt(&evidence, receipt_slot, bad)),
                 "SimulationFailed",
             );
         }
@@ -3222,7 +3247,7 @@ fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
             )
             .unwrap();
             t24_expect_failure(
-                validate_simulation_evidence(&evidence, &t24_receipt(&evidence, receipt_slot, bad)),
+                validate_simulation(&evidence, &t24_receipt(&evidence, receipt_slot, bad)),
                 "SimulationFailed",
             );
         }
@@ -3256,7 +3281,7 @@ fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
         .unwrap();
     }
     t24_expect_failure(
-        validate_simulation_evidence(&evidence, &t24_receipt(&evidence, receipt_slot, off_total)),
+        validate_simulation(&evidence, &t24_receipt(&evidence, receipt_slot, off_total)),
         "SimulationFailed",
     );
     let mut wrong_stake = valid_diffs.clone();
@@ -3283,7 +3308,7 @@ fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
         .unwrap();
     }
     t24_expect_failure(
-        validate_simulation_evidence(
+        validate_simulation(
             &evidence,
             &t24_receipt(&evidence, receipt_slot, wrong_stake),
         ),
@@ -3323,7 +3348,7 @@ fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
         },
     );
     t24_expect_failure(
-        validate_simulation_evidence(
+        validate_simulation(
             &evidence,
             &t24_receipt(&evidence, receipt_slot, wrong_obligation_collateral),
         ),
@@ -3345,7 +3370,7 @@ fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
         )
     });
     t24_expect_failure(
-        validate_simulation_evidence(&evidence, &t24_receipt(&evidence, receipt_slot, wrong_slot)),
+        validate_simulation(&evidence, &t24_receipt(&evidence, receipt_slot, wrong_slot)),
         "SimulationFailed",
     );
     let non_target_reserve = scenario
@@ -3372,7 +3397,7 @@ fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
             )
         });
         t24_expect_failure(
-            validate_simulation_evidence(
+            validate_simulation(
                 &evidence,
                 &t24_receipt(&evidence, receipt_slot, stale_non_target),
             ),
@@ -3391,7 +3416,7 @@ fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
             old.owner().clone(),
         )
     });
-    validate_simulation_evidence(
+    validate_simulation(
         &evidence,
         &t24_receipt(&evidence, receipt_slot, target_stale),
     )
@@ -3414,7 +3439,7 @@ fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
         )
     });
     t24_expect_failure(
-        validate_simulation_evidence(
+        validate_simulation(
             &evidence,
             &t24_receipt(&evidence, receipt_slot, obligation_slot),
         ),
@@ -3432,7 +3457,7 @@ fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
             old.owner().clone(),
         )
     });
-    validate_simulation_evidence(
+    validate_simulation(
         &evidence,
         &t24_receipt(&evidence, receipt_slot, obligation_stale),
     )
@@ -3469,7 +3494,7 @@ fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
         },
     );
     t24_expect_failure(
-        validate_simulation_evidence(
+        validate_simulation(
             &evidence,
             &t24_receipt(&evidence, receipt_slot, vault_tamper),
         ),
@@ -3504,7 +3529,7 @@ fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
         )
         .unwrap();
         t24_expect_failure(
-            validate_simulation_evidence(&evidence, &t24_receipt(&evidence, receipt_slot, bad)),
+            validate_simulation(&evidence, &t24_receipt(&evidence, receipt_slot, bad)),
             "SimulationFailed",
         );
     }
@@ -3527,7 +3552,7 @@ fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
         )
         .unwrap();
         t24_expect_failure(
-            validate_simulation_evidence(&evidence, &t24_receipt(&evidence, receipt_slot, bad)),
+            validate_simulation(&evidence, &t24_receipt(&evidence, receipt_slot, bad)),
             "SimulationFailed",
         );
     }
@@ -3556,7 +3581,7 @@ fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
         )
         .unwrap();
         t24_expect_failure(
-            validate_simulation_evidence(&evidence, &t24_receipt(&evidence, receipt_slot, bad)),
+            validate_simulation(&evidence, &t24_receipt(&evidence, receipt_slot, bad)),
             "SimulationFailed",
         );
     }
@@ -3571,7 +3596,7 @@ fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
         true,
     );
     t24_expect_failure(
-        build_simulation_evidence(
+        describe_post_accounts(
             &bad_close_plan,
             &scenario.snapshot,
             Some(review_slot),
@@ -3582,11 +3607,11 @@ fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
 
     // Positive success evidence: valid farm receipt and legitimate reward-page    // Positive success evidence: valid farm receipt and legitimate reward-page
     // update without changing fixed fields/stake.
-    validate_simulation_evidence(&evidence, &valid_receipt)
+    validate_simulation(&evidence, &valid_receipt)
         .completed()
         .expect("valid farm deposit receipt");
     let reward_diffs = t45_build_diffs(&evidence, receipt_slot, true);
-    validate_simulation_evidence(
+    validate_simulation(
         &evidence,
         &t24_receipt(&evidence, receipt_slot, reward_diffs),
     )
@@ -3604,7 +3629,7 @@ fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
         1_000_000,
         false,
     );
-    let withdraw_evidence = build_simulation_evidence(
+    let withdraw_evidence = describe_post_accounts(
         &withdraw_plan,
         &scenario.snapshot,
         Some(review_slot),
@@ -3623,7 +3648,7 @@ fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
     assert!(after < before);
     // Farm total after is old total - (before-after) = old_stake - withdraw.
     assert_eq!(total, scenario.old_stake - withdraw_amount);
-    validate_simulation_evidence(
+    validate_simulation(
         &withdraw_evidence,
         &t24_receipt(
             &withdraw_evidence,
@@ -3644,7 +3669,7 @@ fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
         1,
         false,
     );
-    let zero_evidence = build_simulation_evidence(
+    let zero_evidence = describe_post_accounts(
         &zero_plan,
         &scenario.snapshot,
         Some(review_slot),
@@ -3666,7 +3691,7 @@ fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
             );
         }
     }
-    validate_simulation_evidence(
+    validate_simulation(
         &zero_evidence,
         &t24_receipt(&zero_evidence, receipt_slot, zero_diff),
     )
@@ -3708,13 +3733,13 @@ fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
         .unwrap();
     }
     t24_expect_failure(
-        validate_simulation_evidence(
+        validate_simulation(
             &zero_evidence,
             &t24_receipt(&zero_evidence, receipt_slot, zero_off_total),
         ),
         "SimulationFailed",
     );
-    validate_simulation_evidence(
+    validate_simulation(
         &zero_evidence,
         &t24_receipt(
             &zero_evidence,
@@ -3735,7 +3760,7 @@ fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
         1_000_000,
         true,
     );
-    let mut close_evidence = build_simulation_evidence(
+    let mut close_evidence = describe_post_accounts(
         &close_plan,
         &scenario.snapshot,
         Some(review_slot),
@@ -3768,7 +3793,7 @@ fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
     // Without explicit obligation close the zero-stake close readback fails.
     let open_close_diffs = t45_build_diffs(&close_evidence, receipt_slot, false);
     t24_expect_failure(
-        validate_simulation_evidence(
+        validate_simulation(
             &close_evidence,
             &t24_receipt(&close_evidence, receipt_slot, open_close_diffs),
         ),
@@ -3781,7 +3806,7 @@ fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
         .completed()
         .expect("obligation closure marker");
     let closed_diffs = t45_build_diffs(&close_evidence, receipt_slot, false);
-    validate_simulation_evidence(
+    validate_simulation(
         &close_evidence,
         &t24_receipt(&close_evidence, receipt_slot, closed_diffs.clone()),
     )
@@ -3810,7 +3835,7 @@ fn t45_farm_receipts_reject_counterexamples_then_accept_positive_transitions() {
     )
     .unwrap();
     t24_expect_failure(
-        validate_simulation_evidence(
+        validate_simulation(
             &close_evidence,
             &t24_receipt(&close_evidence, receipt_slot, close_nonzero),
         ),
@@ -3827,7 +3852,7 @@ fn t45_debt_actions_keep_placeholders_and_require_no_farm_readback() {
         PositionAction::borrow(40).unwrap(),
     ] {
         let plan = t45_debt_plan(&scenario.plan, scenario.old_stake, action);
-        let evidence = build_simulation_evidence(&plan, &scenario.snapshot, None, blockhash_slot)
+        let evidence = describe_post_accounts(&plan, &scenario.snapshot, None, blockhash_slot)
             .completed()
             .unwrap_or_else(|| panic!("{action:?}: evidence build failed"));
         assert!(
@@ -3883,7 +3908,7 @@ fn t45_debt_actions_keep_placeholders_and_require_no_farm_readback() {
         )
         .unwrap();
         assert!(
-            build_simulation_evidence(&rebuilt, &scenario.snapshot, None, blockhash_slot)
+            describe_post_accounts(&rebuilt, &scenario.snapshot, None, blockhash_slot)
                 .failure()
                 .is_some()
         );

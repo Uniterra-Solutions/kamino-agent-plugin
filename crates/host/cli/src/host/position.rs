@@ -36,9 +36,8 @@ use uniclaviger_solana_tx::{CompilePositionInput, CompilePositionTask};
 use uniclaviger_store::{LocalStore, PreviewSignatureStage, PreviewStoreTask as StorePreview};
 use uniclaviger_terminal::PositionReportProjectionTask;
 use uniclaviger_tx_submit::{
-    PositionRpcTask, QuoteFeeRequest, QuoteFeeTask, QuoteRentRequest, QuoteRentTask,
-    ReadBlockhashRequest, ReadBlockhashTask, SendOutcome, SimulateRequest, SimulateTask,
-    SolanaRpcTransport,
+    QuoteFeeRequest, QuoteFeeTask, QuoteRentRequest, QuoteRentTask, ReadBlockhashRequest,
+    ReadBlockhashTask, SendOutcome, SimulateRequest, SimulateTask, SolanaRpcTransport,
 };
 
 use super::machine::host_position_flow;
@@ -98,25 +97,14 @@ pub trait PositionPlannerPort {
         input: uniclaviger_data::oracle::OracleDecodeInput,
     ) -> PositionTaskResult<OracleDecodeAnswer>;
 
-    fn simulation_post_accounts(
+    fn describe_post_accounts(
         &mut self,
         task: TaskKind,
         plan: &PositionPlan,
         snapshot: &PositionSnapshot,
         selection_review_slot: Option<Slot>,
         blockhash_context_slot: Slot,
-    ) -> PositionTaskResult<(Slot, Vec<PositionAccountSnapshot>)> {
-        let _ = (
-            task,
-            plan,
-            snapshot,
-            selection_review_slot,
-            blockhash_context_slot,
-        );
-        PositionTaskResult::Failed(PositionFailure::new(
-            PositionError::UnsupportedConfiguration,
-        ))
-    }
+    ) -> PositionTaskResult<(Slot, Vec<PositionAccountSnapshot>)>;
 
     #[allow(clippy::too_many_arguments)]
     fn validate_simulation(
@@ -127,19 +115,7 @@ pub trait PositionPlannerPort {
         selection_review_slot: Option<Slot>,
         blockhash_context_slot: Slot,
         receipt: &SimulationReceipt,
-    ) -> PositionTaskResult<SimulationReceipt> {
-        let _ = (
-            task,
-            plan,
-            snapshot,
-            selection_review_slot,
-            blockhash_context_slot,
-            receipt,
-        );
-        PositionTaskResult::Failed(PositionFailure::new(
-            PositionError::UnsupportedConfiguration,
-        ))
-    }
+    ) -> PositionTaskResult<SimulationReceipt>;
 }
 
 /// Injected nonce source used only after a successful simulation to bind one
@@ -680,13 +656,12 @@ impl<'a> HostPositionSession<'a> {
         let compiled = CompilePositionTask::new()
             .compile(&CompilePositionInput::Position(plan, blockhash.blockhash));
         run.leave();
-        let execution = match compiled.into_position_process_result() {
-            ProcessResult::Completed(execution) => execution,
-            ProcessResult::Refused(error)
-            | ProcessResult::Unavailable(error)
-            | ProcessResult::Failed(error) => {
-                run.contract_errors.push(error.clone());
-                return task.compile_failed(failure_from_safe_error(&error));
+        let execution = match compiled.into_position_result() {
+            Ok(execution) => execution,
+            Err(error) => {
+                return task.compile_failed(PositionFailure::new(PositionError::from_write(
+                    error.write_error_code(),
+                )));
             }
         };
         state.message = Some(execution.message().clone());
@@ -711,7 +686,7 @@ impl<'a> HostPositionSession<'a> {
             .ok_or_else(|| contract_error())?;
         let selection_review_slot = snapshot.selection_review_slot();
         let task_kind = TaskKind::SimulatePositionTransaction;
-        let (minimum_slot, post_accounts) = match self.planner.simulation_post_accounts(
+        let (minimum_slot, post_accounts) = match self.planner.describe_post_accounts(
             task_kind,
             &plan,
             &snapshot,
@@ -780,23 +755,14 @@ impl<'a> HostPositionSession<'a> {
 
         run.record(TaskKind::SimulatePositionTransaction);
         run.enter("position-simulate");
-        let simulated = match PositionRpcTask::latest_context_floor(
-            snapshot.batch().slot(),
-            selection_review_slot,
-            blockhash_context_slot,
-        ) {
-            PositionTaskResult::Completed(floor) => {
-                SimulateTask::new(self.transports.tx_transport(), &config)
-                    .run(&SimulateRequest::position(
-                        message,
-                        digest,
-                        post_accounts,
-                        Some(floor),
-                    ))
-                    .into_position_result()
-            }
-            PositionTaskResult::Failed(failure) => PositionTaskResult::Failed(failure),
-        };
+        let simulated = SimulateTask::new(self.transports.tx_transport(), &config)
+            .run(&SimulateRequest::position(
+                message,
+                digest,
+                post_accounts,
+                Some(minimum_slot),
+            ))
+            .into_position_result();
         let validated = match simulated {
             PositionTaskResult::Completed(receipt) => self.planner.validate_simulation(
                 task_kind,
@@ -962,24 +928,6 @@ fn step_to_event(
             (None, Some(host_position_flow::Event::TaskStopped))
         }
     }
-}
-
-fn map_safe_error(error: &SafeError) -> PositionError {
-    match error.code {
-        uniclaviger_data::shapes::SafeErrorCode::UnsupportedSource => {
-            PositionError::UnsupportedConfiguration
-        }
-        uniclaviger_data::shapes::SafeErrorCode::SettingUnreadable => {
-            PositionError::PreviewUnavailable
-        }
-        uniclaviger_data::shapes::SafeErrorCode::TimedOut => PositionError::SnapshotIncomplete,
-        uniclaviger_data::shapes::SafeErrorCode::InvalidInput => contract_error(),
-        _ => contract_error(),
-    }
-}
-
-fn failure_from_safe_error(error: &SafeError) -> PositionFailure {
-    PositionFailure::new(map_safe_error(error))
 }
 
 fn contract_error() -> PositionError {

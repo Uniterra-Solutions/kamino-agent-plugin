@@ -46,8 +46,9 @@ use uniclaviger_host::{
     PositionNonceSource, PositionPlannerPort, RealTaskRunner,
 };
 use uniclaviger_klend::{
-    DescribePricesTask as KlendDescribePricesTask, PositionPlannerTask as KlendPlannerTask,
-    ReadSnapshotStep, ReadSnapshotTask, SimulationEvidence,
+    DescribePostAccountsTask, DescribePricesTask as KlendDescribePricesTask,
+    PositionPlannerTask as KlendPlannerTask, PostAccountsDemand, ReadSnapshotStep,
+    ReadSnapshotTask,
 };
 use uniclaviger_rpc::{
     PositionReadEndpoint, RpcHttpRequest as ReadHttpRequest, RpcHttpResponse as ReadHttpResponse,
@@ -152,7 +153,7 @@ struct PlanBundle {
     snapshot: PositionSnapshot,
     planned: PlannedPosition,
     planning: PositionPlanningInput,
-    evidence: SimulationEvidence,
+    evidence: PostAccountsDemand,
     required: Vec<PositionAccountSnapshot>,
     decode_input: Option<uniclaviger_data::oracle::OracleDecodeInput>,
 }
@@ -250,7 +251,7 @@ fn compute_bundle(
             PositionTaskResult::Completed(planned) => planned,
             PositionTaskResult::Failed(failure) => panic!("scope fixture plan failed: {failure:?}"),
         };
-    let evidence = match KlendPlannerTask.build_simulation_evidence(
+    let evidence = match DescribePostAccountsTask.describe_post_accounts(
         planned.plan(),
         &snapshot,
         snapshot.selection_review_slot(),
@@ -665,7 +666,7 @@ fn t40_bundle(material: &T40Material, action: PositionAction) -> T40Bundle {
             panic!("T40 plan failed for {action:?}: {failure:?}")
         }
     };
-    let simulation = match KlendPlannerTask.build_simulation_evidence(
+    let simulation = match DescribePostAccountsTask.describe_post_accounts(
         planned.plan(),
         &snapshot,
         snapshot.selection_review_slot(),
@@ -1711,7 +1712,7 @@ fn each_formal_adapter_boundary_checks_its_exact_task_descriptor() {
         PositionTaskResult::Failed(failure) => panic!("read descriptor failed: {failure:?}"),
     }
     assert_contract_failure(
-        adapter.simulation_post_accounts(
+        adapter.describe_post_accounts(
             TaskKind::PreviewStore,
             bundle.planned.plan(),
             &bundle.snapshot,
@@ -1747,7 +1748,7 @@ fn each_formal_adapter_boundary_checks_its_exact_task_descriptor() {
         PositionTaskResult::Failed(failure) => panic!("plan failed: {failure:?}"),
     };
     assert_eq!(planned.usage(), PositionPlanUsage::SimulationOnly);
-    match adapter.simulation_post_accounts(
+    match adapter.describe_post_accounts(
         TaskKind::SimulatePositionTransaction,
         bundle.planned.plan(),
         &bundle.snapshot,

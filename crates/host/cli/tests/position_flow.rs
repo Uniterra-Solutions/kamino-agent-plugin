@@ -287,7 +287,7 @@ impl PositionPlannerPort for ScriptedPlanner {
         ))
     }
 
-    fn simulation_post_accounts(
+    fn describe_post_accounts(
         &mut self,
         _task: TaskKind,
         _plan: &PositionPlan,

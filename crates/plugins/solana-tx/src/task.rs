@@ -339,16 +339,6 @@ impl CompilePositionOutcome {
             }
         }
     }
-
-    pub fn into_position_process_result(self) -> ProcessResult<PositionExecution> {
-        match (self.execution, self.error) {
-            (Some(execution), _) => ProcessResult::Completed(execution),
-            (None, Some(error)) => ProcessResult::Failed(error.to_safe_error()),
-            (None, None) => {
-                ProcessResult::Failed(TransactionError::MalformedMessage.to_safe_error())
-            }
-        }
-    }
 }
 
 /// The single public CompilePosition operation handle: one closed machine

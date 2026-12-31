@@ -106,24 +106,78 @@ use uniclaviger_data::position::{
 };
 use uniclaviger_data::shapes::{AccountId, Slot, Timestamp};
 
-/// Opaque T24 simulation evidence derived from one frozen plan and observed
-/// snapshot. The Host can read the newest context floor and request the exact
-/// post-simulation accounts before calling validation.
+/// Demand answered by the KLend DescribePostAccounts operation: the newest
+/// context floor and the exact before-state post-simulation accounts in request
+/// order (created accounts use explicit zero-lamport/empty-data placeholders).
 #[derive(Clone)]
-pub struct SimulationEvidence {
+pub struct PostAccountsDemand {
     inner: position_core::SimulationEvidence,
 }
 
-impl SimulationEvidence {
+impl PostAccountsDemand {
     /// Newest context floor the simulation response must not predate.
     pub fn minimum_slot(&self) -> Slot {
         self.inner.minimum_slot()
     }
 
-    /// Before-state accounts to pass to `simulateTransaction` in request order;
-    /// created accounts use explicit zero-lamport/empty-data placeholders.
+    /// Before-state accounts to pass to `simulateTransaction` in request order.
     pub fn required_post_accounts(&self) -> PositionTaskResult<Vec<PositionAccountSnapshot>> {
         self.inner.required_post_accounts()
+    }
+}
+
+/// Public KLend DescribePostAccounts operation: derive the exact T24 and Farm
+/// post-simulation account demand from one frozen plan and observed snapshot.
+/// All pure readback judgement stays private in this plugin.
+pub struct DescribePostAccountsTask;
+
+impl DescribePostAccountsTask {
+    pub fn describe_post_accounts(
+        &self,
+        plan: &PositionPlan,
+        snapshot: &PositionSnapshot,
+        selection_review_slot: Option<Slot>,
+        blockhash_context_slot: Slot,
+    ) -> PositionTaskResult<PostAccountsDemand> {
+        match position_core::describe_post_accounts(
+            plan,
+            snapshot,
+            selection_review_slot,
+            blockhash_context_slot,
+        ) {
+            PositionTaskResult::Completed(inner) => {
+                PositionTaskResult::Completed(PostAccountsDemand { inner })
+            }
+            PositionTaskResult::Failed(failure) => PositionTaskResult::Failed(failure),
+        }
+    }
+}
+
+/// Public KLend ValidateSimulation operation: validate one same-call simulation
+/// receipt against the derived T24 and Farm expectations, preserving stake and
+/// before/after readback rejection with the unchanged failure classification.
+pub struct ValidateSimulationTask;
+
+impl ValidateSimulationTask {
+    #[allow(clippy::too_many_arguments)]
+    pub fn validate_simulation(
+        &self,
+        plan: &PositionPlan,
+        snapshot: &PositionSnapshot,
+        selection_review_slot: Option<Slot>,
+        blockhash_context_slot: Slot,
+        receipt: &SimulationReceipt,
+    ) -> PositionTaskResult<SimulationReceipt> {
+        let evidence = match position_core::describe_post_accounts(
+            plan,
+            snapshot,
+            selection_review_slot,
+            blockhash_context_slot,
+        ) {
+            PositionTaskResult::Completed(evidence) => evidence,
+            PositionTaskResult::Failed(failure) => return PositionTaskResult::Failed(failure),
+        };
+        position_core::validate_simulation(&evidence, receipt)
     }
 }
 
@@ -250,35 +304,5 @@ impl PositionPlannerTask {
         input: PositionPlanningInput,
     ) -> PositionTaskResult<PlannedPosition> {
         PositionTaskResult::from_result(crate::position::plan_with_input(input))
-    }
-
-    /// Derive T24 simulation evidence and required post-simulation accounts.
-    pub fn build_simulation_evidence(
-        &self,
-        plan: &PositionPlan,
-        snapshot: &PositionSnapshot,
-        selection_review_slot: Option<Slot>,
-        blockhash_context_slot: Slot,
-    ) -> PositionTaskResult<SimulationEvidence> {
-        match position_core::build_simulation_evidence(
-            plan,
-            snapshot,
-            selection_review_slot,
-            blockhash_context_slot,
-        ) {
-            PositionTaskResult::Completed(inner) => {
-                PositionTaskResult::Completed(SimulationEvidence { inner })
-            }
-            PositionTaskResult::Failed(failure) => PositionTaskResult::Failed(failure),
-        }
-    }
-
-    /// Validate the same-call simulation readback against T24 evidence.
-    pub fn validate_simulation_evidence(
-        &self,
-        evidence: &SimulationEvidence,
-        receipt: &SimulationReceipt,
-    ) -> PositionTaskResult<SimulationReceipt> {
-        position_core::validate_simulation_evidence(&evidence.inner, receipt)
     }
 }

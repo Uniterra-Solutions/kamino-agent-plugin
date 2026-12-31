@@ -1146,7 +1146,7 @@ pub fn fixture_plan_evidence(
 ) -> (
     uniclaviger_data::position::PositionSnapshot,
     uniclaviger_data::position::PositionPlan,
-    uniclaviger_klend::SimulationEvidence,
+    uniclaviger_klend::PostAccountsDemand,
     Vec<uniclaviger_data::position::PositionAccountSnapshot>,
 ) {
     use uniclaviger_data::position::{PositionReadInput, PositionTaskResult};
@@ -1177,20 +1177,20 @@ pub fn fixture_plan_evidence(
         Ok(plan) => plan,
         Err(error) => panic!("fixture plan failed: {error:?}"),
     };
-    let evidence = match uniclaviger_klend::PositionPlannerTask.build_simulation_evidence(
+    let demand = match uniclaviger_klend::DescribePostAccountsTask.describe_post_accounts(
         &plan,
         &snapshot,
         None,
         uniclaviger_data::shapes::Slot(super::FIXED_SLOT),
     ) {
-        PositionTaskResult::Completed(evidence) => evidence,
+        PositionTaskResult::Completed(demand) => demand,
         PositionTaskResult::Failed(failure) => panic!("fixture evidence failed: {failure:?}"),
     };
-    let required = match evidence.required_post_accounts() {
+    let required = match demand.required_post_accounts() {
         PositionTaskResult::Completed(accounts) => accounts,
         PositionTaskResult::Failed(failure) => panic!("fixture post accounts failed: {failure:?}"),
     };
-    (snapshot, plan, evidence, required)
+    (snapshot, plan, demand, required)
 }
 
 fn observed_pubkey_bytes(text: &str) -> [u8; 32] {
