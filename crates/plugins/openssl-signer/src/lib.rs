@@ -16,6 +16,21 @@
 //! ```compile_fail
 //! use uniclaviger_openssl_signer::task::open_private_key;
 //! ```
+//!
+//! Startup operations are single closed task machines; the old bare function
+//! -> task wrapper -> raw helper chain is withdrawn:
+//!
+//! ```compile_fail
+//! use uniclaviger_openssl_signer::probe_openssl;
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_openssl_signer::harden_process;
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_openssl_signer::key_file_snapshot;
+//! ```
 use std::path::Path;
 
 use uniclaviger_data::signer::{EvmAddress, EvmPublicKey, EvmSignature};
@@ -29,48 +44,11 @@ pub mod control;
 
 pub use control::{ControlRequest, ControlResponse, PassphraseBytes};
 pub use key_store::{EphemeralEventKey, KeyFileSnapshot, UnlockedEvmKey, UnlockedKey};
-pub use task::{MIN_OPENSSL_NUMBER, OpenSslCapabilities};
-
-/// Probe the linked OpenSSL library for version and Ed25519 capability support.
-pub fn probe_openssl() -> Result<OpenSslCapabilities, WriteErrorCode> {
-    task::probe_actual()
-}
-
-/// Pure version/capability evaluation used by the probe and injectable tests
-/// (legacy Ed25519-only probe; reports secp256k1 support as false).
-pub fn probe_openssl_with(
-    version_number: i64,
-    ed25519_generation_ok: bool,
-) -> Result<OpenSslCapabilities, WriteErrorCode> {
-    task::probe_with(version_number, ed25519_generation_ok)
-}
-
-/// Pure version/capability evaluation including the additive secp256k1
-/// (EVM ECDSA) capability. Missing Ed25519 still fails the probe closed;
-/// missing secp256k1 is reported through
-/// [`OpenSslCapabilities::secp256k1_supported`] so the legacy Ed25519 path is
-/// unchanged and the EVM slot fails closed.
-pub fn probe_openssl_with_algorithms(
-    version_number: i64,
-    ed25519_generation_ok: bool,
-    secp256k1_generation_ok: bool,
-) -> Result<OpenSslCapabilities, WriteErrorCode> {
-    task::probe_with_algorithms(
-        version_number,
-        ed25519_generation_ok,
-        secp256k1_generation_ok,
-    )
-}
-
-/// Harden the Signer Host process: set `RLIMIT_CORE` to zero.
-pub fn harden_process() -> Result<(), WriteErrorCode> {
-    task::harden_process_actual()
-}
-
-/// Inspect the encrypted key file metadata without reading key bytes.
-pub fn key_file_snapshot(path: &Path) -> Result<KeyFileSnapshot, WriteErrorCode> {
-    task::key_file_snapshot_task(path)
-}
+pub use task::{
+    HardenOutcome, HardenTask, InspectKeyOutcome, InspectKeyTask, MIN_OPENSSL_NUMBER,
+    OpenSslCapabilities, ProbeInput, ProbeOutcome, ProbeTask, harden_flow, inspect_key_flow,
+    probe_flow,
+};
 
 /// Decrypt the encrypted PKCS#8 Ed25519 PEM at `path` with the supplied
 /// passphrase, verify the derived public key equals `expected_public_key`, and

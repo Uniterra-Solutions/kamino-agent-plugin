@@ -50,14 +50,14 @@ Optional parameters and defaults/ranges:
 | `--cooldown-secs <n>` | `30` | `1..=3600` |
 | `--socket-timeout-secs <n>` | `5` | `1..=60`; socket read/write timeout |
 
-Startup flow:
+Startup flow (owned by the closed `serve_flow`/`SignerServeSession` operation machine with its reverse-order `ServiceResourceStack`):
 
-1. Check configuration, call the OpenSSL capability probe (minimum OpenSSL 1.1.1 with Ed25519 available; otherwise `OpenSslUnsupported`). When the EVM slot is configured, `secp256k1` key generation/sign/verify capability is also required; missing secp256k1 fails the EVM slot closed while legacy Ed25519 behavior is unchanged. Set `RLIMIT_CORE=0`.
+1. Validate configuration, then harden the process by setting `RLIMIT_CORE=0`, then install SIGINT/SIGTERM handlers.
 2. Confirm the parent directory of both sockets is owner-only 0700 (create with 0700 if absent; if present but a symlink / not a directory / wrong owner / any group or other bit, always `KeyPermissionRejected`).
-3. Check key file metadata for each configured slot without reading content or decrypting: owner / 0600 / regular / not symlink; both key paths must be absolute and distinct. Key content is not read until `unlock` for that slot.
-4. Bind both socket paths when they do not exist, set permissions to 0600, confirm they are sockets with no group/other bits.
+3. Probe the OpenSSL capability (minimum OpenSSL 1.1.1 with Ed25519 available; otherwise `OpenSslUnsupported`), then inspect key file metadata for each configured slot without reading content or decrypting: owner / 0600 / regular / not symlink; both key paths must be absolute and distinct. When the EVM slot is configured, `secp256k1` key generation/sign/verify capability is also required; missing secp256k1 fails the EVM slot closed while legacy Ed25519 behavior is unchanged. Key content is not read until `unlock` for that slot.
+4. Bind the sign socket and then the control socket when their paths do not exist, set permissions to 0600 and confirm they are sockets with no group/other bits. Each created endpoint is registered on the resource stack in initialization order and released in reverse order on any failure before serving (a control-socket bind failure removes the already-bound sign socket).
 5. Print `uniclaviger-signer ready`; initial state is `Locked` for every slot. Legacy v1 `GetIdentity` while locked still returns the configured Solana public key, `provider=openssl`, `network_supported=[mainnet-beta]`, and `state=locked`, and v1 `SignMessage` returns `SignerLocked`; v2 `GetIdentity`/slot status reports only public per-slot identity, scheme, chains, capability summary, and lock state.
-6. On SIGTERM/SIGINT, first lock every slot and wipe any unspent ephemeral event-account keys (`ProcessEnd`), flush audit, remove both sockets, and exit successfully.
+6. On SIGTERM/SIGINT, first lock every slot and wipe any unspent ephemeral event-account keys (`ProcessEnd`), flush audit, release both sockets in reverse order through the resource stack, and exit successfully.
 
 ## Unlock, lock, and status (`unlock` / `lock` / `status`)
 

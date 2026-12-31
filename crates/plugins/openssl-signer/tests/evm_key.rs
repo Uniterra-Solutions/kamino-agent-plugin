@@ -18,10 +18,17 @@ use openssl::symm::Cipher;
 use uniclaviger_data::signer::{EvmAddress, EvmPublicKey, EvmSignature};
 use uniclaviger_data::write::{MessageDigest, SignerPublicKey, WriteErrorCode};
 use uniclaviger_openssl_signer::{
-    MIN_OPENSSL_NUMBER, PassphraseBytes, evm_address_from_public_key, key_file_snapshot,
-    probe_openssl, probe_openssl_with, probe_openssl_with_algorithms, sign_evm_digest,
-    unlock_evm_key, unlock_key, verify_evm_digest,
+    InspectKeyTask, KeyFileSnapshot, MIN_OPENSSL_NUMBER, PassphraseBytes, ProbeInput, ProbeTask,
+    evm_address_from_public_key, sign_evm_digest, unlock_evm_key, unlock_key, verify_evm_digest,
 };
+
+fn inspect_snapshot(path: &Path) -> Result<KeyFileSnapshot, WriteErrorCode> {
+    InspectKeyTask::new().inspect(path).into_result()
+}
+
+fn probe(input: ProbeInput) -> Result<uniclaviger_openssl_signer::OpenSslCapabilities, WriteErrorCode> {
+    ProbeTask::new().probe(input).into_result()
+}
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -252,7 +259,7 @@ fn correct_passphrase_unlocks_evm_signs_verifies_and_zeroizes() {
     assert_eq!(pass.len(), 0);
     assert_eq!(unlocked.public_key(), &key.public_key);
     assert_eq!(unlocked.address(), &key.address);
-    assert_eq!(unlocked.snapshot(), &key_file_snapshot(&path).unwrap());
+    assert_eq!(unlocked.snapshot(), &inspect_snapshot(&path).unwrap());
     assert!(!format!("{unlocked:?}").contains("PRIVATE KEY"));
 
     let digest = MessageDigest::from_bytes([0x5a; 32]);
@@ -430,7 +437,7 @@ fn permissions_symlinks_owner_parent_size_and_snapshots() {
     );
     assert!(pass.is_empty());
     assert_eq!(
-        key_file_snapshot(&path).err(),
+        inspect_snapshot(&path).err(),
         Some(WriteErrorCode::KeyPermissionRejected)
     );
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
@@ -495,7 +502,7 @@ fn permissions_symlinks_owner_parent_size_and_snapshots() {
     let mut pass = PassphraseBytes::from_bytes(passphrase).unwrap();
     let unlocked = unlock_evm_key(&path, &key.public_key, &key.address, &mut pass).unwrap();
     let baseline = unlocked.snapshot().clone();
-    assert_eq!(key_file_snapshot(&path).unwrap(), baseline);
+    assert_eq!(inspect_snapshot(&path).unwrap(), baseline);
 
     // mtime-only change.
     let original_modified = fs::metadata(&path).unwrap().modified().unwrap();
@@ -503,7 +510,7 @@ fn permissions_symlinks_owner_parent_size_and_snapshots() {
     file.set_modified(original_modified + Duration::from_secs(60))
         .unwrap();
     drop(file);
-    let after_mtime = key_file_snapshot(&path).unwrap();
+    let after_mtime = inspect_snapshot(&path).unwrap();
     assert_ne!(baseline, after_mtime);
 
     // Size change with a valid trailing newline.
@@ -511,7 +518,7 @@ fn permissions_symlinks_owner_parent_size_and_snapshots() {
     file.write_all(b"\n").unwrap();
     file.sync_all().unwrap();
     drop(file);
-    let after_size = key_file_snapshot(&path).unwrap();
+    let after_size = inspect_snapshot(&path).unwrap();
     assert_ne!(after_mtime, after_size);
 
     // Inode change via atomic replacement.
@@ -521,14 +528,14 @@ fn permissions_symlinks_owner_parent_size_and_snapshots() {
     fs::rename(&replacement_path, &path).unwrap();
     let new_ino = fs::metadata(&path).unwrap().ino();
     assert_ne!(old_ino, new_ino);
-    let after_inode = key_file_snapshot(&path).unwrap();
+    let after_inode = inspect_snapshot(&path).unwrap();
     assert_ne!(after_size, after_inode);
     assert_ne!(baseline, after_inode);
 
     // Permission change is an inspection failure (caller clears the key).
     fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
     assert_eq!(
-        key_file_snapshot(&path).err(),
+        inspect_snapshot(&path).err(),
         Some(WriteErrorCode::KeyPermissionRejected)
     );
     drop(unlocked);
@@ -536,7 +543,7 @@ fn permissions_symlinks_owner_parent_size_and_snapshots() {
 
 #[test]
 fn probe_reports_secp256k1_and_ed25519_behaviour_is_unchanged() {
-    let capabilities = probe_openssl().unwrap();
+    let capabilities = probe(ProbeInput::Actual).unwrap();
     assert_eq!(
         capabilities.provider(),
         uniclaviger_data::signer::SignerProvider::OpenSsl
@@ -545,32 +552,33 @@ fn probe_reports_secp256k1_and_ed25519_behaviour_is_unchanged() {
     assert!(capabilities.secp256k1_supported());
 
     // Legacy probe keeps its old signature; it does not claim secp256k1.
-    let legacy = probe_openssl_with(MIN_OPENSSL_NUMBER, true).unwrap();
+    let legacy = probe(ProbeInput::with_ed25519(MIN_OPENSSL_NUMBER, true)).unwrap();
     assert!(!legacy.secp256k1_supported());
     assert_eq!(
-        probe_openssl_with(MIN_OPENSSL_NUMBER - 1, true).err(),
+        probe(ProbeInput::with_ed25519(MIN_OPENSSL_NUMBER - 1, true)).err(),
         Some(WriteErrorCode::OpenSslUnsupported)
     );
     assert_eq!(
-        probe_openssl_with(MIN_OPENSSL_NUMBER, false).err(),
+        probe(ProbeInput::with_ed25519(MIN_OPENSSL_NUMBER, false)).err(),
         Some(WriteErrorCode::OpenSslUnsupported)
     );
 
     // Additive capability probe: missing Ed25519 fails closed; missing
     // secp256k1 is reported and leaves Ed25519 available.
     assert!(
-        probe_openssl_with_algorithms(MIN_OPENSSL_NUMBER, true, true)
+        probe(ProbeInput::with_algorithms(MIN_OPENSSL_NUMBER, true, true))
             .unwrap()
             .secp256k1_supported()
     );
-    let evm_unavailable = probe_openssl_with_algorithms(MIN_OPENSSL_NUMBER, true, false).unwrap();
+    let evm_unavailable =
+        probe(ProbeInput::with_algorithms(MIN_OPENSSL_NUMBER, true, false)).unwrap();
     assert!(!evm_unavailable.secp256k1_supported());
     assert_eq!(
-        probe_openssl_with_algorithms(MIN_OPENSSL_NUMBER - 1, true, true).err(),
+        probe(ProbeInput::with_algorithms(MIN_OPENSSL_NUMBER - 1, true, true)).err(),
         Some(WriteErrorCode::OpenSslUnsupported)
     );
     assert_eq!(
-        probe_openssl_with_algorithms(MIN_OPENSSL_NUMBER, false, true).err(),
+        probe(ProbeInput::with_algorithms(MIN_OPENSSL_NUMBER, false, true)).err(),
         Some(WriteErrorCode::OpenSslUnsupported)
     );
 }

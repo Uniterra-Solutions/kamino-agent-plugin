@@ -70,7 +70,16 @@
 //! ```compile_fail
 //! use uniclaviger_component_write_transaction::write_execution_flow;
 //! ```
+//!
+//! The pure signature authorization operations are the only external entries
+//! for public identity, purpose and request-digest binding; their private
+//! judgement helpers stay inside the owner.
+//!
+//! ```compile_fail
+//! use uniclaviger_component_write_transaction::authorization::judge_match_identity;
+//! ```
 
+mod authorization;
 #[cfg(test)]
 mod digest;
 #[cfg(test)]
@@ -88,6 +97,12 @@ pub mod position_task;
 #[cfg(test)]
 mod write_task;
 
+pub use authorization::{
+    AuthorizeEventUseInput, AuthorizeEventUseOutcome, AuthorizeEventUseTask,
+    AuthorizeSignatureInput, AuthorizeSignatureOutcome, AuthorizeSignatureTask,
+    EventAccountPublicBinding, EventAccountUseState, MatchIdentityInput, MatchIdentityOutcome,
+    MatchIdentityTask, authorize_event_use_flow, authorize_signature_flow, match_identity_flow,
+};
 pub use position_task::{
     AssessPlanFacts, AssessPlanInput, AssessPlanOutcome, AssessPlanSession, AssessPlanStart,
     BorrowInput, BorrowIntent, BorrowOutcome, BorrowSession, BorrowStart, DepositCollateralInput,
