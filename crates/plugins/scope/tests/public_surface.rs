@@ -202,6 +202,34 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
     assert!(!lib.contains("pub mod layout;"));
     assert!(lib.contains("```compile_fail"));
 
+    // Raw Scope OraclePrices layout decoding stays only in this Scope plugin:
+    // KLend and the Host must not carry a second entry/header decoder.
+    let workspace_root = manifest_dir
+        .parent()
+        .expect("plugins layer")
+        .parent()
+        .expect("crates layer")
+        .parent()
+        .expect("workspace root");
+    for crate_path in ["crates/plugins/klend/src", "crates/host/cli/src"] {
+        let mut sources = Vec::new();
+        collect_rs(&workspace_root.join(crate_path), &mut sources);
+        for file in sources {
+            let code = strip_comments(&fs::read_to_string(&file).unwrap());
+            for forbidden in [
+                "SCOPE_PRICES_HEADER_BYTES",
+                "SCOPE_PRICE_ENTRY_BYTES",
+                "verify_fact_against_batch",
+            ] {
+                assert!(
+                    !code.contains(forbidden),
+                    "{} must not duplicate Scope price layout decoding ({forbidden})",
+                    file.display()
+                );
+            }
+        }
+    }
+
     for file in &files {
         let relative = file.strip_prefix(&source_root).unwrap();
         let code = strip_comments(&fs::read_to_string(file).unwrap());

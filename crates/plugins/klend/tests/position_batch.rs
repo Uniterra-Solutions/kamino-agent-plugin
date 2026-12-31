@@ -49,8 +49,9 @@ use rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
 use solana_pubkey::Pubkey;
 use uniclaviger_data::contracts::StopReason;
 use uniclaviger_data::oracle::{
-    OracleDecodeAnswer, OracleDecodeFailure, OracleDecodeFailureReason, OracleFacts,
-    OraclePlanEvidence, OraclePriceFact, OraclePriceIndex, PriceDemand,
+    OracleDecodeAnswer, OracleDecodeFailure, OracleDecodeFailureReason, OracleDecodeInput,
+    OracleFacts, OracleFeedView, OraclePlanEvidence, OraclePriceFact, OraclePriceIndex,
+    PriceDemand,
 };
 use uniclaviger_data::position::{
     AccountDemand, ObservedAccountEntry, ObservedBatch, PlannedPosition, PositionAccountSnapshot,
@@ -1582,6 +1583,24 @@ fn scope_feed_bytes(vectors: &Json, entries: &[ScopeEntry]) -> Vec<u8> {
 }
 
 fn scope_facts(feed: &str, batch_slot: Slot, entries: &[ScopeEntry]) -> OracleFacts {
+    let vectors = scope_vectors();
+    let feed_address = AccountId::new(feed.to_string());
+    let data = scope_feed_bytes(&vectors, entries);
+    let indices: Vec<OraclePriceIndex> = entries
+        .iter()
+        .map(|(index, ..)| OraclePriceIndex::new(*index).unwrap())
+        .collect();
+    let view = OracleFeedView::new(
+        feed_address.clone(),
+        feed_address,
+        AccountId::new(vectors.get("scopeOwner").as_str().to_string()),
+        false,
+        data,
+        indices,
+    )
+    .unwrap();
+    let decode_input =
+        OracleDecodeInput::new(Network::MainnetBeta, batch_slot, vec![view]).unwrap();
     let facts: Vec<OraclePriceFact> = entries
         .iter()
         .map(|(index, value, exp, slot, timestamp)| {
@@ -1605,6 +1624,7 @@ fn scope_facts(feed: &str, batch_slot: Slot, entries: &[ScopeEntry]) -> OracleFa
         PositionPlanUsage::SimulationOnly,
     )
     .unwrap()
+    .with_decoder_evidence(&decode_input)
 }
 
 fn add_feed_account(
@@ -4362,6 +4382,18 @@ fn btu_spot_facts(accounts: &BTreeMap<String, ChainAccount>, batch_slot: Slot) -
         PositionPlanUsage::SimulationOnly,
     )
     .unwrap();
+    let feed_address = AccountId::new(FEED);
+    let view = OracleFeedView::new(
+        feed_address.clone(),
+        feed_account.address.clone(),
+        feed_account.owner.clone(),
+        false,
+        feed_account.data.clone(),
+        vec![OraclePriceIndex::new(13).unwrap()],
+    )
+    .unwrap();
+    let decode_input =
+        OracleDecodeInput::new(Network::MainnetBeta, batch_slot, vec![view]).unwrap();
     OracleFacts::new(
         Network::MainnetBeta,
         batch_slot,
@@ -4369,6 +4401,7 @@ fn btu_spot_facts(accounts: &BTreeMap<String, ChainAccount>, batch_slot: Slot) -
         PositionPlanUsage::SimulationOnly,
     )
     .unwrap()
+    .with_decoder_evidence(&decode_input)
 }
 
 #[test]

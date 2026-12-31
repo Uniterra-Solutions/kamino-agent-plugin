@@ -436,10 +436,25 @@ fn positive_real_t29_shared_feed_decodes_all_four_positions_once() {
     // Shared table processes four requested positions in one run, sorted by
     // array index; expected values come from the frozen T29 corrected fixture.
     let positions = [462u16, 13, 456, 175];
-    let facts = decoded(DecodeScopePricesTask.run(&input(
+    let decode_input = input(
         vec![feed_of(&fixture, fixture.feed_data.clone(), &positions)],
         fixture.batch_slot,
-    )));
+    );
+    let facts = decoded(DecodeScopePricesTask.run(&decode_input));
+    assert!(
+        facts.decoder_evidence_matches(&decode_input),
+        "decoded facts must carry the evidence binding of the observed batch"
+    );
+    let mut changed_data = fixture.feed_data.clone();
+    changed_data[OFFSET_HEADER + OFFSET_STRIDE * 13] ^= 0x01;
+    let changed_input = input(
+        vec![feed_of(&fixture, changed_data, &positions)],
+        fixture.batch_slot,
+    );
+    assert!(
+        !facts.decoder_evidence_matches(&changed_input),
+        "a different observed batch must not match the decoded evidence binding"
+    );
 
     assert_eq!(facts.network(), Network::MainnetBeta);
     assert_eq!(facts.batch_slot(), fixture.batch_slot);
@@ -639,7 +654,7 @@ fn positive_scope_fact_type_contract_is_frozen() {
     assert_eq!(fact.usage(), PositionPlanUsage::SimulationOnly);
     assert!(
         OraclePriceFact::new(
-            fixture.feed_address,
+            fixture.feed_address.clone(),
             OraclePriceIndex::new(13).unwrap(),
             1,
             17,
@@ -649,5 +664,20 @@ fn positive_scope_fact_type_contract_is_frozen() {
             PositionPlanUsage::ExecuteAllowed,
         )
         .is_err()
+    );
+    let decode_input = input(
+        vec![feed_of(&fixture, fixture.feed_data.clone(), &[13])],
+        fixture.batch_slot,
+    );
+    let forged = OracleFacts::new(
+        Network::MainnetBeta,
+        fixture.batch_slot,
+        vec![fact],
+        PositionPlanUsage::SimulationOnly,
+    )
+    .unwrap();
+    assert!(
+        !forged.decoder_evidence_matches(&decode_input),
+        "plainly constructed facts must not carry the decoder evidence binding"
     );
 }

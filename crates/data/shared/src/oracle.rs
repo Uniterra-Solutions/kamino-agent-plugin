@@ -5,8 +5,9 @@
 //! complete account bytes and unique sorted entry indices. Decoded facts keep
 //! the source feed address, exact integer value and exponent, publication time,
 //! update slot, batch slot B and the strict `SimulationOnly` usage ceiling.
-//! None of these trusted or in-process shapes can be forged through JSON
-//! deserialization.
+//! A decoded answer also carries the in-memory decoder evidence digest binding
+//! the observed feed bytes and decoded facts to one decode round; it is never
+//! serialized and cannot be forged through JSON deserialization.
 //!
 //! ```compile_fail
 //! use uniclaviger_data::oracle::OraclePriceIndex;
@@ -22,6 +23,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use sha2::{Digest, Sha256};
 use uniclaviger_kernel::data;
 
 use crate::position::{MAX_ACCOUNT_DATA_BYTES, PositionPlanUsage};
@@ -431,6 +433,8 @@ data! {
         batch_slot: Slot,
         facts: Vec<OraclePriceFact>,
         usage: PositionPlanUsage,
+        #[serde(skip)]
+        decoder_evidence: Option<[u8; 32]>,
     }
 }
 
@@ -480,7 +484,23 @@ impl OracleFacts {
             batch_slot,
             facts,
             usage,
+            decoder_evidence: None,
         })
+    }
+
+    /// Bind this decoded answer to the exact checked decode input and facts
+    /// produced by the Scope DecodePrices operation. Only the caller that
+    /// actually observed the feed bytes and decoded the entries can construct
+    /// this in-memory evidence digest; plain `new` facts carry no binding.
+    pub fn with_decoder_evidence(mut self, input: &OracleDecodeInput) -> Self {
+        self.decoder_evidence = Some(decoder_evidence_digest(input, &self));
+        self
+    }
+
+    /// True only when this answer still carries the evidence digest for the
+    /// same network, batch slot, observed feed views/indices and decoded facts.
+    pub fn decoder_evidence_matches(&self, input: &OracleDecodeInput) -> bool {
+        self.decoder_evidence == Some(decoder_evidence_digest(input, self))
     }
 
     pub fn network(&self) -> Network {
@@ -506,6 +526,70 @@ impl<'de> Deserialize<'de> for OracleFacts {
             "oracle facts cannot be deserialized as trusted answers",
         ))
     }
+}
+
+fn push_len_prefixed(hasher: &mut Sha256, bytes: &[u8]) {
+    hasher.update((bytes.len() as u64).to_be_bytes());
+    hasher.update(bytes);
+}
+
+fn push_u64(hasher: &mut Sha256, value: u64) {
+    hasher.update(value.to_be_bytes());
+}
+
+fn push_u32(hasher: &mut Sha256, value: u32) {
+    hasher.update(value.to_be_bytes());
+}
+
+fn push_u16(hasher: &mut Sha256, value: u16) {
+    hasher.update(value.to_be_bytes());
+}
+
+fn usage_tag(usage: PositionPlanUsage) -> u8 {
+    match usage {
+        PositionPlanUsage::SimulationOnly => 0,
+        PositionPlanUsage::ExecuteAllowed => 1,
+    }
+}
+
+/// Digest of one complete Scope decode round: network, batch slot, every
+/// observed feed view (identity, owner, executable flag, complete raw account
+/// bytes and requested indices) and every decoded price fact. It is an
+/// in-memory evidence binding only; no persistence or wire field is added.
+fn decoder_evidence_digest(input: &OracleDecodeInput, facts: &OracleFacts) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"uniclaviger-scope-decoded-evidence/v1");
+    push_len_prefixed(&mut hasher, input.network().as_str().as_bytes());
+    push_u64(&mut hasher, input.batch_slot().get());
+    push_u32(&mut hasher, input.feeds().len() as u32);
+    for feed in input.feeds() {
+        push_len_prefixed(&mut hasher, feed.expected_address().as_str().as_bytes());
+        push_len_prefixed(&mut hasher, feed.actual_address().as_str().as_bytes());
+        push_len_prefixed(&mut hasher, feed.owner().as_str().as_bytes());
+        hasher.update([u8::from(feed.executable())]);
+        push_len_prefixed(&mut hasher, feed.data());
+        push_u32(&mut hasher, feed.indices().len() as u32);
+        for index in feed.indices() {
+            push_u16(&mut hasher, index.get());
+        }
+    }
+    push_u32(&mut hasher, facts.facts().len() as u32);
+    for fact in facts.facts() {
+        push_len_prefixed(&mut hasher, fact.feed().as_str().as_bytes());
+        push_u16(&mut hasher, fact.index().get());
+        push_u64(&mut hasher, fact.value());
+        push_u64(&mut hasher, fact.exponent());
+        push_u64(&mut hasher, fact.last_updated_slot().get());
+        push_u64(&mut hasher, fact.unix_timestamp());
+        push_u64(&mut hasher, fact.batch_slot().get());
+        hasher.update([usage_tag(fact.usage())]);
+    }
+    push_len_prefixed(&mut hasher, facts.network().as_str().as_bytes());
+    push_u64(&mut hasher, facts.batch_slot().get());
+    hasher.update([usage_tag(facts.usage())]);
+    let mut digest = [0u8; 32];
+    digest.copy_from_slice(&hasher.finalize());
+    digest
 }
 
 data! {

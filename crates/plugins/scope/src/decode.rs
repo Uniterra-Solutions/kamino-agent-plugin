@@ -241,7 +241,7 @@ pub(super) fn run_decode(input: &OracleDecodeInput) -> OracleDecodeAnswer {
                     facts,
                     PositionPlanUsage::SimulationOnly,
                 ) {
-                    Ok(facts) => facts,
+                    Ok(facts) => facts.with_decoder_evidence(input),
                     Err(_) => {
                         let terminal = step(state, Event::CoverageMismatch);
                         debug_assert_eq!(terminal, State::Incomplete);

@@ -563,4 +563,26 @@ fn t33_position_oracle_module_is_mounted_without_network_or_clock_imports() {
     let _: Option<ChainClock> = None;
     let _: Option<Slot> = None;
     let _ = OracleKind::Scope;
+
+    // Scope owns all raw OraclePrices layout decoding; KLend only builds the
+    // checked demand and compares the typed decoder evidence binding.
+    let source = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/position_oracle.rs"),
+    )
+    .expect("read KLend position_oracle.rs");
+    for forbidden in [
+        "verify_fact_against_batch",
+        "read_u64_le",
+        "SCOPE_PRICES_HEADER_BYTES",
+        "SCOPE_PRICE_ENTRY_BYTES",
+        "SCOPE_PRICES_ACCOUNT_BYTES",
+        "SCOPE_PRICES_DISCRIMINATOR",
+        "SCOPE_ORACLE_OWNER",
+    ] {
+        assert!(
+            !source.contains(forbidden),
+            "KLend position_oracle must not duplicate Scope decoding ({forbidden})"
+        );
+    }
+    assert!(source.contains("decoder_evidence_matches"));
 }
