@@ -6,6 +6,7 @@
 //! candidates require an explicit caller selection; no candidate is guessed.
 
 use uniclaviger_data::bridge::*;
+use uniclaviger_data::shapes::Timestamp;
 
 use crate::policy::{bridge_error, contract_violation};
 
@@ -72,47 +73,60 @@ uniclaviger_kernel::machine! {
 }
 
 uniclaviger_kernel::machine! {
-    /// ResolveEvidence operation: associate one protocol-observed message
-    /// with the durable transfer record's product facts, or resolve the
-    /// record's expected transfer facts and effective message identity.
-    /// Every other cell is an explicit reject returning `None` with no
-    /// self-loop.
+    /// ResolveEvidence operation: associate protocol-observed and source
+    /// evidence with the durable transfer record's product facts, resolve the
+    /// record's expected transfer facts/effective message identity and derive
+    /// the status evidence answers. Every other cell is an explicit reject
+    /// returning `None` with no self-loop.
     pub resolve_evidence_flow {
         initial: Requested;
         states { Requested, Resolving, Finalizing }
-        terminal { Matched, IdentityMismatch, InvalidAttestation }
+        terminal {
+            Matched, PendingVerification, Conflicting,
+            IdentityMismatch, InvalidAttestation
+        }
         events {
-            Begin, ResolvedMatch, ResolvedIdentityMismatch,
+            Begin, ResolvedMatched, ResolvedPendingVerification,
+            ResolvedConflicting, ResolvedIdentityMismatch,
             ResolvedInvalidAttestation, Finalize, ReachMatched,
+            ReachPendingVerification, ReachConflicting,
             ReachIdentityMismatch, ReachInvalidAttestation
         }
         open {}
         transitions {
             Requested { Begin => Resolving }
             Resolving {
-                ResolvedMatch => Finalizing,
+                ResolvedMatched => Finalizing,
+                ResolvedPendingVerification => Finalizing,
+                ResolvedConflicting => Finalizing,
                 ResolvedIdentityMismatch => Finalizing,
                 ResolvedInvalidAttestation => Finalizing,
             }
             Finalizing {
                 Finalize => Finalizing,
                 ReachMatched => Matched,
+                ReachPendingVerification => PendingVerification,
+                ReachConflicting => Conflicting,
                 ReachIdentityMismatch => IdentityMismatch,
                 ReachInvalidAttestation => InvalidAttestation,
             }
         }
         reject {
             Requested {
-                ResolvedMatch, ResolvedIdentityMismatch,
+                ResolvedMatched, ResolvedPendingVerification,
+                ResolvedConflicting, ResolvedIdentityMismatch,
                 ResolvedInvalidAttestation, Finalize, ReachMatched,
+                ReachPendingVerification, ReachConflicting,
                 ReachIdentityMismatch, ReachInvalidAttestation
             }
             Resolving {
-                Begin, Finalize, ReachMatched, ReachIdentityMismatch,
+                Begin, Finalize, ReachMatched, ReachPendingVerification,
+                ReachConflicting, ReachIdentityMismatch,
                 ReachInvalidAttestation
             }
             Finalizing {
-                Begin, ResolvedMatch, ResolvedIdentityMismatch,
+                Begin, ResolvedMatched, ResolvedPendingVerification,
+                ResolvedConflicting, ResolvedIdentityMismatch,
                 ResolvedInvalidAttestation
             }
         }
@@ -145,12 +159,15 @@ pub struct EvidenceExpectation<'a> {
 }
 
 /// Product association resolved from one durable transfer record: the checked
-/// expected transfer facts, payer and the original/attested/effective message
-/// identities. The top-level recorded message identity is never rewritten.
+/// expected transfer facts, payer, source observation identity and the
+/// original/attested/effective message identities. The top-level recorded
+/// message identity is never rewritten.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedRecordEvidence {
     pub verified: VerifiedTransferFacts,
     pub payer: ChainAccountAddress,
+    pub source_step: Option<BridgeWriteStep>,
+    pub source_tx: Option<BridgeTransactionIdentity>,
     pub recorded_message_id: Option<MessageId>,
     pub attested_message_id: Option<MessageId>,
     pub effective_message_id: Option<MessageId>,
@@ -164,6 +181,107 @@ pub struct ResolvedMessageEvidence {
     pub message_id: MessageId,
 }
 
+/// Product association state of one source/destination chain observation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceEvidenceState {
+    Pending,
+    Confirmed,
+    Failed,
+    Unknown,
+}
+
+/// Current-round source transaction observation supplied by the Host. The
+/// component owns whether and how this observation reconciles the durable
+/// record; the Host only performs the typed read and CAS application.
+#[derive(Debug, Clone)]
+pub struct ObservedSourceEvidence<'a> {
+    pub step: BridgeWriteStep,
+    pub transaction: &'a BridgeTransactionIdentity,
+    pub state: SourceEvidenceState,
+    pub block_number: Option<u64>,
+    pub message_id: Option<MessageId>,
+    pub verified: Option<&'a VerifiedTransferFacts>,
+    pub receipt_error: Option<&'a BridgeError>,
+}
+
+/// Current-round proof confirmation answer supplied by the Host. The Host
+/// maps its adapter result to this neutral state; proof status/next-step/error
+/// judgement belongs to ResolveEvidence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProofEvidenceState {
+    Ready,
+    Pending,
+    Expired,
+    FastExpired,
+    RateLimited,
+    Unavailable,
+    Refused,
+}
+
+#[derive(Debug, Clone)]
+pub struct ObservedProofEvidence<'a> {
+    pub state: ProofEvidenceState,
+    pub attestation: Option<&'a IrisAttestation>,
+    pub rebound_message_id: Option<MessageId>,
+    pub observed_at: Timestamp,
+}
+
+/// Current-round destination transaction observation for a submitted but not
+/// yet settled receive step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ObservedDestinationEvidence {
+    pub state: SourceEvidenceState,
+}
+
+/// Ordered record transition proposed by ResolveEvidence. The Host applies
+/// each transition through the store CAS separately from this-round
+/// observation judgement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordTransition {
+    pub record: BridgeTransferRecord,
+    pub observed_at: Timestamp,
+}
+
+/// One Host-issued proof query required by the current source/record facts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProofQueryRequest {
+    pub transaction: BridgeTransactionIdentity,
+    pub message_id: MessageId,
+    pub observed_block: Option<u64>,
+}
+
+/// Resolved status evidence answer. It answers the association class and
+/// carries the report facts, ordered record transitions and any required
+/// Host read (proof query or destination observation).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusResolution {
+    pub complete: bool,
+    pub proof_request: Option<ProofQueryRequest>,
+    pub destination_query: Option<BridgeTransactionIdentity>,
+    pub record_transitions: Vec<RecordTransition>,
+    pub report_status: BridgeTransferStatus,
+    pub next_step: BridgeNextStep,
+    pub step_result: BridgeStepResult,
+    pub submitted: SubmittedState,
+    pub error: Option<BridgeError>,
+    pub fatal_error: Option<BridgeError>,
+    pub warnings: Vec<String>,
+    pub source_tx: Option<BridgeTransactionIdentity>,
+    pub destination_tx: Option<BridgeTransactionIdentity>,
+    pub attestation: Option<IrisAttestation>,
+    pub message_id: Option<MessageId>,
+    pub conflicting: bool,
+}
+
+/// Matched evidence payload distinguishes record, observed-message and
+/// status-evidence answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolvedEvidence {
+    Record(ResolvedRecordEvidence),
+    Message(ResolvedMessageEvidence),
+    Status(StatusResolution),
+}
+
 /// Declared input for the ResolveEvidence operation.
 #[derive(Debug, Clone)]
 pub enum ResolveEvidenceInput<'a> {
@@ -175,15 +293,24 @@ pub enum ResolveEvidenceInput<'a> {
         observed: &'a ObservedMessageEvidence<'a>,
         expectation: Option<&'a EvidenceExpectation<'a>>,
     },
+    Status {
+        command: BridgeCommand,
+        resume: bool,
+        record: &'a BridgeTransferRecord,
+        source: Option<&'a ObservedSourceEvidence<'a>>,
+        proof: Option<&'a ObservedProofEvidence<'a>>,
+        destination: Option<ObservedDestinationEvidence>,
+        now: Timestamp,
+    },
 }
 
-/// ResolveEvidence answer classes. `RecordMatched` and `MessageMatched` are
-/// the two matched facts; mismatching product facts are `IdentityMismatch` and
-/// malformed or unrepresentable facts are `InvalidAttestation`.
+/// ResolveEvidence answer classes: matched evidence, pending verification,
+/// conflicting evidence, identity mismatch and invalid attestation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolveEvidenceOutcome {
-    RecordMatched(ResolvedRecordEvidence),
-    MessageMatched(ResolvedMessageEvidence),
+    Matched(ResolvedEvidence),
+    PendingVerification(ResolvedEvidence),
+    Conflicting(ResolvedEvidence),
     IdentityMismatch,
     InvalidAttestation,
 }
@@ -191,9 +318,9 @@ pub enum ResolveEvidenceOutcome {
 impl ResolveEvidenceOutcome {
     pub fn terminal_state(&self) -> resolve_evidence_flow::State {
         match self {
-            Self::RecordMatched(_) | Self::MessageMatched(_) => {
-                resolve_evidence_flow::State::Matched
-            }
+            Self::Matched(_) => resolve_evidence_flow::State::Matched,
+            Self::PendingVerification(_) => resolve_evidence_flow::State::PendingVerification,
+            Self::Conflicting(_) => resolve_evidence_flow::State::Conflicting,
             Self::IdentityMismatch => resolve_evidence_flow::State::IdentityMismatch,
             Self::InvalidAttestation => resolve_evidence_flow::State::InvalidAttestation,
         }
@@ -215,37 +342,87 @@ impl ResolveEvidenceTask {
             .step(resolve_evidence_flow::Event::Begin)
             .expect("resolve_evidence_flow accepts Begin from Requested");
         let judged = match input {
-            ResolveEvidenceInput::Record { record, asset } => judge_record_evidence(record, asset),
+            ResolveEvidenceInput::Record { record, asset } => {
+                judge_record_evidence(record, asset).map(ResolvedEvidence::Record)
+            }
             ResolveEvidenceInput::Observe {
                 observed,
                 expectation,
-            } => judge_observed_evidence(observed, expectation),
+            } => judge_observed_evidence(observed, expectation).map(ResolvedEvidence::Message),
+            ResolveEvidenceInput::Status {
+                command,
+                resume,
+                record,
+                source,
+                proof,
+                destination,
+                now,
+            } => Ok(ResolvedEvidence::Status(judge_status(
+                command,
+                resume,
+                record,
+                source,
+                proof,
+                destination,
+                now,
+            ))),
         };
-        let (outcome, match_event, reach_event, expected_terminal) = match judged {
-            Ok(JudgedEvidence::Record(resolved)) => (
-                ResolveEvidenceOutcome::RecordMatched(resolved),
-                resolve_evidence_flow::Event::ResolvedMatch,
-                resolve_evidence_flow::Event::ReachMatched,
-                resolve_evidence_flow::State::Matched,
-            ),
-            Ok(JudgedEvidence::Message(resolved)) => (
-                ResolveEvidenceOutcome::MessageMatched(resolved),
-                resolve_evidence_flow::Event::ResolvedMatch,
-                resolve_evidence_flow::Event::ReachMatched,
-                resolve_evidence_flow::State::Matched,
-            ),
-            Err(JudgedEvidenceError::IdentityMismatch) => (
-                ResolveEvidenceOutcome::IdentityMismatch,
-                resolve_evidence_flow::Event::ResolvedIdentityMismatch,
-                resolve_evidence_flow::Event::ReachIdentityMismatch,
-                resolve_evidence_flow::State::IdentityMismatch,
-            ),
-            Err(JudgedEvidenceError::InvalidAttestation) => (
-                ResolveEvidenceOutcome::InvalidAttestation,
-                resolve_evidence_flow::Event::ResolvedInvalidAttestation,
-                resolve_evidence_flow::Event::ReachInvalidAttestation,
-                resolve_evidence_flow::State::InvalidAttestation,
-            ),
+        let outcome = match judged {
+            Ok(ResolvedEvidence::Status(resolution)) => {
+                let class = status_class(&resolution);
+                let evidence = ResolvedEvidence::Status(resolution);
+                match class {
+                    StatusEvidenceClass::Matched => ResolveEvidenceOutcome::Matched(evidence),
+                    StatusEvidenceClass::PendingVerification => {
+                        ResolveEvidenceOutcome::PendingVerification(evidence)
+                    }
+                    StatusEvidenceClass::Conflicting => {
+                        ResolveEvidenceOutcome::Conflicting(evidence)
+                    }
+                }
+            }
+            Ok(ResolvedEvidence::Record(resolved)) => {
+                ResolveEvidenceOutcome::Matched(ResolvedEvidence::Record(resolved))
+            }
+            Ok(ResolvedEvidence::Message(resolved)) => {
+                ResolveEvidenceOutcome::Matched(ResolvedEvidence::Message(resolved))
+            }
+            Err(JudgedEvidenceError::IdentityMismatch) => {
+                ResolveEvidenceOutcome::IdentityMismatch
+            }
+            Err(JudgedEvidenceError::InvalidAttestation) => {
+                ResolveEvidenceOutcome::InvalidAttestation
+            }
+        };
+        let match_event = match &outcome {
+            ResolveEvidenceOutcome::Matched(_) => resolve_evidence_flow::Event::ResolvedMatched,
+            ResolveEvidenceOutcome::PendingVerification(_) => {
+                resolve_evidence_flow::Event::ResolvedPendingVerification
+            }
+            ResolveEvidenceOutcome::Conflicting(_) => {
+                resolve_evidence_flow::Event::ResolvedConflicting
+            }
+            ResolveEvidenceOutcome::IdentityMismatch => {
+                resolve_evidence_flow::Event::ResolvedIdentityMismatch
+            }
+            ResolveEvidenceOutcome::InvalidAttestation => {
+                resolve_evidence_flow::Event::ResolvedInvalidAttestation
+            }
+        };
+        let reach_event = match &outcome {
+            ResolveEvidenceOutcome::Matched(_) => resolve_evidence_flow::Event::ReachMatched,
+            ResolveEvidenceOutcome::PendingVerification(_) => {
+                resolve_evidence_flow::Event::ReachPendingVerification
+            }
+            ResolveEvidenceOutcome::Conflicting(_) => {
+                resolve_evidence_flow::Event::ReachConflicting
+            }
+            ResolveEvidenceOutcome::IdentityMismatch => {
+                resolve_evidence_flow::Event::ReachIdentityMismatch
+            }
+            ResolveEvidenceOutcome::InvalidAttestation => {
+                resolve_evidence_flow::Event::ReachInvalidAttestation
+            }
         };
         state = state
             .step(match_event)
@@ -256,7 +433,7 @@ impl ResolveEvidenceTask {
         let terminal = state
             .step(reach_event)
             .expect("resolve_evidence_flow reaches its terminal state");
-        debug_assert_eq!(terminal, expected_terminal);
+        debug_assert_eq!(terminal, outcome.terminal_state());
         outcome
     }
 }
@@ -278,20 +455,30 @@ fn attested_message_id(record: &BridgeTransferRecord) -> Option<MessageId> {
         .and_then(|fact| MessageId::parse_hex(fact.value()).ok())
 }
 
-enum JudgedEvidence {
-    Record(ResolvedRecordEvidence),
-    Message(ResolvedMessageEvidence),
-}
-
 enum JudgedEvidenceError {
     IdentityMismatch,
     InvalidAttestation,
 }
 
+fn source_identity(record: &BridgeTransferRecord) -> (Option<BridgeWriteStep>, Option<BridgeTransactionIdentity>) {
+    let burn_tx = record
+        .burn_tx()
+        .cloned()
+        .or_else(|| record.burn().tx().cloned());
+    let approve_tx = record.approve().tx().cloned();
+    if let Some(tx) = burn_tx {
+        (Some(BridgeWriteStep::Burn), Some(tx))
+    } else if let Some(tx) = approve_tx {
+        (Some(BridgeWriteStep::Approve), Some(tx))
+    } else {
+        (None, None)
+    }
+}
+
 fn judge_record_evidence(
     record: &BridgeTransferRecord,
     asset: NativeUsdcAsset,
-) -> Result<JudgedEvidence, JudgedEvidenceError> {
+) -> Result<ResolvedRecordEvidence, JudgedEvidenceError> {
     let verified = VerifiedTransferFacts::new(
         record.route().source_domain(),
         record.route().destination_domain(),
@@ -303,19 +490,22 @@ fn judge_record_evidence(
     let recorded_message_id = record.message_id();
     let attested = attested_message_id(record);
     let effective_message_id = attested.or(recorded_message_id);
-    Ok(JudgedEvidence::Record(ResolvedRecordEvidence {
+    let (source_step, source_tx) = source_identity(record);
+    Ok(ResolvedRecordEvidence {
         verified,
         payer: record.payer().clone(),
+        source_step,
+        source_tx,
         recorded_message_id,
         attested_message_id: attested,
         effective_message_id,
-    }))
+    })
 }
 
 fn judge_observed_evidence(
     observed: &ObservedMessageEvidence<'_>,
     expectation: Option<&EvidenceExpectation<'_>>,
-) -> Result<JudgedEvidence, JudgedEvidenceError> {
+) -> Result<ResolvedMessageEvidence, JudgedEvidenceError> {
     let destination = observed.destination_domain.chain();
     let recipient = match destination {
         BridgeChain::SolanaMainnetBeta => {
@@ -368,11 +558,927 @@ fn judge_observed_evidence(
             return Err(JudgedEvidenceError::IdentityMismatch);
         }
     }
-    Ok(JudgedEvidence::Message(ResolvedMessageEvidence {
+    Ok(ResolvedMessageEvidence {
         verified,
         payer: observed.payer.clone(),
         message_id: observed.message_id,
-    }))
+    })
+}
+
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StatusEvidenceClass {
+    Matched,
+    PendingVerification,
+    Conflicting,
+}
+
+fn status_class(resolution: &StatusResolution) -> StatusEvidenceClass {
+    if resolution.conflicting {
+        return StatusEvidenceClass::Conflicting;
+    }
+    if !resolution.complete {
+        return StatusEvidenceClass::PendingVerification;
+    }
+    if let Some(error) = resolution.error.as_ref() {
+        if matches!(
+            error.code(),
+            BridgeErrorCode::InvalidAttestation | BridgeErrorCode::MessageMismatch
+        ) {
+            return StatusEvidenceClass::Conflicting;
+        }
+        if matches!(
+            error.code(),
+            BridgeErrorCode::SubmitUnknown
+                | BridgeErrorCode::AttestationPending
+                | BridgeErrorCode::AttestationRateLimited
+                | BridgeErrorCode::ManualIntervention
+        ) {
+            return StatusEvidenceClass::PendingVerification;
+        }
+    }
+    if matches!(
+        resolution.report_status,
+        BridgeTransferStatus::AttestationPending
+            | BridgeTransferStatus::AttestationExpired
+            | BridgeTransferStatus::BurnUnknown
+            | BridgeTransferStatus::ReceiveUnknown
+            | BridgeTransferStatus::SubmitUnknown
+            | BridgeTransferStatus::ManualIntervention
+    ) {
+        return StatusEvidenceClass::PendingVerification;
+    }
+    StatusEvidenceClass::Matched
+}
+
+fn fact_value<'a>(record: &'a BridgeTransferRecord, key: &str) -> Option<&'a str> {
+    record
+        .last_known()
+        .iter()
+        .find(|fact| fact.key() == key)
+        .map(LastKnownFact::value)
+}
+
+fn chain_tx_from_last_known(
+    chain: BridgeChain,
+    record: &BridgeTransferRecord,
+    keys: &[&str],
+) -> Option<BridgeTransactionIdentity> {
+    for fact in record.last_known() {
+        if keys.contains(&fact.key()) {
+            if chain.evm_chain_id().is_some() {
+                if let Ok(hash) = EvmTransactionHash::parse(fact.value()) {
+                    if let Ok(tx) = BridgeTransactionIdentity::evm(chain, hash) {
+                        return Some(tx);
+                    }
+                }
+            } else if let Ok(signature) =
+                uniclaviger_data::write::SignatureBytes::parse_base58(fact.value())
+            {
+                return Some(BridgeTransactionIdentity::solana(signature));
+            }
+        }
+    }
+    None
+}
+
+fn record_with_attested_message_fact(
+    record: &BridgeTransferRecord,
+    message_id: MessageId,
+    now: Timestamp,
+) -> Result<BridgeTransferRecord, BridgeError> {
+    let fact = LastKnownFact::new("attestedMessageId", message_id.to_hex(), now).map_err(|_| {
+        bridge_error(
+            BridgeErrorCode::InvalidInput,
+            BridgeStage::Status,
+            false,
+            "record the canonical attested message identity",
+        )
+    })?;
+    let mut facts = record.last_known().to_vec();
+    if let Some(existing) = facts
+        .iter_mut()
+        .find(|entry| entry.key() == "attestedMessageId")
+    {
+        *existing = fact;
+    } else {
+        facts.push(fact);
+    }
+    BridgeTransferRecord::new(
+        record.transfer_id().clone(),
+        record.route(),
+        record.source_request_id().clone(),
+        record.payer().clone(),
+        record.recipient().clone(),
+        record.amount(),
+        record.mode(),
+        record.fee_bound(),
+        record.status(),
+        record.next_step(),
+        record.burn_tx().cloned(),
+        record.message_id(),
+        record.verified().cloned(),
+        record.approve().clone(),
+        record.burn().clone(),
+        record.receive().clone(),
+        facts,
+        now,
+    )
+    .map_err(|_| {
+        bridge_error(
+            BridgeErrorCode::InvalidInput,
+            BridgeStage::Status,
+            false,
+            "rebuild the transfer record with the attested message fact",
+        )
+    })
+}
+
+fn rebuild_with_confirmed_approve(
+    record: &BridgeTransferRecord,
+    tx: BridgeTransactionIdentity,
+    now: Timestamp,
+) -> Result<BridgeTransferRecord, BridgeError> {
+    let current_approve = record.approve();
+    let approve = BridgeStepRecord::with_pointer(
+        BridgeWriteStep::Approve,
+        BridgeStepState::Confirmed,
+        Some(tx),
+        current_approve.current_preview_digest(),
+        current_approve.preview_revision(),
+        current_approve.record_revision(),
+        current_approve.preview_history().to_vec(),
+    )
+    .map_err(|_| {
+        bridge_error(
+            BridgeErrorCode::InvalidInput,
+            BridgeStage::Status,
+            false,
+            "rebuild the confirmed approve step",
+        )
+    })?;
+    BridgeTransferRecord::new(
+        record.transfer_id().clone(),
+        record.route(),
+        record.source_request_id().clone(),
+        record.payer().clone(),
+        record.recipient().clone(),
+        record.amount(),
+        record.mode(),
+        record.fee_bound(),
+        BridgeTransferStatus::ApproveConfirmed,
+        BridgeNextStep::Burn,
+        record.burn_tx().cloned(),
+        record.message_id(),
+        record.verified().cloned(),
+        approve,
+        record.burn().clone(),
+        record.receive().clone(),
+        record.last_known().to_vec(),
+        now,
+    )
+    .map_err(|_| {
+        bridge_error(
+            BridgeErrorCode::InvalidInput,
+            BridgeStage::Status,
+            false,
+            "rebuild the transfer record with confirmed approve facts",
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rebuild_with_confirmed_burn(
+    record: &BridgeTransferRecord,
+    tx: BridgeTransactionIdentity,
+    message_id: MessageId,
+    verified: Option<VerifiedTransferFacts>,
+    status: BridgeTransferStatus,
+    next_step: BridgeNextStep,
+    last_known: Vec<LastKnownFact>,
+    now: Timestamp,
+) -> Result<BridgeTransferRecord, BridgeError> {
+    let current_burn = record.burn();
+    let burn = BridgeStepRecord::with_pointer(
+        BridgeWriteStep::Burn,
+        BridgeStepState::Confirmed,
+        Some(tx.clone()),
+        current_burn.current_preview_digest(),
+        current_burn.preview_revision(),
+        current_burn.record_revision(),
+        current_burn.preview_history().to_vec(),
+    )
+    .map_err(|_| {
+        bridge_error(
+            BridgeErrorCode::InvalidInput,
+            BridgeStage::Status,
+            false,
+            "rebuild the confirmed burn step",
+        )
+    })?;
+    let verified = verified.or_else(|| record.verified().cloned());
+    BridgeTransferRecord::new(
+        record.transfer_id().clone(),
+        record.route(),
+        record.source_request_id().clone(),
+        record.payer().clone(),
+        record.recipient().clone(),
+        record.amount(),
+        record.mode(),
+        record.fee_bound(),
+        status,
+        next_step,
+        Some(tx),
+        Some(message_id),
+        verified,
+        record.approve().clone(),
+        burn,
+        record.receive().clone(),
+        last_known,
+        now,
+    )
+    .map_err(|_| {
+        bridge_error(
+            BridgeErrorCode::InvalidInput,
+            BridgeStage::Status,
+            false,
+            "rebuild the transfer record with confirmed burn facts",
+        )
+    })
+}
+
+fn rebuild_status_only(
+    record: &BridgeTransferRecord,
+    status: BridgeTransferStatus,
+    next_step: BridgeNextStep,
+    now: Timestamp,
+) -> Result<BridgeTransferRecord, BridgeError> {
+    BridgeTransferRecord::new(
+        record.transfer_id().clone(),
+        record.route(),
+        record.source_request_id().clone(),
+        record.payer().clone(),
+        record.recipient().clone(),
+        record.amount(),
+        record.mode(),
+        record.fee_bound(),
+        status,
+        next_step,
+        record.burn_tx().cloned(),
+        record.message_id(),
+        record.verified().cloned(),
+        record.approve().clone(),
+        record.burn().clone(),
+        record.receive().clone(),
+        record.last_known().to_vec(),
+        now,
+    )
+    .map_err(|_| {
+        bridge_error(
+            BridgeErrorCode::InvalidInput,
+            BridgeStage::Status,
+            false,
+            "rebuild the transfer record status",
+        )
+    })
+}
+
+fn rebuild_with_confirmed_receive(
+    record: &BridgeTransferRecord,
+    tx: BridgeTransactionIdentity,
+    status: BridgeTransferStatus,
+    next_step: BridgeNextStep,
+    now: Timestamp,
+) -> Result<BridgeTransferRecord, BridgeError> {
+    let current_receive = record.receive();
+    let receive = BridgeStepRecord::with_pointer(
+        BridgeWriteStep::Receive,
+        BridgeStepState::Confirmed,
+        Some(tx),
+        current_receive.current_preview_digest(),
+        current_receive.preview_revision(),
+        current_receive.record_revision(),
+        current_receive.preview_history().to_vec(),
+    )
+    .map_err(|_| {
+        bridge_error(
+            BridgeErrorCode::InvalidInput,
+            BridgeStage::Status,
+            false,
+            "rebuild the confirmed receive step",
+        )
+    })?;
+    BridgeTransferRecord::new(
+        record.transfer_id().clone(),
+        record.route(),
+        record.source_request_id().clone(),
+        record.payer().clone(),
+        record.recipient().clone(),
+        record.amount(),
+        record.mode(),
+        record.fee_bound(),
+        status,
+        next_step,
+        record.burn_tx().cloned(),
+        record.message_id(),
+        record.verified().cloned(),
+        record.approve().clone(),
+        record.burn().clone(),
+        receive,
+        record.last_known().to_vec(),
+        now,
+    )
+    .map_err(|_| {
+        bridge_error(
+            BridgeErrorCode::InvalidInput,
+            BridgeStage::Status,
+            false,
+            "rebuild the transfer record with destination completion",
+        )
+    })
+}
+
+fn proof_status_from_state(
+    state: ProofEvidenceState,
+) -> (BridgeTransferStatus, BridgeNextStep, Option<BridgeError>) {
+    match state {
+        ProofEvidenceState::Ready => (
+            BridgeTransferStatus::AttestationReady,
+            BridgeNextStep::Receive,
+            None,
+        ),
+        ProofEvidenceState::Pending => (
+            BridgeTransferStatus::AttestationPending,
+            BridgeNextStep::WaitForAttestation,
+            None,
+        ),
+        ProofEvidenceState::Expired | ProofEvidenceState::FastExpired => (
+            BridgeTransferStatus::AttestationExpired,
+            BridgeNextStep::RequestReattestation,
+            None,
+        ),
+        ProofEvidenceState::RateLimited => (
+            BridgeTransferStatus::AttestationPending,
+            BridgeNextStep::WaitForAttestation,
+            Some(bridge_error(
+                BridgeErrorCode::AttestationRateLimited,
+                BridgeStage::Status,
+                true,
+                "wait for Iris rate limiting to clear; keep the burn record and retry",
+            )),
+        ),
+        ProofEvidenceState::Unavailable => (
+            BridgeTransferStatus::ManualIntervention,
+            BridgeNextStep::ManualIntervention,
+            Some(bridge_error(
+                BridgeErrorCode::ManualIntervention,
+                BridgeStage::Status,
+                true,
+                "inspect the Iris endpoint and source facts manually; progress is preserved",
+            )),
+        ),
+        ProofEvidenceState::Refused => (
+            BridgeTransferStatus::ManualIntervention,
+            BridgeNextStep::ManualIntervention,
+            Some(bridge_error(
+                BridgeErrorCode::InvalidAttestation,
+                BridgeStage::Status,
+                false,
+                "fix the attestation request or message binding before retrying",
+            )),
+        ),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn judge_status(
+    command: BridgeCommand,
+    resume: bool,
+    initial_record: &BridgeTransferRecord,
+    source: Option<&ObservedSourceEvidence<'_>>,
+    proof: Option<&ObservedProofEvidence<'_>>,
+    destination: Option<ObservedDestinationEvidence>,
+    now: Timestamp,
+) -> StatusResolution {
+    let mut record = initial_record.clone();
+    let mut transitions: Vec<RecordTransition> = Vec::new();
+    let (selected_source_step, source_tx) = source_identity(&record);
+    let source_step = source.map(|observation| observation.step).or(selected_source_step);
+    let source_state = source.map(|observation| observation.state);
+    let mut destination_tx = record.receive().tx().cloned();
+    let mut attestation_field: Option<IrisAttestation> = None;
+    let mut next_step = record.next_step();
+    let mut step_result = BridgeStepResult::Pending;
+    let mut submitted = SubmittedState::False;
+    let mut report_status = record.status();
+    let mut destination_pending_resolved = false;
+    let mut approve_failed_reconciled = false;
+    let mut warnings: Vec<String> = Vec::new();
+    let mut error: Option<BridgeError> = None;
+    let mut conflicting = false;
+
+    if let (Some(step), Some(observation)) = (source_step, source) {
+        match step {
+            BridgeWriteStep::Approve => match observation.state {
+                SourceEvidenceState::Confirmed => {
+                    if let Some(tx) = source_tx.clone() {
+                        let needs_reconcile = record.approve().state()
+                            != BridgeStepState::Confirmed
+                            || record.approve().tx() != Some(&tx)
+                            || record.status() != BridgeTransferStatus::ApproveConfirmed
+                            || record.next_step() != BridgeNextStep::Burn;
+                        if needs_reconcile
+                            && let Ok(next_record) =
+                                rebuild_with_confirmed_approve(&record, tx, now)
+                        {
+                            transitions.push(RecordTransition {
+                                record: next_record.clone(),
+                                observed_at: now,
+                            });
+                            record = next_record;
+                        }
+                    }
+                    report_status = BridgeTransferStatus::ApproveConfirmed;
+                    next_step = BridgeNextStep::Burn;
+                    step_result = BridgeStepResult::Confirmed;
+                    submitted = SubmittedState::True;
+                    error = None;
+                }
+                SourceEvidenceState::Failed => {
+                    step_result = BridgeStepResult::Failed;
+                    next_step = BridgeNextStep::FixInput;
+                    submitted = SubmittedState::True;
+                    report_status = BridgeTransferStatus::Failed;
+                    error = observation.receipt_error.cloned();
+                    approve_failed_reconciled = true;
+                }
+                SourceEvidenceState::Pending => {
+                    report_status = BridgeTransferStatus::ManualIntervention;
+                    next_step = BridgeNextStep::ManualIntervention;
+                    step_result = BridgeStepResult::Unknown;
+                    submitted = SubmittedState::Unknown;
+                    error = Some(bridge_error(
+                        BridgeErrorCode::SubmitUnknown,
+                        BridgeStage::Approve,
+                        true,
+                        "query the approve transaction receipt again; never re-sign or re-send",
+                    ));
+                }
+                SourceEvidenceState::Unknown => {
+                    report_status = BridgeTransferStatus::ManualIntervention;
+                    next_step = BridgeNextStep::ManualIntervention;
+                    step_result = BridgeStepResult::Unknown;
+                    submitted = SubmittedState::Unknown;
+                    error = observation.receipt_error.cloned();
+                }
+            },
+            BridgeWriteStep::Burn => match observation.state {
+                SourceEvidenceState::Pending => {
+                    step_result = BridgeStepResult::Pending;
+                    next_step = BridgeNextStep::CheckStatus;
+                    submitted = SubmittedState::True;
+                    report_status = BridgeTransferStatus::BurnConfirmed;
+                    warnings.push(
+                        "source burn transaction is not yet confirmed; keep querying".to_string(),
+                    );
+                }
+                SourceEvidenceState::Failed => {
+                    step_result = BridgeStepResult::Failed;
+                    next_step = BridgeNextStep::Burn;
+                    submitted = SubmittedState::True;
+                    report_status = BridgeTransferStatus::BurnFailed;
+                    error = observation.receipt_error.cloned();
+                }
+                SourceEvidenceState::Unknown => {
+                    step_result = BridgeStepResult::Unknown;
+                    next_step = BridgeNextStep::CheckStatus;
+                    submitted = SubmittedState::True;
+                    report_status = BridgeTransferStatus::BurnUnknown;
+                    error = observation.receipt_error.cloned();
+                }
+                SourceEvidenceState::Confirmed => {}
+            },
+            BridgeWriteStep::Receive => {}
+        }
+    }
+
+    if matches!(source_step, Some(BridgeWriteStep::Burn))
+        && let Some(observation) = source
+        && matches!(observation.state, SourceEvidenceState::Confirmed)
+    {
+        if let Some(tx) = source_tx.clone()
+            && let Some(message_id) = observation.message_id
+        {
+            if record.message_id().is_some_and(|recorded| recorded != message_id) {
+                conflicting = true;
+            }
+            let needs_reconcile = record.burn().state() != BridgeStepState::Confirmed
+                || record.burn().tx() != Some(&tx)
+                || record.burn_tx() != Some(&tx)
+                || record.message_id() != Some(message_id)
+                || observation
+                    .verified
+                    .is_some_and(|verified| record.verified() != Some(verified));
+            if needs_reconcile
+                && record.receive().state() != BridgeStepState::Confirmed
+                && !matches!(
+                    record.status(),
+                    BridgeTransferStatus::Completed | BridgeTransferStatus::ManualIntervention
+                )
+            {
+                let verified = observation.verified.cloned();
+                if let Ok(next_record) = rebuild_with_confirmed_burn(
+                    &record,
+                    tx,
+                    message_id,
+                    verified,
+                    BridgeTransferStatus::BurnConfirmed,
+                    BridgeNextStep::WaitForAttestation,
+                    record.last_known().to_vec(),
+                    now,
+                ) {
+                    transitions.push(RecordTransition {
+                        record: next_record.clone(),
+                        observed_at: now,
+                    });
+                    record = next_record;
+                }
+            }
+        }
+    }
+
+    let consumed = fact_value(&record, "destinationConsumed") == Some("true");
+    let credit_evidence = fact_value(&record, "destinationCreditEvidence") == Some("true");
+    if consumed {
+        let third_party_tx = chain_tx_from_last_known(
+            record.route().destination(),
+            &record,
+            &["destinationThirdPartyTx", "destinationTx"],
+        );
+        if credit_evidence {
+            if let Some(tx) = third_party_tx {
+                destination_tx = Some(tx.clone());
+                submitted = SubmittedState::True;
+                step_result = BridgeStepResult::Completed;
+                next_step = BridgeNextStep::Complete;
+                if let Ok(next_record) = rebuild_with_confirmed_receive(
+                    &record,
+                    tx,
+                    BridgeTransferStatus::Completed,
+                    BridgeNextStep::Complete,
+                    now,
+                ) {
+                    transitions.push(RecordTransition {
+                        record: next_record.clone(),
+                        observed_at: now,
+                    });
+                    record = next_record;
+                }
+                warnings.push(
+                    "message already consumed on the destination chain by a third party; verified destination credit evidence; do not resend".to_string(),
+                );
+            } else {
+                conflicting = true;
+                report_status = BridgeTransferStatus::ManualIntervention;
+                step_result = BridgeStepResult::Pending;
+                next_step = BridgeNextStep::ManualIntervention;
+                warnings.push(
+                    "message already consumed but destination credit evidence is missing; verify manually".to_string(),
+                );
+                error = Some(bridge_error(
+                    BridgeErrorCode::ManualIntervention,
+                    BridgeStage::Status,
+                    false,
+                    "verify the destination credit evidence manually; never resend a consumed message",
+                ));
+            }
+        } else {
+            report_status = BridgeTransferStatus::ManualIntervention;
+            step_result = BridgeStepResult::Pending;
+            next_step = BridgeNextStep::ManualIntervention;
+            warnings.push(
+                "message already consumed but destination credit evidence is missing; verify manually".to_string(),
+            );
+            error = Some(bridge_error(
+                BridgeErrorCode::ManualIntervention,
+                BridgeStage::Status,
+                false,
+                "verify the destination credit evidence manually; never resend a consumed message",
+            ));
+        }
+    }
+
+    let completed_final = record.status() == BridgeTransferStatus::Completed && error.is_none();
+    if completed_final {
+        step_result = BridgeStepResult::Completed;
+        next_step = BridgeNextStep::Complete;
+        destination_tx = record.receive().tx().cloned();
+        if destination_tx.is_none() {
+            destination_tx = chain_tx_from_last_known(
+                record.route().destination(),
+                &record,
+                &["destinationThirdPartyTx", "destinationTx"],
+            );
+        }
+        submitted = SubmittedState::True;
+    }
+
+    let mut proof_request = None;
+    if !completed_final
+        && !consumed
+        && (matches!(
+            source_state,
+            None | Some(SourceEvidenceState::Confirmed)
+        ))
+    {
+        if let (Some(tx), Some(message_id)) = (source_tx.clone(), effective_message_id(&record)) {
+            if record.burn().state() == BridgeStepState::Confirmed
+                || matches!(source_state, Some(SourceEvidenceState::Confirmed))
+            {
+                proof_request = Some(ProofQueryRequest {
+                    transaction: tx,
+                    message_id,
+                    observed_block: source.and_then(|observation| observation.block_number),
+                });
+            }
+        }
+    }
+
+    let destination_query = if record.receive().state() == BridgeStepState::SubmitUnknown {
+        record.receive().tx().cloned()
+    } else {
+        None
+    };
+
+    if let Some(request) = proof_request.as_ref() {
+        let Some(proof_evidence) = proof else {
+            return StatusResolution {
+                complete: false,
+                proof_request: Some(request.clone()),
+                destination_query,
+                record_transitions: transitions,
+                report_status,
+                next_step,
+                step_result,
+                submitted,
+                error,
+                fatal_error: None,
+                warnings,
+                source_tx,
+                destination_tx,
+                attestation: attestation_field,
+                message_id: effective_message_id(&record),
+                conflicting,
+            };
+        };
+        if let Some(canonical_id) = proof_evidence.rebound_message_id {
+            if let Ok(rebound) =
+                record_with_attested_message_fact(&record, canonical_id, proof_evidence.observed_at)
+            {
+                transitions.push(RecordTransition {
+                    record: rebound.clone(),
+                    observed_at: proof_evidence.observed_at,
+                });
+                record = rebound;
+            }
+        }
+        attestation_field = proof_evidence.attestation.cloned();
+        let (status, step_next, query_error) = proof_status_from_state(proof_evidence.state);
+        report_status = status;
+        if matches!(source_state, Some(SourceEvidenceState::Confirmed)) {
+            if let Ok(next_record) =
+                rebuild_status_only(&record, status, step_next, proof_evidence.observed_at)
+            {
+                transitions.push(RecordTransition {
+                    record: next_record.clone(),
+                    observed_at: proof_evidence.observed_at,
+                });
+                record = next_record;
+            }
+        }
+        if !consumed {
+            if matches!(proof_evidence.state, ProofEvidenceState::Ready) {
+                if record.receive().state() == BridgeStepState::NotStarted {
+                    step_result = BridgeStepResult::Pending;
+                    next_step = BridgeNextStep::Receive;
+                } else {
+                    step_result = BridgeStepResult::Simulated;
+                    next_step = BridgeNextStep::Receive;
+                }
+            } else {
+                step_result = BridgeStepResult::Pending;
+                next_step = step_next;
+            }
+            if let Some(query_error) = query_error {
+                error = Some(query_error);
+            }
+        }
+        if matches!(proof_evidence.state, ProofEvidenceState::Refused) {
+            conflicting = true;
+        }
+    }
+
+    if let Some(query_tx) = destination_query.as_ref() {
+        let Some(destination_evidence) = destination else {
+            return StatusResolution {
+                complete: false,
+                proof_request: None,
+                destination_query: Some(query_tx.clone()),
+                record_transitions: transitions,
+                report_status,
+                next_step,
+                step_result,
+                submitted,
+                error,
+                fatal_error: None,
+                warnings,
+                source_tx,
+                destination_tx,
+                attestation: attestation_field,
+                message_id: effective_message_id(&record),
+                conflicting,
+            };
+        };
+        if record.receive().state() == BridgeStepState::SubmitUnknown {
+            if let Some(tx) = record.receive().tx().cloned() {
+                match destination_evidence.state {
+                    SourceEvidenceState::Confirmed => {
+                        if let Ok(next_record) = rebuild_with_confirmed_receive(
+                            &record,
+                            tx.clone(),
+                            BridgeTransferStatus::Completed,
+                            BridgeNextStep::Complete,
+                            now,
+                        ) {
+                            transitions.push(RecordTransition {
+                                record: next_record.clone(),
+                                observed_at: now,
+                            });
+                            record = next_record;
+                        }
+                        destination_tx = Some(tx);
+                        submitted = SubmittedState::True;
+                        step_result = BridgeStepResult::Completed;
+                        next_step = BridgeNextStep::Complete;
+                        report_status = BridgeTransferStatus::Completed;
+                        error = None;
+                        destination_pending_resolved = true;
+                    }
+                    SourceEvidenceState::Failed => {
+                        destination_pending_resolved = true;
+                        report_status = BridgeTransferStatus::ReceiveFailed;
+                        step_result = BridgeStepResult::Failed;
+                        next_step = BridgeNextStep::Receive;
+                        submitted = SubmittedState::True;
+                        error = Some(bridge_error(
+                            BridgeErrorCode::SimulationFailed,
+                            BridgeStage::Status,
+                            false,
+                            "the submitted destination transaction failed on-chain",
+                        ));
+                    }
+                    SourceEvidenceState::Pending => {
+                        report_status = BridgeTransferStatus::ReceiveUnknown;
+                        step_result = BridgeStepResult::Pending;
+                        next_step = BridgeNextStep::CheckStatus;
+                        submitted = SubmittedState::True;
+                        error = None;
+                        destination_pending_resolved = true;
+                    }
+                    SourceEvidenceState::Unknown => {}
+                }
+            }
+        }
+    }
+
+    match record.receive().state() {
+        BridgeStepState::Confirmed => {
+            step_result = BridgeStepResult::Completed;
+            submitted = SubmittedState::True;
+            next_step = BridgeNextStep::Complete;
+            destination_tx = record.receive().tx().cloned();
+        }
+        BridgeStepState::SubmitUnknown => {
+            if report_status != BridgeTransferStatus::Completed {
+                report_status = BridgeTransferStatus::ReceiveUnknown;
+            }
+            if !destination_pending_resolved && error.is_none() {
+                step_result = BridgeStepResult::Unknown;
+                submitted = SubmittedState::Unknown;
+                next_step = BridgeNextStep::CheckStatus;
+                error = Some(bridge_error(
+                    BridgeErrorCode::SubmitUnknown,
+                    BridgeStage::Receive,
+                    true,
+                    "query the destination transaction status first; never resend or re-burn",
+                ));
+            }
+        }
+        BridgeStepState::Failed | BridgeStepState::Rejected => {
+            report_status = BridgeTransferStatus::ReceiveFailed;
+            step_result = BridgeStepResult::Failed;
+            next_step = BridgeNextStep::Receive;
+        }
+        BridgeStepState::Simulated => {
+            if error.is_none() {
+                report_status = BridgeTransferStatus::ReceiveSimulated;
+                step_result = BridgeStepResult::Simulated;
+                next_step = BridgeNextStep::Receive;
+            }
+        }
+        _ => {}
+    }
+    match record.burn().state() {
+        BridgeStepState::SubmitUnknown if error.is_none() => {
+            report_status = BridgeTransferStatus::BurnUnknown;
+            step_result = BridgeStepResult::Unknown;
+            submitted = SubmittedState::Unknown;
+            next_step = BridgeNextStep::CheckStatus;
+            error = Some(bridge_error(
+                BridgeErrorCode::SubmitUnknown,
+                BridgeStage::Burn,
+                true,
+                "query the source transaction status first; never automatically re-burn",
+            ));
+        }
+        BridgeStepState::Confirmed
+            if matches!(source_state, Some(SourceEvidenceState::Pending)) =>
+        {
+            submitted = SubmittedState::True;
+        }
+        _ => {}
+    }
+    if record.status() == BridgeTransferStatus::ManualIntervention && !approve_failed_reconciled {
+        report_status = BridgeTransferStatus::ManualIntervention;
+        next_step = BridgeNextStep::ManualIntervention;
+        if error.is_none() {
+            error = Some(bridge_error(
+                BridgeErrorCode::ManualIntervention,
+                BridgeStage::Status,
+                false,
+                "follow the manual intervention guidance; no automatic refund exists",
+            ));
+        }
+    }
+    if record.status() == BridgeTransferStatus::Completed && error.is_none() {
+        report_status = BridgeTransferStatus::Completed;
+    }
+
+    let mut fatal_error = None;
+    if resume {
+        match BridgeResumePlan::from_record(&record) {
+            Ok(plan) => {
+                next_step = plan.next_step();
+                if !plan.restored_steps().is_empty() {
+                    let restored: Vec<&str> = plan
+                        .restored_steps()
+                        .iter()
+                        .map(|step| step.as_str())
+                        .collect();
+                    warnings.push(format!("restored completed steps: {}", restored.join(",")));
+                }
+                if plan.action() == BridgeResumeAction::RequestReattestationOnly
+                    && command == BridgeCommand::Reattest
+                {
+                    warnings.push(
+                        "reattest only requests a fresh Iris attestation; it never authorizes a chain operation"
+                            .to_string(),
+                    );
+                }
+                if error.is_none() && plan.action() == BridgeResumeAction::Complete {
+                    step_result = BridgeStepResult::Completed;
+                }
+                if error.is_none() && plan.action() == BridgeResumeAction::ManualIntervention {
+                    error = Some(bridge_error(
+                        BridgeErrorCode::ManualIntervention,
+                        BridgeStage::Resume,
+                        false,
+                        "follow the manual intervention guidance; no automatic refund exists",
+                    ));
+                }
+            }
+            Err(resume_error) => fatal_error = Some(resume_error),
+        }
+    }
+
+    StatusResolution {
+        complete: true,
+        proof_request: None,
+        destination_query: None,
+        record_transitions: transitions,
+        report_status,
+        next_step,
+        step_result,
+        submitted,
+        error,
+        fatal_error,
+        warnings,
+        source_tx,
+        destination_tx,
+        attestation: attestation_field,
+        message_id: effective_message_id(&record),
+        conflicting,
+    }
 }
 
 fn legitimate_self(

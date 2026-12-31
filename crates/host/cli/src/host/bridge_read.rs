@@ -11,14 +11,16 @@ use uniclaviger_cctp::{
     IrisAttestationResultClass,
 };
 use uniclaviger_component_bridge_transfer::{
-    BridgeResumeAction, BridgeResumePlan, BridgeTransferTask, CheckProtocolAmountInput,
-    CheckProtocolAmountTask, EvidenceExpectation, ListRoutesInput, ListRoutesOutcome,
-    ListRoutesTask, ObservedMessageEvidence, PrepareRecipientFact, PrepareTransferAllowanceFact,
-    PrepareTransferApproval, PrepareTransferOutcome, PrepareTransferQuoteFact,
-    PrepareTransferRecipientInput, PrepareTransferStep, PrepareTransferTask, QuoteTransferCosts,
-    QuoteTransferFailure, QuoteTransferInput, QuoteTransferStep, QuoteTransferTask,
-    ResolveEvidenceInput, ResolveEvidenceOutcome, ResolveEvidenceTask, ResolvedRecordEvidence,
-    SelectMessageInput, SelectMessageOutcome, SelectMessageTask,
+    CheckProtocolAmountInput, CheckProtocolAmountTask, EvidenceExpectation, ListRoutesInput,
+    ListRoutesOutcome, ListRoutesTask, ObservedDestinationEvidence, ObservedMessageEvidence,
+    ObservedProofEvidence, ObservedSourceEvidence, PrepareRecipientFact,
+    PrepareTransferAllowanceFact, PrepareTransferApproval, PrepareTransferOutcome,
+    PrepareTransferQuoteFact, PrepareTransferRecipientInput, PrepareTransferStep,
+    PrepareTransferTask, ProofEvidenceState, QuoteTransferCosts, QuoteTransferFailure,
+    QuoteTransferInput, QuoteTransferStep, QuoteTransferTask, RecordTransition,
+    ResolveEvidenceInput, ResolveEvidenceOutcome, ResolveEvidenceTask, ResolvedEvidence,
+    ResolvedRecordEvidence, SelectMessageInput, SelectMessageOutcome, SelectMessageTask,
+    SourceEvidenceState, StatusResolution,
 };
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::contracts::ProcessResult;
@@ -54,7 +56,7 @@ use super::{
     BridgeDependencies, EvmResultOutcome, IrisAttestationQuery, ReportParts, RuntimeNow,
     bridge_error, evm_error, from_safe_result, iris_fee_facts, iris_unavailable_attestation,
     legacy_record_cleanup_permission, parts_from_record, query_iris_attestation_with_wait,
-    record_with_attested_message_fact, retry_evm, retry_solana, seal_report, tx_error,
+    retry_evm, retry_solana, seal_report, tx_error,
 };
 
 pub(crate) const USDC_MINT: &str = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
@@ -975,29 +977,6 @@ fn persist_record_if_changed(
     }
 }
 
-fn chain_tx_from_last_known(
-    chain: BridgeChain,
-    record: &BridgeTransferRecord,
-    keys: &[&str],
-) -> Option<BridgeTransactionIdentity> {
-    for fact in record.last_known() {
-        if keys.contains(&fact.key()) {
-            if chain.evm_chain_id().is_some() {
-                if let Ok(hash) = EvmTransactionHash::parse(fact.value()) {
-                    if let Ok(tx) = BridgeTransactionIdentity::evm(chain, hash) {
-                        return Some(tx);
-                    }
-                }
-            } else if let Ok(signature) =
-                uniclaviger_data::write::SignatureBytes::parse_base58(fact.value())
-            {
-                return Some(BridgeTransactionIdentity::solana(signature));
-            }
-        }
-    }
-    None
-}
-
 pub(crate) fn fact_value<'a>(record: &'a BridgeTransferRecord, key: &str) -> Option<&'a str> {
     record
         .last_known()
@@ -1014,20 +993,12 @@ pub(crate) fn tx_lookup_string(tx: &BridgeTransactionIdentity) -> Option<String>
 }
 
 pub(crate) struct SourceObservation {
-    pub state: SourceQueryState,
+    pub state: SourceEvidenceState,
     pub block_number: Option<u64>,
     pub message: Option<Vec<u8>>,
     pub message_id: Option<MessageId>,
     pub verified: Option<VerifiedTransferFacts>,
     pub receipt_error: Option<BridgeError>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SourceQueryState {
-    Pending,
-    Confirmed,
-    Failed,
-    Unknown,
 }
 
 fn evm_message_candidates(
@@ -1175,7 +1146,7 @@ pub(crate) fn observe_source_tx(
         ) => {
             let Ok((task, profile)) = read_receipt_task(deps, route.source()) else {
                 return SourceObservation {
-                    state: SourceQueryState::Unknown,
+                    state: SourceEvidenceState::Unknown,
                     block_number: None,
                     message: None,
                     message_id: None,
@@ -1193,7 +1164,7 @@ pub(crate) fn observe_source_tx(
                     let block = Some(receipt.block_number());
                     if receipt.status() == uniclaviger_evm::ReceiptStatus::Reverted {
                         return SourceObservation {
-                            state: SourceQueryState::Failed,
+                            state: SourceEvidenceState::Failed,
                             block_number: block,
                             message: None,
                             message_id: None,
@@ -1212,7 +1183,7 @@ pub(crate) fn observe_source_tx(
                     }
                     if step == BridgeWriteStep::Approve {
                         return SourceObservation {
-                            state: SourceQueryState::Confirmed,
+                            state: SourceEvidenceState::Confirmed,
                             block_number: block,
                             message: None,
                             message_id: None,
@@ -1238,7 +1209,7 @@ pub(crate) fn observe_source_tx(
                         Some((message_id, raw)) => {
                             let verified = source_verified_from_raw(deps, route, &raw, expected);
                             SourceObservation {
-                                state: SourceQueryState::Confirmed,
+                                state: SourceEvidenceState::Confirmed,
                                 block_number: block,
                                 message: Some(raw),
                                 message_id: Some(message_id),
@@ -1247,7 +1218,7 @@ pub(crate) fn observe_source_tx(
                             }
                         }
                         None => SourceObservation {
-                            state: SourceQueryState::Unknown,
+                            state: SourceEvidenceState::Unknown,
                             block_number: block,
                             message: None,
                             message_id: None,
@@ -1277,7 +1248,7 @@ pub(crate) fn observe_source_tx(
                     }
                 }
                 Err(error) if error.code() == BridgeErrorCode::SubmitUnknown => SourceObservation {
-                    state: SourceQueryState::Pending,
+                    state: SourceEvidenceState::Pending,
                     block_number: None,
                     message: None,
                     message_id: None,
@@ -1285,7 +1256,7 @@ pub(crate) fn observe_source_tx(
                     receipt_error: None,
                 },
                 Err(error) => SourceObservation {
-                    state: SourceQueryState::Unknown,
+                    state: SourceEvidenceState::Unknown,
                     block_number: None,
                     message: None,
                     message_id: None,
@@ -1297,7 +1268,7 @@ pub(crate) fn observe_source_tx(
         (BridgeChain::SolanaMainnetBeta, BridgeTransactionKind::SolanaSignature(signature)) => {
             let Ok(config) = solana_tx_config(deps) else {
                 return SourceObservation {
-                    state: SourceQueryState::Unknown,
+                    state: SourceEvidenceState::Unknown,
                     block_number: None,
                     message: None,
                     message_id: None,
@@ -1318,7 +1289,7 @@ pub(crate) fn observe_source_tx(
             match status {
                 Some(SignatureStatus::Confirmed { .. } | SignatureStatus::Finalized { .. }) => {
                     SourceObservation {
-                        state: SourceQueryState::Confirmed,
+                        state: SourceEvidenceState::Confirmed,
                         block_number: None,
                         message: None,
                         message_id: None,
@@ -1327,7 +1298,7 @@ pub(crate) fn observe_source_tx(
                     }
                 }
                 Some(SignatureStatus::Failed { .. }) => SourceObservation {
-                    state: SourceQueryState::Failed,
+                    state: SourceEvidenceState::Failed,
                     block_number: None,
                     message: None,
                     message_id: None,
@@ -1340,7 +1311,7 @@ pub(crate) fn observe_source_tx(
                     )),
                 },
                 Some(SignatureStatus::Processed { .. }) => SourceObservation {
-                    state: SourceQueryState::Pending,
+                    state: SourceEvidenceState::Pending,
                     block_number: None,
                     message: None,
                     message_id: None,
@@ -1348,7 +1319,7 @@ pub(crate) fn observe_source_tx(
                     receipt_error: None,
                 },
                 Some(SignatureStatus::NotFound) => SourceObservation {
-                    state: SourceQueryState::Pending,
+                    state: SourceEvidenceState::Pending,
                     block_number: None,
                     message: None,
                     message_id: None,
@@ -1360,7 +1331,7 @@ pub(crate) fn observe_source_tx(
                         .error
                         .map(|error| tx_error(error, BridgeStage::Status));
                     SourceObservation {
-                        state: SourceQueryState::Unknown,
+                        state: SourceEvidenceState::Unknown,
                         block_number: None,
                         message: None,
                         message_id: None,
@@ -1378,7 +1349,7 @@ pub(crate) fn observe_source_tx(
             }
         }
         _ => SourceObservation {
-            state: SourceQueryState::Unknown,
+            state: SourceEvidenceState::Unknown,
             block_number: None,
             message: None,
             message_id: None,
@@ -1398,7 +1369,7 @@ pub(crate) fn resolve_record_evidence(
 ) -> Option<ResolvedRecordEvidence> {
     let asset = native_usdc_asset(record.route().source());
     match ResolveEvidenceTask::new().run(ResolveEvidenceInput::Record { record, asset }) {
-        ResolveEvidenceOutcome::RecordMatched(resolved) => Some(resolved),
+        ResolveEvidenceOutcome::Matched(ResolvedEvidence::Record(resolved)) => Some(resolved),
         _ => None,
     }
 }
@@ -1506,7 +1477,9 @@ pub(crate) fn resolve_observed_message(
         observed: &evidence,
         expectation: expectation.as_ref(),
     }) {
-        ResolveEvidenceOutcome::MessageMatched(resolved) => Some(resolved.verified),
+        ResolveEvidenceOutcome::Matched(ResolvedEvidence::Message(resolved)) => {
+            Some(resolved.verified)
+        }
         _ => None,
     }
 }
@@ -1581,7 +1554,9 @@ pub(crate) fn verify_attested_message_binding(
         observed: &evidence,
         expectation: Some(&expectation),
     }) {
-        ResolveEvidenceOutcome::MessageMatched(resolved) => Ok(resolved.verified),
+        ResolveEvidenceOutcome::Matched(ResolvedEvidence::Message(resolved)) => {
+            Ok(resolved.verified)
+        }
         _ => Err(bridge_error(
             BridgeErrorCode::MessageMismatch,
             BridgeStage::Status,
@@ -1987,59 +1962,67 @@ fn query_status_attestation(
     })
 }
 
-fn attestation_status_from_outcome(
+fn proof_evidence_state(
     outcome: &uniclaviger_cctp::IrisAttestationOutcome,
-) -> (BridgeTransferStatus, BridgeNextStep, Option<BridgeError>) {
+) -> ProofEvidenceState {
     match outcome.result_class {
-        IrisAttestationResultClass::Ready => (
-            BridgeTransferStatus::AttestationReady,
-            BridgeNextStep::Receive,
-            None,
-        ),
-        IrisAttestationResultClass::Pending => (
-            BridgeTransferStatus::AttestationPending,
-            BridgeNextStep::WaitForAttestation,
-            None,
-        ),
-        IrisAttestationResultClass::Expired | IrisAttestationResultClass::FastExpired => (
-            BridgeTransferStatus::AttestationExpired,
-            BridgeNextStep::RequestReattestation,
-            None,
-        ),
-        IrisAttestationResultClass::RateLimited => (
-            BridgeTransferStatus::AttestationPending,
-            BridgeNextStep::WaitForAttestation,
-            Some(bridge_error(
-                BridgeErrorCode::AttestationRateLimited,
-                BridgeStage::Status,
-                true,
-                "wait for Iris rate limiting to clear; keep the burn record and retry",
-            )),
-        ),
-        IrisAttestationResultClass::Unavailable => (
-            BridgeTransferStatus::ManualIntervention,
-            BridgeNextStep::ManualIntervention,
-            Some(bridge_error(
-                BridgeErrorCode::ManualIntervention,
-                BridgeStage::Status,
-                true,
-                "inspect the Iris endpoint and source facts manually; progress is preserved",
-            )),
-        ),
-        IrisAttestationResultClass::Refused => (
-            BridgeTransferStatus::ManualIntervention,
-            BridgeNextStep::ManualIntervention,
-            Some(bridge_error(
-                BridgeErrorCode::InvalidAttestation,
-                BridgeStage::Status,
-                false,
-                "fix the attestation request or message binding before retrying",
-            )),
-        ),
+        IrisAttestationResultClass::Ready => ProofEvidenceState::Ready,
+        IrisAttestationResultClass::Pending => ProofEvidenceState::Pending,
+        IrisAttestationResultClass::Expired => ProofEvidenceState::Expired,
+        IrisAttestationResultClass::FastExpired => ProofEvidenceState::FastExpired,
+        IrisAttestationResultClass::RateLimited => ProofEvidenceState::RateLimited,
+        IrisAttestationResultClass::Unavailable => ProofEvidenceState::Unavailable,
+        IrisAttestationResultClass::Refused => ProofEvidenceState::Refused,
     }
 }
 
-fn build_status_report(
+struct OwnedProofObservation {
+    state: ProofEvidenceState,
+    attestation: Option<IrisAttestation>,
+    rebound_message_id: Option<MessageId>,
+    observed_at: Timestamp,
+}
+
+impl OwnedProofObservation {
+    fn as_observed(&self) -> ObservedProofEvidence<'_> {
+        ObservedProofEvidence {
+            state: self.state,
+            attestation: self.attestation.as_ref(),
+            rebound_message_id: self.rebound_message_id,
+            observed_at: self.observed_at,
+        }
+    }
+}
+
+fn status_resolution(outcome: ResolveEvidenceOutcome) -> StatusResolution {
+    match outcome {
+        ResolveEvidenceOutcome::Matched(ResolvedEvidence::Status(resolution))
+        | ResolveEvidenceOutcome::PendingVerification(ResolvedEvidence::Status(resolution))
+        | ResolveEvidenceOutcome::Conflicting(ResolvedEvidence::Status(resolution)) => resolution,
+        _ => unreachable!("Status input always answers status evidence"),
+    }
+}
+
+fn apply_status_transitions(
+    deps: &BridgeDependencies<'_>,
+    record: &mut BridgeTransferRecord,
+    current_revision: &mut Option<Revision>,
+    transitions: Vec<RecordTransition>,
+) {
+    for transition in transitions {
+        let (new_revision, stored) = persist_record_if_changed(
+            deps,
+            *current_revision,
+            record,
+            transition.record,
+            transition.observed_at,
+        );
+        *current_revision = new_revision;
+        *record = stored;
+    }
+}
+
+fn read_status_report(
     command: BridgeCommand,
     deps: &BridgeDependencies<'_>,
     lookup: &BridgeTransferLookup,
@@ -2047,7 +2030,7 @@ fn build_status_report(
     now: Timestamp,
     resume: bool,
 ) -> Result<BridgeReport, BridgeError> {
-    let (revision, record) = resolve_lookup(deps, lookup, requested_message_id, now)?;
+    let (revision, mut record) = resolve_lookup(deps, lookup, requested_message_id, now)?;
     if let Some(selected) = requested_message_id {
         let candidates = record_message_candidates(&record);
         let has_recorded_candidate = !candidates.is_empty();
@@ -2074,39 +2057,16 @@ fn build_status_report(
             }
         }
     }
-    let mut record = record;
     let mut current_revision = revision;
-    let mut warnings = Vec::new();
-    let mut error: Option<BridgeError> = None;
-    let persisted_burn_tx = record
-        .burn_tx()
-        .cloned()
-        .or_else(|| record.burn().tx().cloned());
-    let persisted_approve_tx = record.approve().tx().cloned();
-    let (source_step, mut source_tx) = if let Some(tx) = persisted_burn_tx.clone() {
-        (Some(BridgeWriteStep::Burn), Some(tx))
-    } else if let Some(tx) = persisted_approve_tx.clone() {
-        (Some(BridgeWriteStep::Approve), Some(tx))
-    } else {
-        (None, None)
-    };
-    let mut destination_tx = record.receive().tx().cloned();
-    let mut attestation_field: Option<IrisAttestation> = None;
-    let mut attestation_diagnostics = None;
-    let mut next_step = record.next_step();
-    let mut step_result = BridgeStepResult::Pending;
-    let mut submitted = SubmittedState::False;
-    let mut report_status = record.status();
-    let mut destination_pending_resolved = false;
-    let mut approve_failed_reconciled = false;
-
-    // Latest source transaction observation. Both approve and burn reconcile
-    // from the persisted per-step transaction identity, not only the
-    // top-level burnTx field, and share the same receipt/status path.
+    let resolved_record = resolve_record_evidence(&record);
     let expected_source_facts = record
         .verified()
         .cloned()
-        .or_else(|| resolve_record_evidence(&record).map(|resolved| resolved.verified));
+        .or_else(|| resolved_record.as_ref().map(|resolved| resolved.verified.clone()));
+    let (source_step, source_tx) = resolved_record
+        .as_ref()
+        .map(|resolved| (resolved.source_step, resolved.source_tx.clone()))
+        .unwrap_or((None, None));
     let source_observation = match (source_step.as_ref(), source_tx.as_ref()) {
         (Some(step), Some(tx)) => Some(observe_source_tx(
             deps,
@@ -2118,493 +2078,137 @@ fn build_status_report(
         )),
         _ => None,
     };
-    if let (Some(step), Some(observation)) = (source_step, source_observation.as_ref()) {
-        match step {
-            BridgeWriteStep::Approve => match observation.state {
-                SourceQueryState::Confirmed => {
-                    if let Some(tx) = source_tx.clone() {
-                        let needs_reconcile = record.approve().state()
-                            != BridgeStepState::Confirmed
-                            || record.approve().tx() != Some(&tx)
-                            || record.status() != BridgeTransferStatus::ApproveConfirmed
-                            || record.next_step() != BridgeNextStep::Burn;
-                        if needs_reconcile
-                            && let Ok(next_record) =
-                                rebuild_with_confirmed_approve(&record, tx, now)
-                        {
-                            let (new_revision, stored) = persist_record_if_changed(
-                                deps,
-                                current_revision,
-                                &record,
-                                next_record,
-                                now,
-                            );
-                            current_revision = new_revision;
-                            record = stored;
-                        }
-                    }
-                    report_status = BridgeTransferStatus::ApproveConfirmed;
-                    next_step = BridgeNextStep::Burn;
-                    step_result = BridgeStepResult::Confirmed;
-                    submitted = SubmittedState::True;
-                    error = None;
-                }
-                SourceQueryState::Failed => {
-                    step_result = BridgeStepResult::Failed;
-                    next_step = BridgeNextStep::FixInput;
-                    submitted = SubmittedState::True;
-                    report_status = BridgeTransferStatus::Failed;
-                    error = observation.receipt_error.clone();
-                    approve_failed_reconciled = true;
-                }
-                SourceQueryState::Pending => {
-                    report_status = BridgeTransferStatus::ManualIntervention;
-                    next_step = BridgeNextStep::ManualIntervention;
-                    step_result = BridgeStepResult::Unknown;
-                    submitted = SubmittedState::Unknown;
-                    error = Some(bridge_error(
-                        BridgeErrorCode::SubmitUnknown,
-                        BridgeStage::Approve,
-                        true,
-                        "query the approve transaction receipt again; never re-sign or re-send",
-                    ));
-                }
-                SourceQueryState::Unknown => {
-                    report_status = BridgeTransferStatus::ManualIntervention;
-                    next_step = BridgeNextStep::ManualIntervention;
-                    step_result = BridgeStepResult::Unknown;
-                    submitted = SubmittedState::Unknown;
-                    error = observation.receipt_error.clone();
-                }
-            },
-            BridgeWriteStep::Burn => match observation.state {
-                SourceQueryState::Pending => {
-                    step_result = BridgeStepResult::Pending;
-                    next_step = BridgeNextStep::CheckStatus;
-                    submitted = SubmittedState::True;
-                    report_status = BridgeTransferStatus::BurnConfirmed;
-                    warnings.push(
-                        "source burn transaction is not yet confirmed; keep querying".to_string(),
-                    );
-                }
-                SourceQueryState::Failed => {
-                    step_result = BridgeStepResult::Failed;
-                    next_step = BridgeNextStep::Burn;
-                    submitted = SubmittedState::True;
-                    report_status = BridgeTransferStatus::BurnFailed;
-                    error = observation.receipt_error.clone();
-                }
-                SourceQueryState::Unknown => {
-                    step_result = BridgeStepResult::Unknown;
-                    next_step = BridgeNextStep::CheckStatus;
-                    submitted = SubmittedState::True;
-                    report_status = BridgeTransferStatus::BurnUnknown;
-                    error = observation.receipt_error.clone();
-                }
-                SourceQueryState::Confirmed => {}
-            },
-            _ => {}
-        }
+    let observed_source = match (source_step, source_tx.as_ref(), source_observation.as_ref()) {
+        (Some(step), Some(tx), Some(observation)) => Some(ObservedSourceEvidence {
+            step,
+            transaction: tx,
+            state: observation.state,
+            block_number: observation.block_number,
+            message_id: observation.message_id,
+            verified: observation.verified.as_ref(),
+            receipt_error: observation.receipt_error.as_ref(),
+        }),
+        _ => None,
+    };
+    let mut resolution = status_resolution(ResolveEvidenceTask::new().run(
+        ResolveEvidenceInput::Status {
+            command,
+            resume,
+            record: &record,
+            source: observed_source.as_ref(),
+            proof: None,
+            destination: None,
+            now,
+        },
+    ));
+    apply_status_transitions(
+        deps,
+        &mut record,
+        &mut current_revision,
+        std::mem::take(&mut resolution.record_transitions),
+    );
+    if let Some(error) = resolution.fatal_error.take() {
+        return Err(error);
     }
-
-    // If a burn was observed confirmed, bind its message/verified facts into
-    // the record before attestation/destination checks. Already-reconciled
-    // records are left untouched so a repeated status/resume is idempotent.
-    if matches!(source_step, Some(BridgeWriteStep::Burn))
-        && let Some(observation) = source_observation.as_ref()
-        && matches!(observation.state, SourceQueryState::Confirmed)
-    {
-        if let Some(tx) = source_tx.clone()
-            && let Some(message_id) = observation.message_id
-        {
-            let needs_reconcile = record.burn().state() != BridgeStepState::Confirmed
-                || record.burn().tx() != Some(&tx)
-                || record.burn_tx() != Some(&tx)
-                || record.message_id() != Some(message_id)
-                || observation
-                    .verified
-                    .as_ref()
-                    .is_some_and(|verified| record.verified() != Some(verified));
-            if needs_reconcile
-                && record.receive().state() != BridgeStepState::Confirmed
-                && !matches!(
-                    record.status(),
-                    BridgeTransferStatus::Completed | BridgeTransferStatus::ManualIntervention
-                )
-            {
-                let verified = observation.verified.clone();
-                if let Ok(next_record) = rebuild_with_confirmed_burn(
-                    &record,
-                    tx,
-                    message_id,
-                    verified,
-                    BridgeTransferStatus::BurnConfirmed,
-                    BridgeNextStep::WaitForAttestation,
-                    record.last_known().to_vec(),
-                    now,
-                ) {
-                    let (new_revision, stored) = persist_record_if_changed(
-                        deps,
-                        current_revision,
-                        &record,
-                        next_record,
-                        now,
-                    );
-                    current_revision = new_revision;
-                    record = stored;
-                }
-            }
-        }
-    }
-
-    // Destination consumed evidence from durable last-known facts.
-    let consumed = fact_value(&record, "destinationConsumed") == Some("true");
-    let credit_evidence = fact_value(&record, "destinationCreditEvidence") == Some("true");
-    if consumed {
-        let third_party_tx = chain_tx_from_last_known(
-            record.route().destination(),
+    let mut proof_observation: Option<OwnedProofObservation> = None;
+    let mut attestation_diagnostics = None;
+    if let Some(request) = resolution.proof_request.clone() {
+        let source_template = source_observation
+            .as_ref()
+            .and_then(|observation| observation.message.as_deref());
+        let observed_block = source_observation
+            .as_ref()
+            .and_then(|observation| observation.block_number);
+        let query = query_status_attestation(
+            deps,
             &record,
-            &["destinationThirdPartyTx", "destinationTx"],
+            &request.transaction,
+            request.message_id,
+            source_template,
+            Some(observed_block.unwrap_or(1)),
+            now,
         );
-        if credit_evidence {
-            if let Some(tx) = third_party_tx {
-                destination_tx = Some(tx.clone());
-                submitted = SubmittedState::True;
-                step_result = BridgeStepResult::Completed;
-                next_step = BridgeNextStep::Complete;
-                if let Ok(next_record) = rebuild_with_confirmed_receive(
-                    &record,
-                    tx,
-                    BridgeTransferStatus::Completed,
-                    BridgeNextStep::Complete,
-                    now,
-                ) {
-                    let (new_revision, stored) = persist_record_if_changed(
-                        deps,
-                        current_revision,
-                        &record,
-                        next_record,
-                        now,
-                    );
-                    current_revision = new_revision;
-                    record = stored;
-                }
-                warnings.push(
-                    "message already consumed on the destination chain by a third party; verified destination credit evidence; do not resend".to_string(),
-                );
-            } else {
-                report_status = BridgeTransferStatus::ManualIntervention;
-                step_result = BridgeStepResult::Pending;
-                next_step = BridgeNextStep::ManualIntervention;
-                warnings.push(
-                    "message already consumed but destination credit evidence is missing; verify manually".to_string(),
-                );
-                error = Some(bridge_error(
-                    BridgeErrorCode::ManualIntervention,
-                    BridgeStage::Status,
-                    false,
-                    "verify the destination credit evidence manually; never resend a consumed message",
-                ));
-            }
-        } else {
-            report_status = BridgeTransferStatus::ManualIntervention;
-            step_result = BridgeStepResult::Pending;
-            next_step = BridgeNextStep::ManualIntervention;
-            warnings.push(
-                "message already consumed but destination credit evidence is missing; verify manually".to_string(),
-            );
-            error = Some(bridge_error(
-                BridgeErrorCode::ManualIntervention,
-                BridgeStage::Status,
-                false,
-                "verify the destination credit evidence manually; never resend a consumed message",
-            ));
+        attestation_diagnostics = query
+            .outcome
+            .diagnostic
+            .as_ref()
+            .and_then(|diagnostic| diagnostic.bridge_diagnostics());
+        proof_observation = Some(OwnedProofObservation {
+            state: proof_evidence_state(&query.outcome),
+            attestation: query.outcome.attestation.clone(),
+            rebound_message_id: query.rebound_message_id,
+            observed_at: query.observed_at,
+        });
+        let outcome = ResolveEvidenceTask::new().run(ResolveEvidenceInput::Status {
+            command,
+            resume,
+            record: &record,
+            source: observed_source.as_ref(),
+            proof: proof_observation
+                .as_ref()
+                .map(OwnedProofObservation::as_observed)
+                .as_ref(),
+            destination: None,
+            now,
+        });
+        resolution = status_resolution(outcome);
+        apply_status_transitions(
+            deps,
+            &mut record,
+            &mut current_revision,
+            std::mem::take(&mut resolution.record_transitions),
+        );
+        if let Some(error) = resolution.fatal_error.take() {
+            return Err(error);
+        }
+    }
+    if let Some(transaction) = resolution.destination_query.clone() {
+        let destination_state = observe_destination_tx(
+            deps,
+            record.route().destination(),
+            &transaction,
+        );
+        let outcome = ResolveEvidenceTask::new().run(ResolveEvidenceInput::Status {
+            command,
+            resume,
+            record: &record,
+            source: observed_source.as_ref(),
+            proof: proof_observation
+                .as_ref()
+                .map(OwnedProofObservation::as_observed)
+                .as_ref(),
+            destination: Some(ObservedDestinationEvidence {
+                state: destination_state,
+            }),
+            now,
+        });
+        resolution = status_resolution(outcome);
+        apply_status_transitions(
+            deps,
+            &mut record,
+            &mut current_revision,
+            std::mem::take(&mut resolution.record_transitions),
+        );
+        if let Some(error) = resolution.fatal_error.take() {
+            return Err(error);
         }
     }
 
-    // Completed transfer needs no further attestation query.
-    if record.status() == BridgeTransferStatus::Completed && error.is_none() {
-        step_result = BridgeStepResult::Completed;
-        next_step = BridgeNextStep::Complete;
-        submitted = SubmittedState::True;
-        destination_tx = record.receive().tx().cloned();
-        if destination_tx.is_none() {
-            destination_tx = chain_tx_from_last_known(
-                record.route().destination(),
-                &record,
-                &["destinationThirdPartyTx", "destinationTx"],
-            );
-        }
-        submitted = SubmittedState::True;
-    } else if !consumed
-        && (matches!(source_observation_state(&source_observation), None)
-            || matches!(
-                source_observation_state(&source_observation),
-                Some(SourceQueryState::Confirmed)
-            ))
-    {
-        if let (Some(tx), Some(message_id)) = (
-            source_tx.clone(),
-            resolved_effective_message_id(&record),
-        ) {
-            if record.burn().state() == BridgeStepState::Confirmed
-                || matches!(
-                    source_observation_state(&source_observation),
-                    Some(SourceQueryState::Confirmed)
-                )
-            {
-                let block = source_observation.as_ref().and_then(|obs| obs.block_number);
-                let source_template = source_observation
-                    .as_ref()
-                    .and_then(|observation| observation.message.as_deref());
-                let query = query_status_attestation(
-                    deps,
-                    &record,
-                    &tx,
-                    message_id,
-                    source_template,
-                    Some(block.unwrap_or(1)),
-                    now,
-                );
-                if let Some(canonical_id) = query.rebound_message_id {
-                    if let Ok(rebound) =
-                        record_with_attested_message_fact(&record, canonical_id, query.observed_at)
-                    {
-                        let (new_revision, stored) = persist_record_if_changed(
-                            deps,
-                            current_revision,
-                            &record,
-                            rebound,
-                            query.observed_at,
-                        );
-                        current_revision = new_revision;
-                        record = stored;
-                    }
-                }
-                attestation_field = query.outcome.attestation.clone();
-                attestation_diagnostics = query
-                    .outcome
-                    .diagnostic
-                    .as_ref()
-                    .and_then(|diagnostic| diagnostic.bridge_diagnostics());
-                let (status, step_next, query_error) =
-                    attestation_status_from_outcome(&query.outcome);
-                report_status = status;
-                if !consumed
-                    && matches!(
-                        source_observation_state(&source_observation),
-                        Some(SourceQueryState::Confirmed)
-                    )
-                {
-                    if let Ok(next_record) =
-                        rebuild_status_only(&record, status, step_next, query.observed_at)
-                    {
-                        let (new_revision, stored) = persist_record_if_changed(
-                            deps,
-                            current_revision,
-                            &record,
-                            next_record,
-                            query.observed_at,
-                        );
-                        current_revision = new_revision;
-                        record = stored;
-                    }
-                }
-                if !consumed {
-                    if matches!(
-                        query.outcome.result_class,
-                        IrisAttestationResultClass::Ready
-                    ) {
-                        if record.receive().state() == BridgeStepState::NotStarted {
-                            step_result = BridgeStepResult::Pending;
-                            next_step = BridgeNextStep::Receive;
-                        } else {
-                            step_result = BridgeStepResult::Simulated;
-                            next_step = BridgeNextStep::Receive;
-                        }
-                    } else {
-                        step_result = BridgeStepResult::Pending;
-                        next_step = step_next;
-                    }
-                    if query_error.is_some() {
-                        error = query_error;
-                    }
-                }
-            }
-        }
-    }
-
-    // Existing receive progress overrides generic attestation pending.
-    if record.receive().state() == BridgeStepState::SubmitUnknown {
-        if let Some(tx) = record.receive().tx().cloned() {
-            let dest = observe_destination_tx(deps, record.route().destination(), &tx);
-            match dest {
-                SourceQueryState::Confirmed => {
-                    if let Ok(next_record) = rebuild_with_confirmed_receive(
-                        &record,
-                        tx.clone(),
-                        BridgeTransferStatus::Completed,
-                        BridgeNextStep::Complete,
-                        now,
-                    ) {
-                        let (_, stored) = persist_record_if_changed(
-                            deps,
-                            current_revision,
-                            &record,
-                            next_record,
-                            now,
-                        );
-                        record = stored;
-                    }
-                    destination_tx = Some(tx);
-                    submitted = SubmittedState::True;
-                    step_result = BridgeStepResult::Completed;
-                    next_step = BridgeNextStep::Complete;
-                    report_status = BridgeTransferStatus::Completed;
-                    error = None;
-                    destination_pending_resolved = true;
-                }
-                SourceQueryState::Failed => {
-                    destination_pending_resolved = true;
-                    report_status = BridgeTransferStatus::ReceiveFailed;
-                    step_result = BridgeStepResult::Failed;
-                    next_step = BridgeNextStep::Receive;
-                    submitted = SubmittedState::True;
-                    error = Some(bridge_error(
-                        BridgeErrorCode::SimulationFailed,
-                        BridgeStage::Status,
-                        false,
-                        "the submitted destination transaction failed on-chain",
-                    ));
-                }
-                SourceQueryState::Pending => {
-                    report_status = BridgeTransferStatus::ReceiveUnknown;
-                    step_result = BridgeStepResult::Pending;
-                    next_step = BridgeNextStep::CheckStatus;
-                    submitted = SubmittedState::True;
-                    error = None;
-                    destination_pending_resolved = true;
-                }
-                SourceQueryState::Unknown => {}
-            }
-        }
-    }
-    match record.receive().state() {
-        BridgeStepState::Confirmed => {
-            step_result = BridgeStepResult::Completed;
-            submitted = SubmittedState::True;
-            next_step = BridgeNextStep::Complete;
-            destination_tx = record.receive().tx().cloned();
-        }
-        BridgeStepState::SubmitUnknown => {
-            if report_status != BridgeTransferStatus::Completed {
-                report_status = BridgeTransferStatus::ReceiveUnknown;
-            }
-            if !destination_pending_resolved && error.is_none() {
-                step_result = BridgeStepResult::Unknown;
-                submitted = SubmittedState::Unknown;
-                next_step = BridgeNextStep::CheckStatus;
-                error = Some(bridge_error(
-                    BridgeErrorCode::SubmitUnknown,
-                    BridgeStage::Receive,
-                    true,
-                    "query the destination transaction status first; never resend or re-burn",
-                ));
-            }
-        }
-        BridgeStepState::Failed | BridgeStepState::Rejected => {
-            report_status = BridgeTransferStatus::ReceiveFailed;
-            step_result = BridgeStepResult::Failed;
-            next_step = BridgeNextStep::Receive;
-        }
-        BridgeStepState::Simulated => {
-            if error.is_none() {
-                report_status = BridgeTransferStatus::ReceiveSimulated;
-                step_result = BridgeStepResult::Simulated;
-                next_step = BridgeNextStep::Receive;
-            }
-        }
-        _ => {}
-    }
-    match record.burn().state() {
-        BridgeStepState::SubmitUnknown if error.is_none() => {
-            report_status = BridgeTransferStatus::BurnUnknown;
-            step_result = BridgeStepResult::Unknown;
-            submitted = SubmittedState::Unknown;
-            next_step = BridgeNextStep::CheckStatus;
-            error = Some(bridge_error(
-                BridgeErrorCode::SubmitUnknown,
-                BridgeStage::Burn,
-                true,
-                "query the source transaction status first; never automatically re-burn",
-            ));
-        }
-        BridgeStepState::Confirmed
-            if matches!(
-                source_observation_state(&source_observation),
-                Some(SourceQueryState::Pending)
-            ) =>
-        {
-            submitted = SubmittedState::True;
-        }
-        _ => {}
-    }
-    if record.status() == BridgeTransferStatus::ManualIntervention && !approve_failed_reconciled {
-        report_status = BridgeTransferStatus::ManualIntervention;
-        next_step = BridgeNextStep::ManualIntervention;
-        if error.is_none() {
-            error = Some(bridge_error(
-                BridgeErrorCode::ManualIntervention,
-                BridgeStage::Status,
-                false,
-                "follow the manual intervention guidance; no automatic refund exists",
-            ));
-        }
-    }
-    if record.status() == BridgeTransferStatus::Completed && error.is_none() {
-        report_status = BridgeTransferStatus::Completed;
-    }
-    if resume {
-        let plan = BridgeResumePlan::from_record(&record)?;
-        next_step = plan.next_step();
-        if !plan.restored_steps().is_empty() {
-            let restored: Vec<&str> = plan
-                .restored_steps()
-                .iter()
-                .map(|step| step.as_str())
-                .collect();
-            warnings.push(format!("restored completed steps: {}", restored.join(",")));
-        }
-        if plan.action() == BridgeResumeAction::RequestReattestationOnly
-            && command == BridgeCommand::Reattest
-        {
-            warnings.push(
-                "reattest only requests a fresh Iris attestation; it never authorizes a chain operation"
-                    .to_string(),
-            );
-        }
-        if error.is_none() && plan.action() == BridgeResumeAction::Complete {
-            step_result = BridgeStepResult::Completed;
-        }
-        if error.is_none() && plan.action() == BridgeResumeAction::ManualIntervention {
-            error = Some(bridge_error(
-                BridgeErrorCode::ManualIntervention,
-                BridgeStage::Resume,
-                false,
-                "follow the manual intervention guidance; no automatic refund exists",
-            ));
-        }
-    }
-
-    let mut parts = parts_from_record(command, &record, step_result, submitted, now);
-    parts.message_id = resolved_effective_message_id(&record);
-    parts.transfer_status = report_status;
-    parts.source_tx = source_tx.take();
-    parts.destination_tx = destination_tx;
-    parts.attestation = attestation_field;
-    parts.next_step = Some(next_step);
-    parts.error = error;
-    parts.warnings = warnings;
+    let mut parts = parts_from_record(
+        command,
+        &record,
+        resolution.step_result,
+        resolution.submitted,
+        now,
+    );
+    parts.message_id = resolution.message_id;
+    parts.transfer_status = resolution.report_status;
+    parts.source_tx = resolution.source_tx;
+    parts.destination_tx = resolution.destination_tx;
+    parts.attestation = resolution.attestation;
+    parts.next_step = Some(resolution.next_step);
+    parts.error = resolution.error;
+    parts.warnings = resolution.warnings;
     parts.diagnostics = attestation_diagnostics;
     parts
         .missing
@@ -2647,7 +2251,7 @@ fn observe_destination_tx(
     deps: &BridgeDependencies<'_>,
     destination: BridgeChain,
     tx: &BridgeTransactionIdentity,
-) -> SourceQueryState {
+) -> SourceEvidenceState {
     match tx.kind() {
         BridgeTransactionKind::EvmHash(hash)
             if matches!(
@@ -2656,22 +2260,22 @@ fn observe_destination_tx(
             ) =>
         {
             let Ok((task, _)) = read_receipt_task(deps, destination) else {
-                return SourceQueryState::Unknown;
+                return SourceEvidenceState::Unknown;
             };
             let outcome = task.run(hash);
             match outcome.result {
                 Some(receipt) if receipt.status() == uniclaviger_evm::ReceiptStatus::Success => {
-                    SourceQueryState::Confirmed
+                    SourceEvidenceState::Confirmed
                 }
-                Some(_) => SourceQueryState::Failed,
+                Some(_) => SourceEvidenceState::Failed,
                 None => match outcome.error {
-                    Some(uniclaviger_evm::EvmError::ReceiptNotFound) => SourceQueryState::Pending,
+                    Some(uniclaviger_evm::EvmError::ReceiptNotFound) => SourceEvidenceState::Pending,
                     Some(uniclaviger_evm::EvmError::RateLimited)
                     | Some(uniclaviger_evm::EvmError::TimedOut)
                     | Some(uniclaviger_evm::EvmError::ConnectionFailed)
                     | Some(uniclaviger_evm::EvmError::ConnectionReset)
-                    | Some(uniclaviger_evm::EvmError::ServerError) => SourceQueryState::Pending,
-                    _ => SourceQueryState::Unknown,
+                    | Some(uniclaviger_evm::EvmError::ServerError) => SourceEvidenceState::Pending,
+                    _ => SourceEvidenceState::Unknown,
                 },
             }
         }
@@ -2679,7 +2283,7 @@ fn observe_destination_tx(
             if destination == BridgeChain::SolanaMainnetBeta =>
         {
             let Ok(config) = solana_tx_config(deps) else {
-                return SourceQueryState::Unknown;
+                return SourceEvidenceState::Unknown;
             };
             let task = TxSubmitTask::new(deps.solana_transport, &config);
             match task
@@ -2688,229 +2292,17 @@ fn observe_destination_tx(
                 .and_then(|statuses: SignatureStatuses| statuses.statuses.into_iter().next())
             {
                 Some(SignatureStatus::Confirmed { .. } | SignatureStatus::Finalized { .. }) => {
-                    SourceQueryState::Confirmed
+                    SourceEvidenceState::Confirmed
                 }
-                Some(SignatureStatus::Failed { .. }) => SourceQueryState::Failed,
+                Some(SignatureStatus::Failed { .. }) => SourceEvidenceState::Failed,
                 Some(SignatureStatus::Processed { .. } | SignatureStatus::NotFound) => {
-                    SourceQueryState::Pending
+                    SourceEvidenceState::Pending
                 }
-                _ => SourceQueryState::Unknown,
+                _ => SourceEvidenceState::Unknown,
             }
         }
-        _ => SourceQueryState::Unknown,
+        _ => SourceEvidenceState::Unknown,
     }
-}
-
-fn source_observation_state(observation: &Option<SourceObservation>) -> Option<SourceQueryState> {
-    observation.as_ref().map(|obs| match obs.state {
-        SourceQueryState::Pending => SourceQueryState::Pending,
-        SourceQueryState::Confirmed => SourceQueryState::Confirmed,
-        SourceQueryState::Failed => SourceQueryState::Failed,
-        SourceQueryState::Unknown => SourceQueryState::Unknown,
-    })
-}
-
-fn rebuild_with_confirmed_approve(
-    record: &BridgeTransferRecord,
-    tx: BridgeTransactionIdentity,
-    now: Timestamp,
-) -> Result<BridgeTransferRecord, BridgeError> {
-    let current_approve = record.approve();
-    let approve = BridgeStepRecord::with_pointer(
-        BridgeWriteStep::Approve,
-        BridgeStepState::Confirmed,
-        Some(tx),
-        current_approve.current_preview_digest(),
-        current_approve.preview_revision(),
-        current_approve.record_revision(),
-        current_approve.preview_history().to_vec(),
-    )
-    .map_err(|_| {
-        bridge_error(
-            BridgeErrorCode::InvalidInput,
-            BridgeStage::Status,
-            false,
-            "rebuild the confirmed approve step",
-        )
-    })?;
-    BridgeTransferRecord::new(
-        record.transfer_id().clone(),
-        record.route(),
-        record.source_request_id().clone(),
-        record.payer().clone(),
-        record.recipient().clone(),
-        record.amount(),
-        record.mode(),
-        record.fee_bound(),
-        BridgeTransferStatus::ApproveConfirmed,
-        BridgeNextStep::Burn,
-        record.burn_tx().cloned(),
-        record.message_id(),
-        record.verified().cloned(),
-        approve,
-        record.burn().clone(),
-        record.receive().clone(),
-        record.last_known().to_vec(),
-        now,
-    )
-    .map_err(|_| {
-        bridge_error(
-            BridgeErrorCode::InvalidInput,
-            BridgeStage::Status,
-            false,
-            "rebuild the transfer record with confirmed approve facts",
-        )
-    })
-}
-
-fn rebuild_with_confirmed_burn(
-    record: &BridgeTransferRecord,
-    tx: BridgeTransactionIdentity,
-    message_id: MessageId,
-    verified: Option<VerifiedTransferFacts>,
-    status: BridgeTransferStatus,
-    next_step: BridgeNextStep,
-    last_known: Vec<LastKnownFact>,
-    now: Timestamp,
-) -> Result<BridgeTransferRecord, BridgeError> {
-    let current_burn = record.burn();
-    let burn = BridgeStepRecord::with_pointer(
-        BridgeWriteStep::Burn,
-        BridgeStepState::Confirmed,
-        Some(tx.clone()),
-        current_burn.current_preview_digest(),
-        current_burn.preview_revision(),
-        current_burn.record_revision(),
-        current_burn.preview_history().to_vec(),
-    )
-    .map_err(|_| {
-        bridge_error(
-            BridgeErrorCode::InvalidInput,
-            BridgeStage::Status,
-            false,
-            "rebuild the confirmed burn step",
-        )
-    })?;
-    let verified = verified.or_else(|| record.verified().cloned());
-    BridgeTransferRecord::new(
-        record.transfer_id().clone(),
-        record.route(),
-        record.source_request_id().clone(),
-        record.payer().clone(),
-        record.recipient().clone(),
-        record.amount(),
-        record.mode(),
-        record.fee_bound(),
-        status,
-        next_step,
-        Some(tx),
-        Some(message_id),
-        verified,
-        record.approve().clone(),
-        burn,
-        record.receive().clone(),
-        last_known,
-        now,
-    )
-    .map_err(|_| {
-        bridge_error(
-            BridgeErrorCode::InvalidInput,
-            BridgeStage::Status,
-            false,
-            "rebuild the transfer record with confirmed burn facts",
-        )
-    })
-}
-
-fn rebuild_status_only(
-    record: &BridgeTransferRecord,
-    status: BridgeTransferStatus,
-    next_step: BridgeNextStep,
-    now: Timestamp,
-) -> Result<BridgeTransferRecord, BridgeError> {
-    BridgeTransferRecord::new(
-        record.transfer_id().clone(),
-        record.route(),
-        record.source_request_id().clone(),
-        record.payer().clone(),
-        record.recipient().clone(),
-        record.amount(),
-        record.mode(),
-        record.fee_bound(),
-        status,
-        next_step,
-        record.burn_tx().cloned(),
-        record.message_id(),
-        record.verified().cloned(),
-        record.approve().clone(),
-        record.burn().clone(),
-        record.receive().clone(),
-        record.last_known().to_vec(),
-        now,
-    )
-    .map_err(|_| {
-        bridge_error(
-            BridgeErrorCode::InvalidInput,
-            BridgeStage::Status,
-            false,
-            "rebuild the transfer record status",
-        )
-    })
-}
-
-fn rebuild_with_confirmed_receive(
-    record: &BridgeTransferRecord,
-    tx: BridgeTransactionIdentity,
-    status: BridgeTransferStatus,
-    next_step: BridgeNextStep,
-    now: Timestamp,
-) -> Result<BridgeTransferRecord, BridgeError> {
-    let current_receive = record.receive();
-    let receive = BridgeStepRecord::with_pointer(
-        BridgeWriteStep::Receive,
-        BridgeStepState::Confirmed,
-        Some(tx),
-        current_receive.current_preview_digest(),
-        current_receive.preview_revision(),
-        current_receive.record_revision(),
-        current_receive.preview_history().to_vec(),
-    )
-    .map_err(|_| {
-        bridge_error(
-            BridgeErrorCode::InvalidInput,
-            BridgeStage::Status,
-            false,
-            "rebuild the confirmed receive step",
-        )
-    })?;
-    BridgeTransferRecord::new(
-        record.transfer_id().clone(),
-        record.route(),
-        record.source_request_id().clone(),
-        record.payer().clone(),
-        record.recipient().clone(),
-        record.amount(),
-        record.mode(),
-        record.fee_bound(),
-        status,
-        next_step,
-        record.burn_tx().cloned(),
-        record.message_id(),
-        record.verified().cloned(),
-        record.approve().clone(),
-        record.burn().clone(),
-        receive,
-        record.last_known().to_vec(),
-        now,
-    )
-    .map_err(|_| {
-        bridge_error(
-            BridgeErrorCode::InvalidInput,
-            BridgeStage::Status,
-            false,
-            "rebuild the transfer record with destination completion",
-        )
-    })
 }
 
 pub(crate) fn run_read(
@@ -2944,12 +2336,12 @@ pub(crate) fn run_read(
             *fee_bound,
         ),
         BridgeCommandInput::Status { lookup, message_id } => {
-            build_status_report(BridgeCommand::Status, deps, lookup, *message_id, now, false)
+            read_status_report(BridgeCommand::Status, deps, lookup, *message_id, now, false)
         }
         BridgeCommandInput::Resume { lookup, message_id } => {
-            build_status_report(BridgeCommand::Resume, deps, lookup, *message_id, now, true)
+            read_status_report(BridgeCommand::Resume, deps, lookup, *message_id, now, true)
         }
-        BridgeCommandInput::Reattest { lookup, message_id } => build_status_report(
+        BridgeCommandInput::Reattest { lookup, message_id } => read_status_report(
             BridgeCommand::Reattest,
             deps,
             lookup,

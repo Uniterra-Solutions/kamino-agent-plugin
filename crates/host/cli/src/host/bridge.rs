@@ -1143,58 +1143,6 @@ pub(crate) fn seal_report(parts: ReportParts) -> Result<BridgeReport, BridgeErro
     })
 }
 
-pub(crate) fn record_with_attested_message_fact(
-    record: &BridgeTransferRecord,
-    message_id: MessageId,
-    now: Timestamp,
-) -> Result<BridgeTransferRecord, BridgeError> {
-    let fact = LastKnownFact::new("attestedMessageId", message_id.to_hex(), now).map_err(|_| {
-        bridge_error(
-            BridgeErrorCode::InvalidInput,
-            BridgeStage::Status,
-            false,
-            "record the canonical attested message identity",
-        )
-    })?;
-    let mut facts = record.last_known().to_vec();
-    if let Some(existing) = facts
-        .iter_mut()
-        .find(|entry| entry.key() == "attestedMessageId")
-    {
-        *existing = fact;
-    } else {
-        facts.push(fact);
-    }
-    BridgeTransferRecord::new(
-        record.transfer_id().clone(),
-        record.route(),
-        record.source_request_id().clone(),
-        record.payer().clone(),
-        record.recipient().clone(),
-        record.amount(),
-        record.mode(),
-        record.fee_bound(),
-        record.status(),
-        record.next_step(),
-        record.burn_tx().cloned(),
-        record.message_id(),
-        record.verified().cloned(),
-        record.approve().clone(),
-        record.burn().clone(),
-        record.receive().clone(),
-        facts,
-        now,
-    )
-    .map_err(|_| {
-        bridge_error(
-            BridgeErrorCode::InvalidInput,
-            BridgeStage::Status,
-            false,
-            "rebuild the transfer record with the attested message fact",
-        )
-    })
-}
-
 pub(crate) fn parts_from_record(
     command: BridgeCommand,
     record: &BridgeTransferRecord,

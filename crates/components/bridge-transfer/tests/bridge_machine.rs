@@ -14,8 +14,10 @@ use uniclaviger_component_bridge_transfer::{
     BridgeTransferTask, CheckProtocolAmountInput, CheckProtocolAmountTask, ListRoutesInput,
     ListRoutesOutcome, ListRoutesTask, PrepareRecipientFact, PrepareTransferAllowanceFact,
     PrepareTransferApproval, PrepareTransferQuoteFact, PrepareTransferRecipientInput,
-    PrepareTransferStep, PrepareTransferTask, QuoteTransferCosts, QuoteTransferFailure,
+    EvidenceExpectation, ObservedMessageEvidence, ObservedProofEvidence, PrepareTransferStep,
+    PrepareTransferTask, ProofEvidenceState, QuoteTransferCosts, QuoteTransferFailure,
     QuoteTransferInput, QuoteTransferOutcome, QuoteTransferStep, QuoteTransferTask,
+    ResolveEvidenceInput, ResolveEvidenceOutcome, ResolveEvidenceTask, ResolvedEvidence,
     SelectMessageInput, SelectMessageOutcome, SelectMessageTask, StepDigestInput, StepDigestTask,
     approve_flow, bridge_attestation_flow, bridge_step_execution_flow,
     bridge_step_simulation_flow, burn_flow, check_protocol_amount_flow, list_routes_flow,
@@ -802,6 +804,45 @@ fn every_machine_has_full_cells_and_bounded_reachable_paths() {
     );
     assert_eq!(
         select_message_flow::State::Selecting.step(select_message_flow::Event::Start),
+        None
+    );
+
+    assert_eq!(
+        bounded_walk(
+            resolve_evidence_flow::Event::ALL,
+            resolve_evidence_flow::State::Requested,
+            3,
+            &|state, event| state.step(event),
+        ),
+        resolve_evidence_flow::Event::ALL.len().pow(3)
+    );
+    for terminal in [
+        resolve_evidence_flow::State::Matched,
+        resolve_evidence_flow::State::PendingVerification,
+        resolve_evidence_flow::State::Conflicting,
+        resolve_evidence_flow::State::IdentityMismatch,
+        resolve_evidence_flow::State::InvalidAttestation,
+    ] {
+        for event in resolve_evidence_flow::Event::ALL {
+            assert_eq!(terminal.step(*event), None);
+        }
+    }
+    assert_eq!(
+        reachable_count(
+            resolve_evidence_flow::State::Requested,
+            resolve_evidence_flow::State::ALL,
+            resolve_evidence_flow::Event::ALL,
+            |state, event| state.step(event),
+        ),
+        resolve_evidence_flow::State::ALL.len()
+    );
+    assert_eq!(
+        resolve_evidence_flow::State::Requested
+            .step(resolve_evidence_flow::Event::ResolvedMatched),
+        None
+    );
+    assert_eq!(
+        resolve_evidence_flow::State::Resolving.step(resolve_evidence_flow::Event::Begin),
         None
     );
 
@@ -4447,4 +4488,138 @@ fn receive_operation_owns_intent_gate_and_reissue_report() {
     // Wrong conversion answers are contract violations, not fabricated outcomes.
     let outcome = ReceiveOutcome::Intent(intent);
     assert!(outcome.into_preview_task().is_err());
+}
+
+
+#[test]
+fn resolve_evidence_owns_record_observation_status_and_proof_answers() {
+    let task = ResolveEvidenceTask::new();
+    let route = eth_to_sol();
+    let record = burn_confirmed_record(route);
+    let matched = task.run(ResolveEvidenceInput::Record {
+        record: &record,
+        asset: asset(route),
+    });
+    let ResolveEvidenceOutcome::Matched(ResolvedEvidence::Record(resolved)) = matched else {
+        panic!("record evidence must match");
+    };
+    assert_eq!(resolved.recorded_message_id, Some(message_id(3)));
+    assert_eq!(resolved.effective_message_id, Some(message_id(3)));
+    assert_eq!(resolved.source_step, Some(BridgeWriteStep::Burn));
+    assert!(resolved.source_tx.is_some());
+    assert_eq!(resolved.payer, record.payer().clone());
+
+    let recipient = recipient(route);
+    let solana_recipient = match recipient.address() {
+        BridgeRecipientAddress::Solana(recipient) => recipient,
+        _ => unreachable!("Ethereum to Solana fixture recipient"),
+    };
+    let observed = ObservedMessageEvidence {
+        message_id: message_id(4),
+        source_domain: route.source_domain(),
+        destination_domain: route.destination_domain(),
+        asset: asset(route),
+        amount: amount(),
+        payer: payer(route),
+        mint_recipient: solana_recipient.ata().bytes(),
+        solana_recipient: Some(solana_recipient),
+    };
+    assert!(matches!(
+        task.run(ResolveEvidenceInput::Observe {
+            observed: &observed,
+            expectation: None,
+        }),
+        ResolveEvidenceOutcome::Matched(ResolvedEvidence::Message(_))
+    ));
+    let mismatch = EvidenceExpectation {
+        verified: None,
+        payer: None,
+        message_id: Some(message_id(9)),
+    };
+    assert_eq!(
+        task.run(ResolveEvidenceInput::Observe {
+            observed: &observed,
+            expectation: Some(&mismatch),
+        }),
+        ResolveEvidenceOutcome::IdentityMismatch
+    );
+    let invalid_observed = ObservedMessageEvidence {
+        solana_recipient: None,
+        ..observed.clone()
+    };
+    assert_eq!(
+        task.run(ResolveEvidenceInput::Observe {
+            observed: &invalid_observed,
+            expectation: None,
+        }),
+        ResolveEvidenceOutcome::InvalidAttestation
+    );
+
+    let now = Timestamp::from_millis(TIME);
+    let pending = task.run(ResolveEvidenceInput::Status {
+        command: BridgeCommand::Status,
+        resume: false,
+        record: &record,
+        source: None,
+        proof: None,
+        destination: None,
+        now,
+    });
+    let ResolveEvidenceOutcome::PendingVerification(ResolvedEvidence::Status(pending)) = pending
+    else {
+        panic!("missing proof observation must stay pending verification");
+    };
+    assert!(!pending.complete);
+    assert!(pending.proof_request.is_some());
+
+    let ready = ObservedProofEvidence {
+        state: ProofEvidenceState::Ready,
+        attestation: None,
+        rebound_message_id: None,
+        observed_at: now,
+    };
+    let matched_status = task.run(ResolveEvidenceInput::Status {
+        command: BridgeCommand::Status,
+        resume: false,
+        record: &record,
+        source: None,
+        proof: Some(&ready),
+        destination: None,
+        now,
+    });
+    assert!(matches!(
+        matched_status,
+        ResolveEvidenceOutcome::Matched(ResolvedEvidence::Status(resolution))
+            if resolution.complete
+                && resolution.report_status == BridgeTransferStatus::AttestationReady
+                && resolution.next_step == BridgeNextStep::Receive
+    ));
+
+    let refused = ObservedProofEvidence {
+        state: ProofEvidenceState::Refused,
+        attestation: None,
+        rebound_message_id: None,
+        observed_at: now,
+    };
+    let conflicting = task.run(ResolveEvidenceInput::Status {
+        command: BridgeCommand::Status,
+        resume: false,
+        record: &record,
+        source: None,
+        proof: Some(&refused),
+        destination: None,
+        now,
+    });
+    let ResolveEvidenceOutcome::Conflicting(ResolvedEvidence::Status(conflicting)) = conflicting
+    else {
+        panic!("refused proof must be conflicting/invalid evidence");
+    };
+    assert_eq!(
+        conflicting.error.as_ref().map(BridgeError::code),
+        Some(BridgeErrorCode::InvalidAttestation)
+    );
+    assert_eq!(
+        conflicting.report_status,
+        BridgeTransferStatus::ManualIntervention
+    );
 }
