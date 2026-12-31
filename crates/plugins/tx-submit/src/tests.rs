@@ -16,10 +16,11 @@ use uniclaviger_kernel::{IGNORE_TARGET, MachineSpec, REJECT_TARGET, validate_mac
 
 use crate::task::TxSubmitResultClass;
 use crate::{
-    CHECK_SIGNATURE_STATUS_TASK_KIND, Commitment, ReadBlockhashRequest, ReadBlockhashTask,
-    RpcHttpRequest, RpcHttpResponse, RpcTransportError, SIMULATE_TRANSACTION_TASK_KIND,
-    SUBMIT_TRANSACTION_TASK_KIND, SendOutcome, SignatureStatus, SolanaRpcTransport, TxSubmitConfig,
-    TxSubmitError, TxSubmitTask, read_blockhash_flow, tx_submit_flow,
+    CHECK_SIGNATURE_STATUS_TASK_KIND, Commitment, QuoteFeeRequest, QuoteFeeTask, QuoteRentRequest,
+    QuoteRentTask, ReadBlockhashRequest, ReadBlockhashTask, RpcHttpRequest, RpcHttpResponse,
+    RpcTransportError, SIMULATE_TRANSACTION_TASK_KIND, SUBMIT_TRANSACTION_TASK_KIND, SendOutcome,
+    SignatureStatus, SolanaRpcTransport, TxSubmitConfig, TxSubmitError, TxSubmitTask,
+    quote_fee_flow, quote_rent_flow, read_blockhash_flow, tx_submit_flow,
 };
 
 fn fixture(name: &str) -> Value {
@@ -201,8 +202,12 @@ fn non_mainnet_is_rejected_with_zero_requests_for_every_method() {
             task.resend_same_bytes(&signed).error,
             task.get_signature_statuses(&[signature]).error,
             task.get_block_height().error,
-            task.get_minimum_balance_for_rent_exemption(1032).error,
-            task.get_fee_for_message(&unsigned()).error,
+            QuoteRentTask::new(&transport, &cfg)
+                .run(&QuoteRentRequest::new(1032))
+                .error,
+            QuoteFeeTask::new(&transport, &cfg)
+                .run(&QuoteFeeRequest::new(unsigned(), None))
+                .error,
             task.get_balance(&uniclaviger_data::shapes::WalletAddress::from_bytes(
                 [7u8; 32],
             ))
@@ -804,10 +809,11 @@ fn rent_block_height_and_fee_queries_parse_answers_and_reject_failures() {
     );
     let cfg = mainnet();
     let task = TxSubmitTask::new(&transport, &cfg);
+    let rent_task = QuoteRentTask::new(&transport, &cfg);
 
-    let rent_1032 = task.get_minimum_balance_for_rent_exemption(1032);
+    let rent_1032 = rent_task.run(&QuoteRentRequest::new(1032));
     assert_eq!(
-        rent_1032.result,
+        rent_1032.rent,
         Some(crate::RentExemption {
             bytes: 1032,
             lamports: 6_960_000
@@ -818,9 +824,9 @@ fn rent_block_height_and_fee_queries_parse_answers_and_reject_failures() {
     assert_eq!(body["params"][0], 1032);
     assert_eq!(body["params"][1]["commitment"], "confirmed");
 
-    let rent_3344 = task.get_minimum_balance_for_rent_exemption(3344);
+    let rent_3344 = rent_task.run(&QuoteRentRequest::new(3344));
     assert_eq!(
-        rent_3344.result,
+        rent_3344.rent,
         Some(crate::RentExemption {
             bytes: 3344,
             lamports: 22_561_920
@@ -846,9 +852,10 @@ fn rent_block_height_and_fee_queries_parse_answers_and_reject_failures() {
     assert!(malformed_height.result.is_none());
 
     let message = unsigned();
-    let fee = task.get_fee_for_message(&message);
+    let fee_task = QuoteFeeTask::new(&transport, &cfg);
+    let fee = fee_task.run(&QuoteFeeRequest::new(message.clone(), None));
     assert_eq!(
-        fee.result,
+        fee.fee,
         Some(crate::FeeQuote {
             lamports: 5000,
             context_slot: Slot(1100)
@@ -859,26 +866,26 @@ fn rent_block_height_and_fee_queries_parse_answers_and_reject_failures() {
     assert_eq!(fee_body["params"][0], "AQIDBA==");
     assert_eq!(fee_body["params"][1]["encoding"], "base64");
 
-    let unavailable = task.get_fee_for_message(&message);
+    let unavailable = fee_task.run(&QuoteFeeRequest::new(message, None));
     assert_eq!(unavailable.result_class, TxSubmitResultClass::Failed);
     assert_eq!(unavailable.error, Some(TxSubmitError::FeeUnavailable));
-    assert!(unavailable.result.is_none());
+    assert!(unavailable.fee.is_none());
 
     let transport = ScriptedTransport::from_names(&doc, &[]);
     let cfg = mainnet();
-    let task = TxSubmitTask::new(&transport, &cfg);
-    let zero = task.get_minimum_balance_for_rent_exemption(0);
+    let rent_task = QuoteRentTask::new(&transport, &cfg);
+    let zero = rent_task.run(&QuoteRentRequest::new(0));
     assert_eq!(zero.result_class, TxSubmitResultClass::Failed);
     assert_eq!(zero.error, Some(TxSubmitError::InvalidRequest));
-    assert!(zero.result.is_none());
+    assert!(zero.rent.is_none());
     assert!(transport.requests().is_empty());
 
     let transport = ScriptedTransport::from_names(&doc, &["transport_timeout"]);
-    let task = TxSubmitTask::new(&transport, &cfg);
-    let rent_timeout = task.get_minimum_balance_for_rent_exemption(1032);
+    let rent_task = QuoteRentTask::new(&transport, &cfg);
+    let rent_timeout = rent_task.run(&QuoteRentRequest::new(1032));
     assert_eq!(rent_timeout.result_class, TxSubmitResultClass::TimedOut);
     assert_eq!(rent_timeout.error, Some(TxSubmitError::Timeout));
-    assert!(rent_timeout.result.is_none());
+    assert!(rent_timeout.rent.is_none());
 }
 
 fn declared_target<'a>(spec: &'a MachineSpec, state: &str, event: &str) -> Option<&'a str> {
@@ -1004,6 +1011,100 @@ fn task_machine_and_error_mappings_are_consistent() {
     assert_eq!(
         read_blockhash_flow::State::Finalizing.step(read_blockhash_flow::Event::ReachContextTooOld),
         Some(read_blockhash_flow::State::ContextTooOld)
+    );
+    let fee_spec = &quote_fee_flow::SPEC;
+    validate_machine(fee_spec).unwrap();
+    assert!(
+        fee_spec.open.is_empty(),
+        "quote_fee_flow must close open states with explicit reject cells"
+    );
+    for state in quote_fee_flow::State::ALL {
+        for event in quote_fee_flow::Event::ALL {
+            let declared = declared_target(fee_spec, state.name(), event.name());
+            if !fee_spec.terminal.contains(&state.name()) {
+                assert!(
+                    declared.is_some(),
+                    "missing explicit cell ({}, {})",
+                    state.name(),
+                    event.name()
+                );
+            }
+            assert_eq!(
+                state.step(*event).map(quote_fee_flow::State::name),
+                declared.and_then(declared_step),
+                "cell ({}, {}) disagrees with declaration",
+                state.name(),
+                event.name()
+            );
+            if fee_spec.terminal.contains(&state.name()) {
+                assert_eq!(
+                    state.step(*event),
+                    None,
+                    "terminal state {} must not accept {}",
+                    state.name(),
+                    event.name()
+                );
+            }
+        }
+    }
+    assert_eq!(
+        quote_fee_flow::State::Decoding.step(quote_fee_flow::Event::DecodeContextTooOld),
+        Some(quote_fee_flow::State::Finalizing)
+    );
+    assert_eq!(
+        quote_fee_flow::State::Finalizing.step(quote_fee_flow::Event::ReachContextTooOld),
+        Some(quote_fee_flow::State::ContextTooOld)
+    );
+    assert_eq!(
+        quote_fee_flow::State::Finalizing.step(quote_fee_flow::Event::ReachPreflightRejected),
+        Some(quote_fee_flow::State::PreflightRejected)
+    );
+    let rent_spec = &quote_rent_flow::SPEC;
+    validate_machine(rent_spec).unwrap();
+    assert!(
+        rent_spec.open.is_empty(),
+        "quote_rent_flow must close open states with explicit reject cells"
+    );
+    for state in quote_rent_flow::State::ALL {
+        for event in quote_rent_flow::Event::ALL {
+            let declared = declared_target(rent_spec, state.name(), event.name());
+            if !rent_spec.terminal.contains(&state.name()) {
+                assert!(
+                    declared.is_some(),
+                    "missing explicit cell ({}, {})",
+                    state.name(),
+                    event.name()
+                );
+            }
+            assert_eq!(
+                state.step(*event).map(quote_rent_flow::State::name),
+                declared.and_then(declared_step),
+                "cell ({}, {}) disagrees with declaration",
+                state.name(),
+                event.name()
+            );
+            if rent_spec.terminal.contains(&state.name()) {
+                assert_eq!(
+                    state.step(*event),
+                    None,
+                    "terminal state {} must not accept {}",
+                    state.name(),
+                    event.name()
+                );
+            }
+        }
+    }
+    assert_eq!(
+        quote_rent_flow::State::Decoding.step(quote_rent_flow::Event::DecodeContextTooOld),
+        Some(quote_rent_flow::State::Finalizing)
+    );
+    assert_eq!(
+        quote_rent_flow::State::Finalizing.step(quote_rent_flow::Event::ReachContextTooOld),
+        Some(quote_rent_flow::State::ContextTooOld)
+    );
+    assert_eq!(
+        quote_rent_flow::State::Finalizing.step(quote_rent_flow::Event::ReachPreflightRejected),
+        Some(quote_rent_flow::State::PreflightRejected)
     );
     assert_eq!(
         SIMULATE_TRANSACTION_TASK_KIND,

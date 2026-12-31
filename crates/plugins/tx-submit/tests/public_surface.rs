@@ -106,10 +106,36 @@ fn private_module_holds_no_public_declarations_and_no_sleep_or_retry_loop() {
         !lib.contains("fn get_latest_blockhash("),
         "ReadBlockhash is the sole blockhash entry; remove TxSubmitTask default context delegation"
     );
-    for removed in ["fn get_latest_blockhash(", "fn get_latest_blockhash_at("] {
+    for removed in [
+        "fn get_fee_for_message(",
+        "fn get_minimum_balance_for_rent_exemption(",
+    ] {
+        assert!(
+            !lib.contains(removed),
+            "QuoteFee/QuoteRent are the sole fee/rent entries; remove TxSubmitTask duplicate: {removed}"
+        );
+    }
+    for removed in [
+        "fn get_latest_blockhash(",
+        "fn get_latest_blockhash_at(",
+        "fn get_minimum_balance_for_rent_exemption(",
+        "fn quote_position_fee(",
+        "fn quote_position_fee_at(",
+        "fn quote_position_rent(",
+    ] {
         assert!(
             !position.contains(removed),
-            "PositionRpcTask must not keep a duplicate blockhash entry: {removed}"
+            "PositionRpcTask must not keep a duplicate quote/blockhash entry: {removed}"
+        );
+    }
+    for required in [
+        "MAX_NETWORK_FEE_LAMPORTS",
+        "MAX_RENT_LAMPORTS",
+        "fn position(",
+    ] {
+        assert!(
+            position.contains(required),
+            "position.rs must keep the original fee/rent limit usage: {required}"
         );
     }
     let task = fs::read_to_string(root.join("task.rs")).expect("read task.rs");
@@ -118,16 +144,33 @@ fn private_module_holds_no_public_declarations_and_no_sleep_or_retry_loop() {
         "pub struct ReadBlockhashTask",
         "pub struct ReadBlockhashRequest",
         "pub struct ReadBlockhashOutcome",
+        "pub quote_fee_flow",
+        "pub struct QuoteFeeTask",
+        "pub struct QuoteFeeRequest",
+        "pub struct QuoteFeeOutcome",
+        "pub quote_rent_flow",
+        "pub struct QuoteRentTask",
+        "pub struct QuoteRentRequest",
+        "pub struct QuoteRentOutcome",
     ] {
         assert!(
             task.contains(required),
-            "task.rs must declare the ReadBlockhash operation boundary: {required}"
+            "task.rs must declare the closed operation boundary: {required}"
         );
     }
     assert!(
         !rpc.contains("latest_blockhash_params_with_floor"),
         "rpc.rs must not keep the duplicate default-context blockhash builder"
     );
+    for removed in [
+        "fee_for_message_params_with_floor",
+        "fn parse_rent_exemption(",
+    ] {
+        assert!(
+            !rpc.contains(removed),
+            "rpc.rs must not keep the duplicate fee/rent helper: {removed}"
+        );
+    }
     let mut files = Vec::new();
     rust_sources(&root, &mut files);
     assert!(files.iter().any(|file| file.ends_with("src/lib.rs")));

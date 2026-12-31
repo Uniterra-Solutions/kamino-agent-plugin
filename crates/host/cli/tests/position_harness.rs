@@ -36,7 +36,8 @@ use uniclaviger_solana_tx::{
 };
 use uniclaviger_store::{LocalStore, StoreReadTask, StoreWriteTask};
 use uniclaviger_tx_submit::{
-    Commitment, ReadBlockhashRequest, ReadBlockhashTask, RpcHttpRequest as TxRequest, SendOutcome,
+    Commitment, QuoteFeeRequest, QuoteFeeTask, QuoteRentRequest, QuoteRentTask,
+    ReadBlockhashRequest, ReadBlockhashTask, RpcHttpRequest as TxRequest, SendOutcome,
     SignatureStatus, SolanaRpcTransport, TxSubmitConfig, TxSubmitTask,
 };
 
@@ -1186,12 +1187,16 @@ fn scripted_rpc_fixture_drives_read_and_tx_transports_on_single_endpoint() {
     let message = UnsignedMessage::new(message_bytes).unwrap();
     let simulation = task.simulate_transaction(&message).into_result().unwrap();
     assert_eq!(simulation, SimulationOutcome::passed(Some(12_345)));
-    let fee = task.get_fee_for_message(&message).into_result().unwrap();
+    let fee = QuoteFeeTask::new(&tx, &config)
+        .run(&QuoteFeeRequest::new(message.clone(), None))
+        .into_result()
+        .unwrap();
     assert_eq!(fee.lamports, 5_000);
     assert_eq!(fee.context_slot, Slot(FIXED_SLOT));
     assert_eq!(task.get_block_height().into_result().unwrap(), 900);
     assert_eq!(
-        task.get_minimum_balance_for_rent_exemption(1032)
+        QuoteRentTask::new(&tx, &config)
+            .run(&QuoteRentRequest::new(1032))
             .into_result()
             .unwrap()
             .lamports,

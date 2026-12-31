@@ -20,9 +20,10 @@ use uniclaviger_data::write::{
     WriteErrorCode,
 };
 use uniclaviger_tx_submit::{
-    Commitment, PositionRpcTask, ReadBlockhashRequest, ReadBlockhashTask, RpcHttpRequest,
-    RpcHttpResponse, RpcTransportError, SendOutcome, SolanaRpcTransport, TxSubmitConfig,
-    TxSubmitError, TxSubmitOutcome, TxSubmitResultClass, TxSubmitTask, WalletBalance,
+    Commitment, PositionRpcTask, QuoteFeeRequest, QuoteFeeTask, QuoteRentRequest, QuoteRentTask,
+    ReadBlockhashRequest, ReadBlockhashTask, RpcHttpRequest, RpcHttpResponse, RpcTransportError,
+    SendOutcome, SolanaRpcTransport, TxSubmitConfig, TxSubmitError, TxSubmitOutcome,
+    TxSubmitResultClass, TxSubmitTask, WalletBalance, quote_fee_flow, quote_rent_flow,
     read_blockhash_flow,
 };
 
@@ -733,11 +734,12 @@ fn fee_query_sends_message_only_and_enforces_bound() {
         ),
     ] {
         let transport = ScriptedTransport::new(vec![response]);
-        let task = PositionRpcTask::new(&transport, &cfg);
-        let outcome = task.quote_position_fee(&message);
+        let task = QuoteFeeTask::new(&transport, &cfg);
+        let outcome = task.run(&QuoteFeeRequest::position(message.clone(), None));
+        assert_eq!(outcome.terminal, quote_fee_flow::State::PreflightRejected);
         assert_eq!(outcome.result_class, class);
         assert_eq!(outcome.error, Some(error));
-        assert!(outcome.result.is_none());
+        assert!(outcome.fee.is_none());
         assert_eq!(transport.requests().len(), 1);
         let body = transport.request_json(0);
         assert_eq!(body["method"], "getFeeForMessage");
@@ -760,9 +762,12 @@ fn fee_query_sends_message_only_and_enforces_bound() {
         "context": {"slot": 1100},
         "value": 5000u64
     }))]);
-    let task = PositionRpcTask::new(&transport, &cfg);
+    let task = QuoteFeeTask::new(&transport, &cfg);
     assert_eq!(
-        task.quote_position_fee(&message).into_result().unwrap(),
+        task.run(&QuoteFeeRequest::position(message.clone(), None))
+            .into_position_result()
+            .completed()
+            .unwrap(),
         5_000
     );
     assert_eq!(transport.requests().len(), 1);
@@ -775,10 +780,14 @@ fn rent_quotes_enforce_bounds_and_validate_context_bytes() {
 
     // Negative: zero bytes is a local refusal with zero requests.
     let transport = ScriptedTransport::new(Vec::new());
-    let task = PositionRpcTask::new(&transport, &cfg);
-    let zero_bytes = task.quote_position_rent(0);
+    let task = QuoteRentTask::new(&transport, &cfg);
+    let zero_bytes = task.run(&QuoteRentRequest::position(0));
+    assert_eq!(
+        zero_bytes.terminal,
+        quote_rent_flow::State::PreflightRejected
+    );
     assert_eq!(zero_bytes.error, Some(TxSubmitError::InvalidRequest));
-    assert!(zero_bytes.result.is_none());
+    assert!(zero_bytes.rent.is_none());
     assert!(transport.requests().is_empty());
 
     for (response, class, error) in [
@@ -804,11 +813,12 @@ fn rent_quotes_enforce_bounds_and_validate_context_bytes() {
         ),
     ] {
         let transport = ScriptedTransport::new(vec![response]);
-        let task = PositionRpcTask::new(&transport, &cfg);
-        let outcome = task.quote_position_rent(1032);
+        let task = QuoteRentTask::new(&transport, &cfg);
+        let outcome = task.run(&QuoteRentRequest::position(1032));
+        assert_eq!(outcome.terminal, quote_rent_flow::State::PreflightRejected);
         assert_eq!(outcome.result_class, class);
         assert_eq!(outcome.error, Some(error));
-        assert!(outcome.result.is_none());
+        assert!(outcome.rent.is_none());
         assert_eq!(transport.requests().len(), 1);
         let body = transport.request_json(0);
         assert_eq!(body["method"], "getMinimumBalanceForRentExemption");
@@ -818,14 +828,56 @@ fn rent_quotes_enforce_bounds_and_validate_context_bytes() {
 
     // Positive: the exact 10,000,000 lamport bound is accepted per account.
     let transport = ScriptedTransport::new(vec![ok_response(json!(10_000_000u64))]);
-    let task = PositionRpcTask::new(&transport, &cfg);
+    let task = QuoteRentTask::new(&transport, &cfg);
+    let outcome = task.run(&QuoteRentRequest::position(3344));
+    assert_eq!(outcome.terminal, quote_rent_flow::State::Rent);
     assert_eq!(
-        task.quote_position_rent(3344).into_result().unwrap(),
+        outcome.into_position_result().completed().unwrap(),
         10_000_000
     );
     let body = transport.request_json(0);
     assert_eq!(body["params"][0], 3344);
     assert_eq!(transport.requests()[0].url, ENDPOINT);
+
+    // Rent with an explicit context floor keeps the bare response accepted
+    // and rejects a context-bearing response below the floor.
+    let transport = ScriptedTransport::new(vec![ok_response(json!(2_000_000u64))]);
+    let outcome = QuoteRentTask::new(&transport, &cfg).run(&QuoteRentRequest {
+        bytes: 1032,
+        min_context_slot: Some(Slot(120)),
+        max_lamports: None,
+    });
+    assert_eq!(outcome.terminal, quote_rent_flow::State::Rent);
+    assert_eq!(
+        transport.request_json(0)["params"][1]["minContextSlot"],
+        120
+    );
+
+    let transport = ScriptedTransport::new(vec![ok_response(json!({
+        "context": {"slot": 119},
+        "value": 2_000_000u64
+    }))]);
+    let early = QuoteRentTask::new(&transport, &cfg).run(&QuoteRentRequest {
+        bytes: 1032,
+        min_context_slot: Some(Slot(120)),
+        max_lamports: None,
+    });
+    assert_eq!(early.terminal, quote_rent_flow::State::ContextTooOld);
+    assert_eq!(early.result_class, TxSubmitResultClass::Malformed);
+    assert_eq!(early.error, Some(TxSubmitError::MalformedResponse));
+    assert!(early.rent.is_none());
+
+    let transport = ScriptedTransport::new(vec![ok_response(json!({
+        "context": {"slot": 120},
+        "value": 2_000_000u64
+    }))]);
+    let at_floor = QuoteRentTask::new(&transport, &cfg).run(&QuoteRentRequest {
+        bytes: 1032,
+        min_context_slot: Some(Slot(120)),
+        max_lamports: None,
+    });
+    assert_eq!(at_floor.terminal, quote_rent_flow::State::Rent);
+    assert_eq!(at_floor.into_result().unwrap().lamports, 2_000_000);
 }
 
 #[test]
@@ -1215,8 +1267,12 @@ fn non_mainnet_and_invalid_endpoints_issue_zero_requests() {
                 })
                 .error,
             task.get_balance(&wallet()).error,
-            task.quote_position_rent(1032).error,
-            task.quote_position_fee(&message).error,
+            QuoteRentTask::new(&transport, &cfg)
+                .run(&QuoteRentRequest::position(1032))
+                .error,
+            QuoteFeeTask::new(&transport, &cfg)
+                .run(&QuoteFeeRequest::position(message.clone(), None))
+                .error,
             task.get_block_height().error,
             task.simulate_position_transaction(
                 &message,
@@ -1279,11 +1335,10 @@ fn position_context_floor_is_carried_through_blockhash_fee_simulation_and_valida
             .terminal,
         read_blockhash_flow::State::ChainFailed
     );
-    assert!(
-        task.quote_position_fee_at(&message, Slot(0))
-            .failure()
-            .is_some()
-    );
+    let zero_fee = QuoteFeeTask::new(&transport, &cfg)
+        .run(&QuoteFeeRequest::position(message.clone(), Some(Slot(0))));
+    assert_eq!(zero_fee.terminal, quote_fee_flow::State::PreflightRejected);
+    assert!(zero_fee.into_position_result().failure().is_some());
     assert!(
         task.simulate_position_transaction_at(&message, digest, &before, Slot(0))
             .failure()
@@ -1355,9 +1410,13 @@ fn position_context_floor_is_carried_through_blockhash_fee_simulation_and_valida
     // Fee query with explicit floor: response below the floor is rejected.
     let fee_body = |slot: u64| ok_response(json!({"context": {"slot": slot}, "value": 5000u64}));
     let transport = ScriptedTransport::new(vec![fee_body(119)]);
-    let task = PositionRpcTask::new(&transport, &cfg);
-    let early_fee = task.quote_position_fee_at(&message, Slot(120));
-    assert_eq!(early_fee.failure().unwrap().code(), "SimulationFailed");
+    let early_fee = QuoteFeeTask::new(&transport, &cfg)
+        .run(&QuoteFeeRequest::position(message.clone(), Some(Slot(120))));
+    assert_eq!(early_fee.terminal, quote_fee_flow::State::ContextTooOld);
+    assert_eq!(
+        early_fee.into_position_result().failure().unwrap().code(),
+        "SimulationFailed"
+    );
     let fee_request = transport.request_json(0);
     assert_eq!(fee_request["method"], "getFeeForMessage");
     assert_eq!(fee_request["params"][1]["minContextSlot"], 120);
@@ -1368,13 +1427,10 @@ fn position_context_floor_is_carried_through_blockhash_fee_simulation_and_valida
     );
 
     let transport = ScriptedTransport::new(vec![fee_body(121)]);
-    let task = PositionRpcTask::new(&transport, &cfg);
-    assert_eq!(
-        task.quote_position_fee_at(&message, Slot(120))
-            .completed()
-            .unwrap(),
-        5_000
-    );
+    let fee = QuoteFeeTask::new(&transport, &cfg)
+        .run(&QuoteFeeRequest::position(message.clone(), Some(Slot(120))));
+    assert_eq!(fee.terminal, quote_fee_flow::State::Fee);
+    assert_eq!(fee.into_position_result().completed().unwrap(), 5_000);
     assert_eq!(
         transport.request_json(0)["params"][1]["minContextSlot"],
         120
@@ -1463,7 +1519,12 @@ fn position_context_floor_is_carried_through_blockhash_fee_simulation_and_valida
             .blockhash
             .is_some()
     );
-    assert!(task.quote_position_fee(&message).result.is_some());
+    assert!(
+        QuoteFeeTask::new(&transport, &cfg)
+            .run(&QuoteFeeRequest::position(message.clone(), None))
+            .fee
+            .is_some()
+    );
     assert!(
         task.simulate_position_transaction(&message, digest, &before)
             .result

@@ -1,11 +1,13 @@
 //! Solana JSON-RPC transaction-submit plugin.
 //!
-//! Wraps the single ReadBlockhash operation (`getLatestBlockhash`) and the
-//! remaining `simulateTransaction`, `sendTransaction`, `getSignatureStatuses`,
-//! `getBlockHeight`, `getMinimumBalanceForRentExemption` and `getFeeForMessage`
-//! calls behind an injected [`SolanaRpcTransport`]. The plugin is mainnet-only
-//! (other networks issue zero requests), never sleeps, retries, polls or backs
-//! off, and only sends the exact frozen `SignedTransaction` bytes it is given.
+//! Wraps the single ReadBlockhash operation (`getLatestBlockhash`), the single
+//! QuoteFee operation (`getFeeForMessage`), the single QuoteRent operation
+//! (`getMinimumBalanceForRentExemption`) and the remaining
+//! `simulateTransaction`, `sendTransaction`, `getSignatureStatuses` and
+//! `getBlockHeight` calls behind an injected [`SolanaRpcTransport`]. The plugin
+//! is mainnet-only (other networks issue zero requests), never sleeps, retries,
+//! polls or backs off, and only sends the exact frozen `SignedTransaction`
+//! bytes it is given.
 //!
 //! Wire, JSON and classification helpers stay crate private:
 //!
@@ -74,6 +76,44 @@
 //! }
 //! ```
 
+//! QuoteFee and QuoteRent each keep their handle fields private and are the
+//! only fee/rent quote entries; the old duplicate quote methods are gone:
+//!
+//! ```compile_fail
+//! use uniclaviger_tx_submit::{QuoteFeeTask, SolanaRpcTransport, TxSubmitConfig};
+//! fn main(transport: &dyn SolanaRpcTransport, config: &TxSubmitConfig) {
+//!     let _ = QuoteFeeTask { transport, config };
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_tx_submit::{QuoteRentTask, SolanaRpcTransport, TxSubmitConfig};
+//! fn main(transport: &dyn SolanaRpcTransport, config: &TxSubmitConfig) {
+//!     let _ = QuoteRentTask { transport, config };
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_tx_submit::{SolanaRpcTransport, TxSubmitConfig, TxSubmitTask};
+//! fn main(transport: &dyn SolanaRpcTransport, config: &TxSubmitConfig) {
+//!     let _ = TxSubmitTask::new(transport, config).get_fee_for_message;
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_tx_submit::{SolanaRpcTransport, TxSubmitConfig, TxSubmitTask};
+//! fn main(transport: &dyn SolanaRpcTransport, config: &TxSubmitConfig) {
+//!     let _ = TxSubmitTask::new(transport, config).get_minimum_balance_for_rent_exemption;
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_tx_submit::{PositionRpcTask, SolanaRpcTransport, TxSubmitConfig};
+//! fn main(transport: &dyn SolanaRpcTransport, config: &TxSubmitConfig) {
+//!     let _ = PositionRpcTask::new(transport, config).quote_position_fee_at;
+//! }
+//! ```
+
 use uniclaviger_component_task_contract::contracts::{
     CheckSignatureStatusTask, SimulateTransactionTask, SubmitTransactionTask, TaskContract,
     TaskKind,
@@ -96,9 +136,10 @@ pub use position::PositionRpcTask;
 pub mod task;
 
 pub use task::{
-    ReadBlockhashOutcome, ReadBlockhashRequest, ReadBlockhashTask, SimulationCallOutcome,
-    SimulationDiagnostic, TxSubmitOutcome, TxSubmitResultClass, read_blockhash_flow,
-    tx_submit_flow,
+    QuoteFeeOutcome, QuoteFeeRequest, QuoteFeeTask, QuoteRentOutcome, QuoteRentRequest,
+    QuoteRentTask, ReadBlockhashOutcome, ReadBlockhashRequest, ReadBlockhashTask,
+    SimulationCallOutcome, SimulationDiagnostic, TxSubmitOutcome, TxSubmitResultClass,
+    quote_fee_flow, quote_rent_flow, read_blockhash_flow, tx_submit_flow,
 };
 
 /// T1 task-contract kind bindings for Host wiring.
@@ -495,46 +536,6 @@ impl<'a> TxSubmitTask<'a> {
             config,
             move || Ok(("getBlockHeight", rpc::block_height_params(commitment))),
             rpc::parse_block_height,
-        )
-    }
-
-    pub fn get_minimum_balance_for_rent_exemption(
-        &self,
-        bytes: u32,
-    ) -> TxSubmitOutcome<RentExemption> {
-        let transport = self.transport;
-        let config = self.config;
-        let commitment = config.commitment();
-        rpc::call(
-            transport,
-            config,
-            move || {
-                if bytes == 0 {
-                    return Err(TxSubmitError::InvalidRequest);
-                }
-                Ok((
-                    "getMinimumBalanceForRentExemption",
-                    rpc::rent_exemption_params(bytes, commitment),
-                ))
-            },
-            move |root| rpc::parse_rent_exemption(root, bytes),
-        )
-    }
-
-    pub fn get_fee_for_message(&self, message: &UnsignedMessage) -> TxSubmitOutcome<FeeQuote> {
-        let transport = self.transport;
-        let config = self.config;
-        let commitment = config.commitment();
-        rpc::call(
-            transport,
-            config,
-            move || {
-                Ok((
-                    "getFeeForMessage",
-                    rpc::fee_for_message_params(message, commitment),
-                ))
-            },
-            rpc::parse_fee_for_message,
         )
     }
 

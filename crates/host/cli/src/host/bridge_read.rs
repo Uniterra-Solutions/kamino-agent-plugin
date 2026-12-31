@@ -27,7 +27,8 @@ use uniclaviger_solana_cctp::{ObservedSolanaAccount, SolanaCctpTask, SolanaFeeQu
 use uniclaviger_store::{BridgePreviewTask, BridgeRecordTask};
 use uniclaviger_terminal::{BridgeCommandInput, BridgeTransferLookup, ParsedBridgeCommand};
 use uniclaviger_tx_submit::{
-    Commitment, SendOutcome, SignatureStatus, SignatureStatuses, TxSubmitConfig, TxSubmitTask,
+    Commitment, QuoteFeeOutcome, QuoteRentOutcome, QuoteRentRequest, QuoteRentTask, SendOutcome,
+    SignatureStatus, SignatureStatuses, TxSubmitConfig, TxSubmitTask,
 };
 
 use super::bridge_write::verify_solana_attested_template;
@@ -136,6 +137,18 @@ impl<T> SolanaOutcomeClass for uniclaviger_tx_submit::TxSubmitOutcome<T> {
 }
 
 impl SolanaOutcomeClass for uniclaviger_tx_submit::ReadBlockhashOutcome {
+    fn result_class(&self) -> uniclaviger_tx_submit::TxSubmitResultClass {
+        self.result_class
+    }
+}
+
+impl SolanaOutcomeClass for QuoteFeeOutcome {
+    fn result_class(&self) -> uniclaviger_tx_submit::TxSubmitResultClass {
+        self.result_class
+    }
+}
+
+impl SolanaOutcomeClass for QuoteRentOutcome {
     fn result_class(&self) -> uniclaviger_tx_submit::TxSubmitResultClass {
         self.result_class
     }
@@ -537,11 +550,11 @@ pub(crate) fn solana_rent_fact(
             "Solana RPC endpoint is invalid",
         ));
     };
-    let task = TxSubmitTask::new(deps.solana_transport, &config);
+    let task = QuoteRentTask::new(deps.solana_transport, &config);
     let bytes = u32::try_from(account_bytes).unwrap_or(u32::MAX);
-    match retry_solana(deps, || task.get_minimum_balance_for_rent_exemption(bytes)) {
-        uniclaviger_tx_submit::TxSubmitOutcome {
-            result: Some(rent), ..
+    match retry_solana(deps, || task.run(&QuoteRentRequest::new(bytes))) {
+        QuoteRentOutcome {
+            rent: Some(rent), ..
         } => match SolanaRentEstimate::new(account_bytes, rent.lamports) {
             Ok(value) => Fact::Known(value),
             Err(_) => Fact::Unknown(unknown_reason(

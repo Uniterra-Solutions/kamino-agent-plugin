@@ -42,8 +42,9 @@ use uniclaviger_store::{
 };
 use uniclaviger_terminal::{BridgeCommandInput, BridgeExecutionMode, ParsedBridgeCommand};
 use uniclaviger_tx_submit::{
-    ReadBlockhashRequest, ReadBlockhashTask, SendOutcome, SignatureStatus, SignatureStatuses,
-    TxSubmitTask,
+    QuoteFeeOutcome, QuoteFeeRequest, QuoteFeeTask, QuoteRentOutcome, QuoteRentRequest,
+    QuoteRentTask, ReadBlockhashRequest, ReadBlockhashTask, SendOutcome, SignatureStatus,
+    SignatureStatuses, TxSubmitTask,
 };
 
 use super::bridge_read::{
@@ -601,11 +602,12 @@ fn solana_fee_quote(
             .map_err(|_| unsupported_stage(BridgeStage::Precheck))?,
         ),
     };
+    let rent_task = QuoteRentTask::new(deps.solana_transport, &config);
     let rent = match retry_solana(deps, || {
-        task.get_minimum_balance_for_rent_exemption(account_bytes as u32)
+        rent_task.run(&QuoteRentRequest::new(account_bytes as u32))
     }) {
-        uniclaviger_tx_submit::TxSubmitOutcome {
-            result: Some(rent), ..
+        QuoteRentOutcome {
+            rent: Some(rent), ..
         } => Fact::Known(rent.lamports),
         _ => Fact::Unknown(
             UnknownReason::new(
@@ -697,12 +699,13 @@ fn compile_burn_plan(
     let placeholder_compiled =
         planner.compile(&CctpPlan::Burn(placeholder_plan), &blockhash.blockhash)?;
     let network_fee = match retry_solana(deps, || {
-        tx_task.get_fee_for_message(placeholder_compiled.unsigned_message())
+        QuoteFeeTask::new(deps.solana_transport, &config).run(&QuoteFeeRequest::new(
+            placeholder_compiled.unsigned_message().clone(),
+            None,
+        ))
     }) {
-        uniclaviger_tx_submit::TxSubmitOutcome {
-            result: Some(fee), ..
-        } => Fact::Known(fee.lamports),
-        uniclaviger_tx_submit::TxSubmitOutcome {
+        QuoteFeeOutcome { fee: Some(fee), .. } => Fact::Known(fee.lamports),
+        QuoteFeeOutcome {
             error: Some(error), ..
         } => {
             return Err(tx_error(error, BridgeStage::Burn).into());
@@ -1166,12 +1169,13 @@ fn solana_compiled_receive(
     let placeholder_compiled =
         planner.compile(&CctpPlan::Receive(placeholder_plan), &blockhash.blockhash)?;
     let network_fee = match retry_solana(deps, || {
-        tx_task.get_fee_for_message(placeholder_compiled.unsigned_message())
+        QuoteFeeTask::new(deps.solana_transport, &config).run(&QuoteFeeRequest::new(
+            placeholder_compiled.unsigned_message().clone(),
+            None,
+        ))
     }) {
-        uniclaviger_tx_submit::TxSubmitOutcome {
-            result: Some(fee), ..
-        } => Fact::Known(fee.lamports),
-        uniclaviger_tx_submit::TxSubmitOutcome {
+        QuoteFeeOutcome { fee: Some(fee), .. } => Fact::Known(fee.lamports),
+        QuoteFeeOutcome {
             error: Some(error), ..
         } => {
             return Err(tx_error(error, BridgeStage::Receive));

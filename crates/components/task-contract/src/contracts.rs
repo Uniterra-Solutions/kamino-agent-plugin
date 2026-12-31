@@ -341,24 +341,6 @@ impl TaskContract for SimulatePositionTransactionTask {
     const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
 }
 
-/// Quotes the network fee for one exact v2 unsigned position message.
-pub struct QuotePositionFeeTask;
-impl TaskContract for QuotePositionFeeTask {
-    type Input = UnsignedMessage;
-    type Output = ProcessResult<u64>;
-    const KIND: TaskKind = TaskKind::QuotePositionFee;
-    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
-}
-
-/// Quotes rent exemption for one account byte size.
-pub struct QuotePositionRentTask;
-impl TaskContract for QuotePositionRentTask {
-    type Input = u64;
-    type Output = ProcessResult<u64>;
-    const KIND: TaskKind = TaskKind::QuotePositionRent;
-    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
-}
-
 /// Reads the current block height through the selected endpoint.
 pub struct ReadPositionBlockHeightTask;
 impl TaskContract for ReadPositionBlockHeightTask {
