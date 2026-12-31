@@ -6,16 +6,18 @@ use std::collections::BTreeMap;
 
 use base64::Engine as _;
 use uniclaviger_cctp::{
+    BindMessageInput, BindMessageOutcome, BindMessageTask, BurnMessageExpectation,
     CctpProtocolTask, CctpQuoteInput, CctpQuoteTask, IrisAttestationRequest,
     IrisAttestationResultClass,
 };
 use uniclaviger_component_bridge_transfer::{
     BridgeResumeAction, BridgeResumePlan, BridgeTransferTask, CheckProtocolAmountInput,
-    CheckProtocolAmountTask, ListRoutesInput, ListRoutesOutcome, ListRoutesTask,
-    PrepareRecipientFact, PrepareTransferAllowanceFact, PrepareTransferApproval,
-    PrepareTransferOutcome, PrepareTransferQuoteFact, PrepareTransferRecipientInput,
-    PrepareTransferStep, PrepareTransferTask, QuoteTransferCosts, QuoteTransferFailure,
-    QuoteTransferInput, QuoteTransferStep, QuoteTransferTask,
+    CheckProtocolAmountTask, EvidenceExpectation, ListRoutesInput, ListRoutesOutcome,
+    ListRoutesTask, ObservedMessageEvidence, PrepareRecipientFact, PrepareTransferAllowanceFact,
+    PrepareTransferApproval, PrepareTransferOutcome, PrepareTransferQuoteFact,
+    PrepareTransferRecipientInput, PrepareTransferStep, PrepareTransferTask, QuoteTransferCosts,
+    QuoteTransferFailure, QuoteTransferInput, QuoteTransferStep, QuoteTransferTask,
+    ResolveEvidenceInput, ResolveEvidenceOutcome, ResolveEvidenceTask, ResolvedRecordEvidence,
 };
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::contracts::ProcessResult;
@@ -34,9 +36,7 @@ use uniclaviger_rpc::{
 };
 use uniclaviger_solana_cctp::{
     AssessFeesInput, AssessFeesOutcome, AssessFeesTask, ExtractSentInput, ExtractSentOutcome,
-    ExtractSentTask, ExtractedCctpMessage, MatchEventTemplateInput, MatchEventTemplateOutcome,
-    MatchEventTemplateTask, ObservedSolanaAccount, ObservedSolanaInstruction,
-    ObservedSolanaTransaction, ParseMessageInput, ParseMessageOutcome, ParseMessageTask,
+    ExtractSentTask, ObservedSolanaAccount, ObservedSolanaInstruction, ObservedSolanaTransaction,
     ResolveRecipientInput, ResolveRecipientOutcome, ResolveRecipientTask, SolanaFeeAccount,
 };
 use uniclaviger_store::{BridgePreviewTask, BridgeRecordTask};
@@ -46,13 +46,12 @@ use uniclaviger_tx_submit::{
     SignatureStatus, SignatureStatuses, TxSubmitConfig, TxSubmitTask,
 };
 
-use super::bridge_write::verify_solana_attested_template;
 use super::{
-    BridgeDependencies, BridgeRunConfig, EvmOutcomeInfo, EvmResultOutcome,
-    IrisAttestationQuery, ReportParts, RuntimeNow, bridge_error, evm_error, from_safe_result,
-    iris_fee_facts, iris_unavailable_attestation, parts_from_record,
-    query_iris_attestation_with_wait, record_with_attested_message_fact, retry_evm_outcome,
-    retry_solana_outcome, seal_report, tx_error,
+    BridgeDependencies, BridgeRunConfig, EvmOutcomeInfo, EvmResultOutcome, IrisAttestationQuery,
+    ReportParts, RuntimeNow, bridge_error, evm_error, from_safe_result, iris_fee_facts,
+    iris_unavailable_attestation, parts_from_record, query_iris_attestation_with_wait,
+    record_with_attested_message_fact, retry_evm_outcome, retry_solana_outcome, seal_report,
+    tx_error,
 };
 
 pub(crate) const USDC_MINT: &str = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
@@ -307,9 +306,7 @@ pub(crate) fn resolve_recipient_address(
     owner: &WalletAddress,
 ) -> Result<(WalletAddress, WalletAddress), BridgeError> {
     match ResolveRecipientTask::new().run(ResolveRecipientInput::Address { owner }) {
-        ResolveRecipientOutcome::Address {
-            usdc_mint, ata, ..
-        } => Ok((usdc_mint, ata)),
+        ResolveRecipientOutcome::Address { usdc_mint, ata, .. } => Ok((usdc_mint, ata)),
         ResolveRecipientOutcome::Rejected(error) => Err(error),
         _ => Err(bridge_error(
             BridgeErrorCode::InvalidInput,
@@ -416,12 +413,7 @@ pub(crate) fn evm_native_fee(
             "EVM profile endpoint is unavailable for fee estimation",
         ));
     };
-    if evm_outcome(
-        retry_evm(deps, || verify_task.run()),
-        BridgeStage::Quote,
-    )
-    .is_err()
-    {
+    if evm_outcome(retry_evm(deps, || verify_task.run()), BridgeStage::Quote).is_err() {
         return Fact::Unknown(unknown_reason(
             UnknownReasonCode::InsufficientData,
             "EVM RPC chain id does not match the selected profile",
@@ -774,7 +766,9 @@ fn quote_command_report(
     seal_report(parts)
 }
 
-fn prepare_outcome_error(outcome: PrepareTransferOutcome) -> Result<PrepareTransferOutcome, BridgeError> {
+fn prepare_outcome_error(
+    outcome: PrepareTransferOutcome,
+) -> Result<PrepareTransferOutcome, BridgeError> {
     if let Some(error) = outcome.error.clone() {
         return Err(error);
     }
@@ -934,10 +928,7 @@ fn prepare_command_report(
             ));
         }
     };
-    let _ = evm_outcome(
-        retry_evm(deps, || verify_task.run()),
-        BridgeStage::Precheck,
-    )?;
+    let _ = evm_outcome(retry_evm(deps, || verify_task.run()), BridgeStage::Precheck)?;
     let allowance_task = read_allowance_task(deps, route.source())?;
     let allowance_fact = match retry_evm(deps, || allowance_task.run(&owner, &spender))
         .into_result()
@@ -951,21 +942,21 @@ fn prepare_command_report(
             current: observation.allowance(),
         }) {
             DecideApprovalOutcome::Skip { .. } => PrepareTransferAllowanceFact::NotRequired,
-            DecideApprovalOutcome::ExactAmount { spender, amount, .. } => {
-                PrepareTransferAllowanceFact::Required { spender, amount }
-            }
-            DecideApprovalOutcome::UnsupportedSource => PrepareTransferAllowanceFact::Unavailable(
-                evm_error(
+            DecideApprovalOutcome::ExactAmount {
+                spender, amount, ..
+            } => PrepareTransferAllowanceFact::Required { spender, amount },
+            DecideApprovalOutcome::UnsupportedSource => {
+                PrepareTransferAllowanceFact::Unavailable(evm_error(
                     uniclaviger_evm::EvmError::UnsupportedNetwork,
                     BridgeStage::Precheck,
-                ),
-            ),
-            DecideApprovalOutcome::WrongSpender => PrepareTransferAllowanceFact::Unavailable(
-                evm_error(
+                ))
+            }
+            DecideApprovalOutcome::WrongSpender => {
+                PrepareTransferAllowanceFact::Unavailable(evm_error(
                     uniclaviger_evm::EvmError::SpenderNotAllowed,
                     BridgeStage::Precheck,
-                ),
-            ),
+                ))
+            }
         },
         Err(error) => PrepareTransferAllowanceFact::Unavailable(error),
     };
@@ -1075,12 +1066,6 @@ pub(crate) fn fact_value<'a>(record: &'a BridgeTransferRecord, key: &str) -> Opt
         .map(LastKnownFact::value)
 }
 
-pub(crate) fn effective_message_id(record: &BridgeTransferRecord) -> Option<MessageId> {
-    fact_value(record, "attestedMessageId")
-        .and_then(|text| MessageId::parse_hex(text).ok())
-        .or_else(|| record.message_id())
-}
-
 pub(crate) fn tx_lookup_string(tx: &BridgeTransactionIdentity) -> Option<String> {
     match tx.kind() {
         BridgeTransactionKind::EvmHash(hash) => Some(hash.as_str().to_string()),
@@ -1109,8 +1094,8 @@ fn evm_message_candidates(
     profile: &EvmProfile,
     receipt: &uniclaviger_evm::EvmReceipt,
 ) -> Vec<(MessageId, Vec<u8>)> {
-    let ExtractBurnCandidatesOutcome::Candidates(candidates) = ExtractBurnCandidatesTask::new()
-        .run(ExtractBurnCandidatesInput { profile, receipt })
+    let ExtractBurnCandidatesOutcome::Candidates(candidates) =
+        ExtractBurnCandidatesTask::new().run(ExtractBurnCandidatesInput { profile, receipt })
     else {
         return Vec::new();
     };
@@ -1213,11 +1198,11 @@ pub(crate) fn solana_transaction_candidates(
         if !account.exists {
             continue;
         }
-        if let ExtractSentOutcome::Event(event) = ExtractSentTask::new().run(
-            ExtractSentInput::Account { account: &account },
-        ) {
-            if let Ok(message_id) =
-                MessageId::from_bytes(uniclaviger_evm::keccak256(&event.message))
+        if let ExtractSentOutcome::Event(event) =
+            ExtractSentTask::new().run(ExtractSentInput::Account { account: &account })
+        {
+            if let Some(message_id) =
+                parse_observed_message(&event.message).map(|observed| observed.message_id)
             {
                 candidates.push((message_id, event.message));
             }
@@ -1456,21 +1441,199 @@ pub(crate) fn observe_source_tx(
     }
 }
 
-fn record_verified_expected(record: &BridgeTransferRecord) -> Option<VerifiedTransferFacts> {
-    VerifiedTransferFacts::new(
-        record.route().source_domain(),
-        record.route().destination_domain(),
-        native_usdc_asset(record.route().source()),
-        record.amount(),
-        record.recipient().clone(),
-    )
-    .ok()
+pub(crate) fn resolve_record_evidence(
+    record: &BridgeTransferRecord,
+) -> Option<ResolvedRecordEvidence> {
+    let asset = native_usdc_asset(record.route().source());
+    match ResolveEvidenceTask::new().run(ResolveEvidenceInput::Record { record, asset }) {
+        ResolveEvidenceOutcome::RecordMatched(resolved) => Some(resolved),
+        _ => None,
+    }
 }
 
-fn parse_solana_message(raw: &[u8]) -> Result<ExtractedCctpMessage, BridgeError> {
-    match ParseMessageTask::new().run(ParseMessageInput { message: raw }) {
-        ParseMessageOutcome::Message(parsed) => Ok(parsed),
-        ParseMessageOutcome::Rejected(error) => Err(error),
+pub(crate) fn resolved_effective_message_id(record: &BridgeTransferRecord) -> Option<MessageId> {
+    resolve_record_evidence(record).and_then(|resolved| resolved.effective_message_id)
+}
+
+pub(crate) fn parse_observed_message(raw: &[u8]) -> Option<uniclaviger_cctp::ObservedMessage> {
+    match BindMessageTask::new().run(BindMessageInput::Observed { raw_message: raw }) {
+        BindMessageOutcome {
+            observed: Some(observed),
+            ..
+        } => Some(observed),
+        _ => None,
+    }
+}
+
+pub(crate) fn resolve_observed_message(
+    deps: &BridgeDependencies<'_>,
+    observed: &uniclaviger_cctp::ObservedMessage,
+    expected: Option<&VerifiedTransferFacts>,
+) -> Option<VerifiedTransferFacts> {
+    let destination = observed.destination_domain.chain();
+    let solana_recipient = match (destination, expected) {
+        (BridgeChain::SolanaMainnetBeta, Some(expected)) => match expected.recipient().address() {
+            BridgeRecipientAddress::Solana(recipient) => Some(recipient.clone()),
+            _ => return None,
+        },
+        (BridgeChain::SolanaMainnetBeta, None) => {
+            let ata = WalletAddress::from_bytes(observed.mint_recipient);
+            let account = read_solana_account(deps, &ata).ok()?;
+            match ResolveRecipientTask::new().run(ResolveRecipientInput::Observed {
+                expected_owner: None,
+                recipient_token_account: &account,
+                usdc_mint_account: None,
+            }) {
+                ResolveRecipientOutcome::Recipient(recipient) => Some(recipient),
+                _ => return None,
+            }
+        }
+        _ => None,
+    };
+    let evidence = ObservedMessageEvidence {
+        message_id: observed.message_id,
+        source_domain: observed.source_domain,
+        destination_domain: observed.destination_domain,
+        asset: observed.asset.clone(),
+        amount: observed.amount,
+        payer: observed.payer.clone(),
+        mint_recipient: observed.mint_recipient,
+        solana_recipient: solana_recipient.as_ref(),
+    };
+    let expectation = expected.map(|verified| EvidenceExpectation {
+        verified: Some(verified),
+        payer: None,
+        message_id: None,
+    });
+    match ResolveEvidenceTask::new().run(ResolveEvidenceInput::Observe {
+        observed: &evidence,
+        expectation: expectation.as_ref(),
+    }) {
+        ResolveEvidenceOutcome::MessageMatched(resolved) => Some(resolved.verified),
+        _ => None,
+    }
+}
+
+pub(crate) fn record_burn_expectation(
+    record: &BridgeTransferRecord,
+    expected_message_id: MessageId,
+) -> Option<(ResolvedRecordEvidence, BurnMessageExpectation)> {
+    let resolved = resolve_record_evidence(record)?;
+    let expectation = BurnMessageExpectation {
+        route: record.route(),
+        asset: resolved.verified.asset().clone(),
+        amount: resolved.verified.amount(),
+        recipient: resolved.verified.recipient().clone(),
+        expected_message_id: Some(expected_message_id),
+        expected_payer: Some(record.payer().clone()),
+    };
+    Some((resolved, expectation))
+}
+
+/// Single Host path for protocol message binding and product association of
+/// one canonical attested message against a durable transfer record. Protocol
+/// binding and source-template matching are answered only by cctp BindMessage
+/// and the product association only by bridge-transfer ResolveEvidence.
+pub(crate) fn verify_attested_message_binding(
+    record: &BridgeTransferRecord,
+    message_id: MessageId,
+    canonical_raw: &[u8],
+    source_template: Option<&[u8]>,
+) -> Result<VerifiedTransferFacts, BridgeError> {
+    let Some((resolved, expectation)) = record_burn_expectation(record, message_id) else {
+        return Err(bridge_error(
+            BridgeErrorCode::MessageMismatch,
+            BridgeStage::Status,
+            false,
+            "attested message does not bind the recorded transfer facts",
+        ));
+    };
+    let outcome = BindMessageTask::new().run(BindMessageInput::Bound {
+        raw_message: canonical_raw,
+        expectation: &expectation,
+        source_template,
+    });
+    let Some(decoded) = outcome.message else {
+        return Err(bridge_error(
+            BridgeErrorCode::MessageMismatch,
+            BridgeStage::Status,
+            false,
+            "attested message does not bind the recorded transfer facts",
+        ));
+    };
+    let solana_recipient = match decoded.recipient.address() {
+        BridgeRecipientAddress::Solana(recipient) => Some(recipient.clone()),
+        _ => None,
+    };
+    let evidence = ObservedMessageEvidence {
+        message_id: decoded.message_id,
+        source_domain: decoded.route.source_domain(),
+        destination_domain: decoded.route.destination_domain(),
+        asset: decoded.asset.clone(),
+        amount: decoded.amount,
+        payer: decoded.payer.clone(),
+        mint_recipient: decoded.mint_recipient,
+        solana_recipient: solana_recipient.as_ref(),
+    };
+    let expectation = EvidenceExpectation {
+        verified: Some(&resolved.verified),
+        payer: Some(record.payer()),
+        message_id: Some(message_id),
+    };
+    match ResolveEvidenceTask::new().run(ResolveEvidenceInput::Observe {
+        observed: &evidence,
+        expectation: Some(&expectation),
+    }) {
+        ResolveEvidenceOutcome::MessageMatched(resolved) => Ok(resolved.verified),
+        _ => Err(bridge_error(
+            BridgeErrorCode::MessageMismatch,
+            BridgeStage::Status,
+            false,
+            "attested message does not bind the recorded transfer facts",
+        )),
+    }
+}
+
+pub(crate) fn solana_event_template_for_record(
+    deps: &BridgeDependencies<'_>,
+    record: &BridgeTransferRecord,
+) -> Result<Option<Vec<u8>>, BridgeError> {
+    let Some(event_key) =
+        fact_value(record, "eventAccount").and_then(|text| WalletAddress::parse(text).ok())
+    else {
+        return Ok(None);
+    };
+    let account = read_solana_account(deps, &event_key)?;
+    if !account.exists {
+        return Err(bridge_error(
+            BridgeErrorCode::DestinationProofMissing,
+            BridgeStage::Status,
+            false,
+            "source event account is unavailable for attested message binding",
+        ));
+    }
+    if account.data.is_none() {
+        return Err(bridge_error(
+            BridgeErrorCode::DestinationProofMissing,
+            BridgeStage::Status,
+            false,
+            "source event account data is unavailable for attested message binding",
+        ));
+    }
+    match ExtractSentTask::new().run(ExtractSentInput::Account { account: &account }) {
+        ExtractSentOutcome::Event(event) => Ok(Some(event.message)),
+        ExtractSentOutcome::Rejected(error) => Err(bridge_error(
+            error.code(),
+            BridgeStage::Status,
+            false,
+            "decode the source MessageSent event account",
+        )),
+        _ => Err(bridge_error(
+            BridgeErrorCode::InvalidInput,
+            BridgeStage::Status,
+            false,
+            "decode the source MessageSent event account",
+        )),
     }
 }
 
@@ -1480,112 +1643,38 @@ fn source_verified_from_raw(
     raw: &[u8],
     expected: Option<&VerifiedTransferFacts>,
 ) -> Option<VerifiedTransferFacts> {
-    let parsed = parse_solana_message(raw).ok()?;
-    source_verified_from_parsed(deps, route, &parsed, expected)
-}
-
-fn source_verified_from_parsed(
-    deps: &BridgeDependencies<'_>,
-    route: BridgeRoute,
-    parsed: &ExtractedCctpMessage,
-    expected: Option<&VerifiedTransferFacts>,
-) -> Option<VerifiedTransferFacts> {
-    if parsed.source_domain != route.source_domain()
-        || parsed.destination_domain != route.destination_domain()
+    let observed = parse_observed_message(raw)?;
+    if observed.source_domain.chain() != route.source()
+        || observed.destination_domain.chain() != route.destination()
     {
         return None;
     }
-    let amount = UsdcAmount::new(parsed.amount_base_units).ok()?;
-    let asset = native_usdc_asset(route.source());
-    let recipient = match route.destination() {
-        BridgeChain::SolanaMainnetBeta => {
-            let ata = WalletAddress::from_bytes(parsed.mint_recipient);
-            if let Some(expected) = expected {
-                match expected.recipient().address() {
-                    BridgeRecipientAddress::Solana(recorded) if recorded.ata() == &ata => {
-                        expected.recipient().clone()
-                    }
-                    _ => return None,
-                }
-            } else {
-                let account = read_solana_account(deps, &ata).ok()?;
-                let recipient = match ResolveRecipientTask::new().run(
-                    ResolveRecipientInput::Observed {
-                        expected_owner: None,
-                        recipient_token_account: &account,
-                        usdc_mint_account: None,
-                    },
-                ) {
-                    ResolveRecipientOutcome::Recipient(recipient) => recipient,
-                    _ => return None,
-                };
-                BridgeRecipient::solana(recipient).ok()?
-            }
-        }
-        BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne => {
-            let mut address = [0u8; 20];
-            address.copy_from_slice(&parsed.mint_recipient[12..32]);
-            let address = EvmAddress::from_bytes(address).ok()?;
-            BridgeRecipient::evm(route.destination(), address).ok()?
-        }
-    };
-    let verified = VerifiedTransferFacts::new(
-        route.source_domain(),
-        route.destination_domain(),
-        asset,
-        amount,
-        recipient,
-    )
-    .ok()?;
-    if let Some(expected) = expected {
-        if expected != &verified {
-            return None;
-        }
-    }
-    Some(verified)
+    resolve_observed_message(deps, &observed, expected)
 }
 
-fn source_facts_from_parsed(
+fn source_facts_from_observed(
     deps: &BridgeDependencies<'_>,
     route: BridgeRoute,
-    raw: &[u8],
-    parsed: &ExtractedCctpMessage,
+    observed: &uniclaviger_cctp::ObservedMessage,
     tx: &BridgeTransactionIdentity,
 ) -> Option<BridgeTransferRecord> {
-    if parsed.source_domain != route.source_domain()
-        || parsed.destination_domain != route.destination_domain()
+    if observed.source_domain != route.source_domain()
+        || observed.destination_domain != route.destination_domain()
     {
         return None;
     }
-    let amount = UsdcAmount::new(parsed.amount_base_units).ok()?;
-    let mode = if parsed.min_finality_threshold == 1000 {
-        BridgeMode::Fast
-    } else {
-        BridgeMode::Standard
-    };
-    let fee_bound = UsdcFee::new(parsed.max_fee_base_units).ok()?;
+    let amount = observed.amount;
+    let mode = observed.requested_mode;
+    let fee_bound = observed.max_fee;
     if CheckProtocolAmountTask::new()
-        .check(CheckProtocolAmountInput::Terms {
-            amount,
-            fee_bound,
-        })
+        .check(CheckProtocolAmountInput::Terms { amount, fee_bound })
         .error_code
         .is_some()
     {
         return None;
     }
-    let verified = source_verified_from_parsed(deps, route, parsed, None)?;
-    let payer = match route.source() {
-        BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne => {
-            let mut address = [0u8; 20];
-            address.copy_from_slice(&parsed.message_sender[12..32]);
-            let address = EvmAddress::from_bytes(address).ok()?;
-            ChainAccountAddress::evm(route.source(), address).ok()?
-        }
-        BridgeChain::SolanaMainnetBeta => {
-            ChainAccountAddress::solana(WalletAddress::from_bytes(parsed.message_sender))
-        }
-    };
+    let verified = resolve_observed_message(deps, observed, None)?;
+    let payer = observed.payer.clone();
     let transfer_id = RuntimeNow::bridge_transfer_id(
         route,
         &payer,
@@ -1595,7 +1684,7 @@ fn source_facts_from_parsed(
         fee_bound,
     );
     let source_request_id = RuntimeNow::bridge_source_request_id("source", transfer_id.as_str());
-    let message_id = MessageId::from_bytes(uniclaviger_evm::keccak256(raw)).ok()?;
+    let message_id = observed.message_id;
     let approve_state = BridgeStepState::Skipped;
     let approve =
         BridgeStepRecord::new(BridgeWriteStep::Approve, approve_state, None, None).ok()?;
@@ -1734,7 +1823,8 @@ fn resolve_lookup(
                         && let ProcessResult::Completed(Some((revision, persisted))) =
                             BridgeRecordTask::new(&deps.store)
                                 .find_by_source_transaction(transaction, now)
-                        && effective_message_id(&persisted) == Some(requested)
+                        && resolved_effective_message_id(&persisted)
+                            == Some(requested)
                     {
                         let ids = candidates_ids(&persisted);
                         return Ok((Some(revision), persisted, ids));
@@ -1754,7 +1844,7 @@ fn resolve_lookup(
                         "selected message candidate is unavailable",
                     )
                 })?;
-            let parsed = parse_solana_message(&raw).map_err(|_| {
+            let observed = parse_observed_message(&raw).ok_or_else(|| {
                 bridge_error(
                     BridgeErrorCode::NoMatchingTransfer,
                     BridgeStage::Status,
@@ -1762,7 +1852,7 @@ fn resolve_lookup(
                     "source message is not a canonical CCTP V2 burn message",
                 )
             })?;
-            let inferred_destination = parsed.destination_domain.chain();
+            let inferred_destination = observed.destination_domain.chain();
             if let Some(expected_destination) = destination {
                 if *expected_destination != inferred_destination {
                     return Err(bridge_error(
@@ -1786,9 +1876,7 @@ fn resolve_lookup(
                     "use one of the four approved bidirectional routes",
                 ));
             }
-            if let Some(record) =
-                source_facts_from_parsed(deps, route, &raw, &parsed, transaction)
-            {
+            if let Some(record) = source_facts_from_observed(deps, route, &observed, transaction) {
                 if let Ok((revision, persisted)) =
                     load_record_by_id(deps, record.transfer_id(), now)
                 {
@@ -1814,41 +1902,6 @@ fn candidates_ids_from_selected(selected: MessageId) -> Vec<MessageId> {
     vec![selected]
 }
 
-fn verify_evm_attested_template(
-    deps: &BridgeDependencies<'_>,
-    record: &BridgeTransferRecord,
-    source_template: Option<&[u8]>,
-    message_id: MessageId,
-    canonical_raw: &[u8],
-) -> bool {
-    let Some(template) = source_template else {
-        return false;
-    };
-    let Ok(computed) = MessageId::from_bytes(uniclaviger_evm::keccak256(canonical_raw)) else {
-        return false;
-    };
-    if computed != message_id {
-        return false;
-    }
-    if MatchEventTemplateTask::new().run(MatchEventTemplateInput {
-        canonical: canonical_raw,
-        event: template,
-    }) != MatchEventTemplateOutcome::Matched
-    {
-        return false;
-    }
-    let Ok(expected) = VerifiedTransferFacts::new(
-        record.route().source_domain(),
-        record.route().destination_domain(),
-        native_usdc_asset(record.route().source()),
-        record.amount(),
-        record.recipient().clone(),
-    ) else {
-        return false;
-    };
-    source_verified_from_raw(deps, record.route(), canonical_raw, Some(&expected)).is_some()
-}
-
 fn query_status_attestation(
     deps: &BridgeDependencies<'_>,
     record: &BridgeTransferRecord,
@@ -1871,13 +1924,8 @@ fn query_status_attestation(
         transaction_hash: tx_text,
         expected_message_id: Some(message_id),
     };
-    query_iris_attestation_with_wait(
-        deps,
-        request,
-        observed_block,
-        start,
-        true,
-        |candidate| match candidate.result_class {
+    query_iris_attestation_with_wait(deps, request, observed_block, start, true, |candidate| {
+        match candidate.result_class {
             IrisAttestationResultClass::Pending => true,
             IrisAttestationResultClass::Ready
             | IrisAttestationResultClass::Expired
@@ -1886,21 +1934,30 @@ fn query_status_attestation(
                     (Some(canonical_id), Some(raw))
                         if source_chain == BridgeChain::SolanaMainnetBeta =>
                     {
-                        verify_solana_attested_template(deps, record, canonical_id, raw).is_ok()
+                        let Ok(template) = solana_event_template_for_record(deps, record) else {
+                            return false;
+                        };
+                        verify_attested_message_binding(
+                            record,
+                            canonical_id,
+                            raw,
+                            template.as_deref(),
+                        )
+                        .is_ok()
                     }
-                    (Some(canonical_id), Some(raw)) => verify_evm_attested_template(
-                        deps,
-                        record,
-                        source_template,
-                        canonical_id,
-                        raw,
-                    ),
+                    (Some(canonical_id), Some(raw)) => {
+                        let Some(template) = source_template else {
+                            return false;
+                        };
+                        verify_attested_message_binding(record, canonical_id, raw, Some(template))
+                            .is_ok()
+                    }
                     _ => false,
                 }
             }
             _ => false,
-        },
-    )
+        }
+    })
 }
 
 fn attestation_status_from_outcome(
@@ -1965,7 +2022,7 @@ fn build_status_report(
 ) -> Result<BridgeReport, BridgeError> {
     let (revision, record, candidates) = resolve_lookup(deps, lookup, requested_message_id, now)?;
     if let Some(selected) = requested_message_id {
-        if let Some(recorded) = effective_message_id(&record) {
+        if let Some(recorded) = resolved_effective_message_id(&record) {
             if recorded != selected && record.message_id() != Some(selected) {
                 return Err(bridge_error(
                     BridgeErrorCode::MessageMismatch,
@@ -2023,7 +2080,7 @@ fn build_status_report(
     let expected_source_facts = record
         .verified()
         .cloned()
-        .or_else(|| record_verified_expected(&record));
+        .or_else(|| resolve_record_evidence(&record).map(|resolved| resolved.verified));
     let source_observation = match (source_step.as_ref(), source_tx.as_ref()) {
         (Some(step), Some(tx)) => Some(observe_source_tx(
             deps,
@@ -2260,7 +2317,10 @@ fn build_status_report(
                 Some(SourceQueryState::Confirmed)
             ))
     {
-        if let (Some(tx), Some(message_id)) = (source_tx.clone(), effective_message_id(&record)) {
+        if let (Some(tx), Some(message_id)) = (
+            source_tx.clone(),
+            resolved_effective_message_id(&record),
+        ) {
             if record.burn().state() == BridgeStepState::Confirmed
                 || matches!(
                     source_observation_state(&source_observation),
@@ -2511,7 +2571,7 @@ fn build_status_report(
     }
 
     let mut parts = parts_from_record(command, &record, step_result, submitted, now);
-    parts.message_id = effective_message_id(&record);
+    parts.message_id = resolved_effective_message_id(&record);
     parts.transfer_status = report_status;
     parts.source_tx = source_tx.take();
     parts.destination_tx = destination_tx;

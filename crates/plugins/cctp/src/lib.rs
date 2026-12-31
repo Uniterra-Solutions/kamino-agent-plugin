@@ -43,14 +43,15 @@ mod quote;
 pub mod task;
 
 pub use task::{
-    BurnMessageExpectation, BurnMessageOutcome, CctpErrorCode, CctpFeeBps,
-    CctpMessageResultClass, CctpMessageTask, CctpModeInput, CctpModeOutcome, CctpModeResult,
-    CctpProtocolTask, CctpQuoteInput, CctpQuoteOutcome, CctpQuoteTask,
+    BindMessageInput, BindMessageOutcome, BindMessageResultClass, BindMessageTask,
+    BurnMessageExpectation, CctpErrorCode, CctpFeeBps, CctpModeInput, CctpModeOutcome,
+    CctpModeResult, CctpProtocolTask, CctpQuoteInput, CctpQuoteOutcome, CctpQuoteTask,
     CctpUsdcAllowance, DecodedBurnMessage, IRIS_ACCEPT_HEADER, IRIS_USER_AGENT,
     IrisAllowanceOutcome, IrisAttestationOutcome, IrisAttestationRequest,
     IrisAttestationResultClass, IrisConfig, IrisDiagnostic, IrisFailureCategory, IrisFeeOutcome,
     IrisFeeSchedule, IrisHttpRequest, IrisHttpResponse, IrisHttpTransport, IrisTransportError,
-    ProofOutcome, ReadAttestationTask, ReadFastAllowanceTask, ReadFeesTask, ResolveEndpointInput,
-    ResolveEndpointOutcome, ResolveEndpointTask, cctp_message_flow, cctp_quote_flow,
-    read_attestation_flow, read_fast_allowance_flow, read_fees_flow, resolve_endpoint_flow,
+    ObservedMessage, ProofOutcome, ReadAttestationTask, ReadFastAllowanceTask, ReadFeesTask,
+    ResolveEndpointInput, ResolveEndpointOutcome, ResolveEndpointTask, VerifyProofInput,
+    VerifyProofTask, bind_message_flow, cctp_quote_flow, read_attestation_flow,
+    read_fast_allowance_flow, read_fees_flow, resolve_endpoint_flow, verify_proof_flow,
 };

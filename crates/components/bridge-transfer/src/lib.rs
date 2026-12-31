@@ -55,7 +55,9 @@ pub use policy::{
 };
 pub use status::{
     BridgeAttestationSession, BridgeCandidateSelection, BridgeResumeAction, BridgeResumePlan,
-    bridge_attestation_flow,
+    EvidenceExpectation, ObservedMessageEvidence, ResolveEvidenceInput, ResolveEvidenceOutcome,
+    ResolveEvidenceTask, ResolvedMessageEvidence, ResolvedRecordEvidence, bridge_attestation_flow,
+    resolve_evidence_flow,
 };
 pub use task::{
     BridgeTaskRequirement, BridgeTaskStep, BridgeTransferTask, bridge_step_execution_flow,

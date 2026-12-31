@@ -19,6 +19,7 @@ use crate::digest::{BridgeStepBinding, BridgeStepPreview, verify_record_payload}
 use crate::policy::{
     BridgeExecutionAuthority, BridgeRequestMode, bridge_error, contract_violation,
 };
+use crate::status::effective_message_id;
 
 uniclaviger_kernel::machine! {
     /// Simulate-only bridge step flow. It declares no signer, claim, freeze,
@@ -434,15 +435,6 @@ struct ReportParts {
     error: Option<BridgeError>,
     warnings: Vec<String>,
     observed_at: Timestamp,
-}
-
-fn effective_message_id(record: &BridgeTransferRecord) -> Option<MessageId> {
-    record
-        .last_known()
-        .iter()
-        .find(|fact| fact.key() == "attestedMessageId")
-        .and_then(|fact| MessageId::parse_hex(fact.value()).ok())
-        .or_else(|| record.message_id())
 }
 
 fn step_chain(route: BridgeRoute, step: BridgeWriteStep) -> BridgeChain {
@@ -2837,7 +2829,6 @@ fn verify_preview_time(
         task.last_clock,
     )
 }
-
 
 /// Private inclusive measured-fee check owned by the bridge write-step task.
 fn check_measured_fee(fee_bound: UsdcFee, measured: UsdcFee) -> Result<(), BridgeError> {

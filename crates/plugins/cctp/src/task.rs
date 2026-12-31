@@ -12,9 +12,8 @@
 use std::fmt;
 
 use uniclaviger_data::bridge::{
-    BridgeChain, BridgeMode, BridgeRoute, BridgeSimulationDiagnostics,
-    CctpDomain, Fact, IrisAttestation, MessageId, NativeUsdcAsset, UnknownReason, UsdcAmount,
-    UsdcFee,
+    BridgeChain, BridgeMode, BridgeRoute, BridgeSimulationDiagnostics, CctpDomain, Fact,
+    IrisAttestation, MessageId, NativeUsdcAsset, UnknownReason, UsdcAmount, UsdcFee,
 };
 use uniclaviger_data::shapes::{SafeError, SafeErrorCode, Timestamp};
 use uniclaviger_kernel::machine;
@@ -64,8 +63,11 @@ machine! {
 }
 
 machine! {
-    /// Burn message decode and binding state machine.
-    pub cctp_message_flow {
+    /// BindMessage operation: decode one raw CCTP V2 message (or observed
+    /// source message template), check the optional source event template and
+    /// bind every protocol field to the declared expectation. Every other cell
+    /// is an explicit reject returning `None` with no self-loop.
+    pub bind_message_flow {
         initial: Accepted;
         states { Accepted, Decoding, CheckingHeader, CheckingBody, Binding, Finalizing }
         terminal {
@@ -128,6 +130,37 @@ machine! {
                 Begin, DecodeOk, DecodeFailed, HeaderOk, HeaderFailed, BodyOk,
                 BodyFailed, BindingOk, BindingFailed
             }
+        }
+    }
+}
+
+machine! {
+    /// VerifyProof operation: bind raw message bytes and expected message
+    /// identity and validate the non-empty 65-byte-multiple attestation.
+    /// Every other cell is an explicit reject returning `None` with no
+    /// self-loop.
+    pub verify_proof_flow {
+        initial: Requested;
+        states { Requested, Verifying, Finalizing }
+        terminal { Verified, Rejected }
+        events { Begin, Valid, Invalid, Finalize, ReachVerified, ReachRejected }
+        open {}
+        transitions {
+            Requested { Begin => Verifying }
+            Verifying {
+                Valid => Finalizing,
+                Invalid => Finalizing,
+            }
+            Finalizing {
+                Finalize => Finalizing,
+                ReachVerified => Verified,
+                ReachRejected => Rejected,
+            }
+        }
+        reject {
+            Requested { Valid, Invalid, Finalize, ReachVerified, ReachRejected }
+            Verifying { Begin, Finalize, ReachVerified, ReachRejected }
+            Finalizing { Begin, Valid, Invalid }
         }
     }
 }
@@ -609,6 +642,7 @@ pub struct DecodedBurnMessage {
     pub amount: UsdcAmount,
     pub recipient: uniclaviger_data::bridge::BridgeRecipient,
     pub payer: uniclaviger_data::bridge::ChainAccountAddress,
+    pub mint_recipient: [u8; 32],
     pub message_id: MessageId,
     pub expiration_block: u64,
     pub max_fee: UsdcFee,
@@ -618,43 +652,88 @@ pub struct DecodedBurnMessage {
     pub mode_result: CctpModeResult,
 }
 
-/// Burn message decode/binding result classes.
+/// Observed protocol message facts from one source message or event template.
+/// Binding these product facts to a durable transfer record belongs to the
+/// bridge-transfer ResolveEvidence operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObservedMessage {
+    pub message_id: MessageId,
+    pub source_domain: CctpDomain,
+    pub destination_domain: CctpDomain,
+    pub asset: NativeUsdcAsset,
+    pub amount: UsdcAmount,
+    pub payer: uniclaviger_data::bridge::ChainAccountAddress,
+    pub mint_recipient: [u8; 32],
+    pub max_fee: UsdcFee,
+    pub fee_executed: UsdcFee,
+    pub requested_mode: BridgeMode,
+    pub expiration_block: u64,
+}
+
+/// Declared input for the BindMessage operation. `Bound` decodes a canonical
+/// message and binds it to an explicit expectation, optionally checking the
+/// source event template placeholder relation; `Observed` decodes a source
+/// message or event template without product association.
+#[derive(Debug, Clone)]
+pub enum BindMessageInput<'a> {
+    Bound {
+        raw_message: &'a [u8],
+        expectation: &'a BurnMessageExpectation,
+        source_template: Option<&'a [u8]>,
+    },
+    Observed {
+        raw_message: &'a [u8],
+    },
+}
+
+/// BindMessage result classes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum CctpMessageResultClass {
+pub enum BindMessageResultClass {
     Accepted,
     Rejected,
 }
 
-impl CctpMessageResultClass {
-    pub fn terminal_state(self) -> cctp_message_flow::State {
+impl BindMessageResultClass {
+    pub fn terminal_state(self) -> bind_message_flow::State {
         match self {
-            Self::Accepted => cctp_message_flow::State::Decoded,
-            Self::Rejected => cctp_message_flow::State::Rejected,
+            Self::Accepted => bind_message_flow::State::Decoded,
+            Self::Rejected => bind_message_flow::State::Rejected,
         }
     }
 
-    pub fn from_terminal(state: cctp_message_flow::State) -> Option<Self> {
+    pub fn from_terminal(state: bind_message_flow::State) -> Option<Self> {
         match state {
-            cctp_message_flow::State::Decoded => Some(Self::Accepted),
-            cctp_message_flow::State::Rejected => Some(Self::Rejected),
+            bind_message_flow::State::Decoded => Some(Self::Accepted),
+            bind_message_flow::State::Rejected => Some(Self::Rejected),
             _ => None,
         }
     }
 }
 
-/// Burn message decode/binding outcome.
+/// BindMessage outcome: the bound decoded message or observed protocol facts,
+/// plus the typed refusal code on rejection.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BurnMessageOutcome {
-    pub terminal: cctp_message_flow::State,
-    pub result_class: CctpMessageResultClass,
+pub struct BindMessageOutcome {
+    pub terminal: bind_message_flow::State,
+    pub result_class: BindMessageResultClass,
     pub message: Option<DecodedBurnMessage>,
+    pub observed: Option<ObservedMessage>,
     pub error_code: Option<CctpErrorCode>,
     pub reason: Option<String>,
+}
+
+/// Declared input for the VerifyProof operation.
+#[derive(Debug, Clone)]
+pub struct VerifyProofInput<'a> {
+    pub raw_message: &'a [u8],
+    pub expected_message_id: MessageId,
+    pub attestation: &'a [u8],
 }
 
 /// Proof binding outcome for one proof against the claimed message id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProofOutcome {
+    pub terminal: verify_proof_flow::State,
     pub accepted: bool,
     pub message_id: MessageId,
     pub proof: Option<Vec<u8>>,
@@ -901,34 +980,68 @@ impl CctpQuoteTask {
     }
 }
 
-/// Burn message decode/binding and proof verification task.
+/// BindMessage operation task handle: protocol message decode, optional source
+/// event template check and declared protocol expectation binding.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct CctpMessageTask;
+pub struct BindMessageTask;
 
-impl CctpMessageTask {
+impl BindMessageTask {
     pub fn new() -> Self {
         Self
     }
 
-    pub fn decode_and_bind(
-        &self,
-        raw_message: &[u8],
-        expected: &BurnMessageExpectation,
-    ) -> BurnMessageOutcome {
-        let mut state = cctp_message_flow::State::Accepted;
-        state = advance_message(state, cctp_message_flow::Event::Begin);
-        match message::decode_and_bind(raw_message, expected) {
-            Ok(decoded) => {
-                state = advance_message(state, cctp_message_flow::Event::DecodeOk);
-                state = advance_message(state, cctp_message_flow::Event::HeaderOk);
-                state = advance_message(state, cctp_message_flow::Event::BodyOk);
-                state = advance_message(state, cctp_message_flow::Event::BindingOk);
-                state = advance_message(state, cctp_message_flow::Event::Finalize);
-                state = advance_message(state, cctp_message_flow::Event::ReachDecoded);
-                BurnMessageOutcome {
+    pub fn run(&self, input: BindMessageInput<'_>) -> BindMessageOutcome {
+        let mut state = bind_message_flow::State::Accepted;
+        state = advance_message(state, bind_message_flow::Event::Begin);
+        let decoded: Result<(Option<DecodedBurnMessage>, Option<ObservedMessage>), CctpErrorCode> =
+            match input {
+                BindMessageInput::Bound {
+                    raw_message,
+                    expectation,
+                    source_template,
+                } => {
+                    if let Some(template) = source_template
+                        && !message::message_matches_template(raw_message, template)
+                    {
+                        Err(CctpErrorCode::MessageMismatch)
+                    } else {
+                        message::decode_and_bind(raw_message, expectation)
+                            .map(|decoded| (Some(decoded), None))
+                    }
+                }
+                BindMessageInput::Observed { raw_message } => message::decode_observed(raw_message)
+                    .map(|parsed| {
+                        (
+                            None,
+                            Some(ObservedMessage {
+                                message_id: parsed.message_id,
+                                source_domain: parsed.source_domain,
+                                destination_domain: parsed.destination_domain,
+                                asset: parsed.asset,
+                                amount: parsed.amount,
+                                payer: parsed.payer,
+                                mint_recipient: parsed.mint_recipient,
+                                max_fee: parsed.max_fee,
+                                fee_executed: parsed.fee_executed,
+                                requested_mode: parsed.requested_mode,
+                                expiration_block: parsed.expiration_block,
+                            }),
+                        )
+                    }),
+            };
+        match decoded {
+            Ok((decoded_message, observed)) => {
+                state = advance_message(state, bind_message_flow::Event::DecodeOk);
+                state = advance_message(state, bind_message_flow::Event::HeaderOk);
+                state = advance_message(state, bind_message_flow::Event::BodyOk);
+                state = advance_message(state, bind_message_flow::Event::BindingOk);
+                state = advance_message(state, bind_message_flow::Event::Finalize);
+                state = advance_message(state, bind_message_flow::Event::ReachDecoded);
+                BindMessageOutcome {
                     terminal: state,
-                    result_class: CctpMessageResultClass::Accepted,
-                    message: Some(decoded),
+                    result_class: BindMessageResultClass::Accepted,
+                    message: decoded_message,
+                    observed,
                     error_code: None,
                     reason: None,
                 }
@@ -940,49 +1053,94 @@ impl CctpMessageTask {
                     | CctpErrorCode::UnsupportedHookData
                     | CctpErrorCode::InvalidHex
                     | CctpErrorCode::InvalidInput => {
-                        state = advance_message(state, cctp_message_flow::Event::DecodeFailed);
+                        state = advance_message(state, bind_message_flow::Event::DecodeFailed);
                     }
                     CctpErrorCode::WrongDomain
                     | CctpErrorCode::UnexpectedSender
                     | CctpErrorCode::WrongAsset => {
-                        state = advance_message(state, cctp_message_flow::Event::DecodeOk);
-                        state = advance_message(state, cctp_message_flow::Event::HeaderFailed);
+                        state = advance_message(state, bind_message_flow::Event::DecodeOk);
+                        state = advance_message(state, bind_message_flow::Event::HeaderFailed);
                     }
                     CctpErrorCode::WrongRecipient
                     | CctpErrorCode::AmountMismatch
                     | CctpErrorCode::InvalidFee
                     | CctpErrorCode::NetNotPositive => {
-                        state = advance_message(state, cctp_message_flow::Event::DecodeOk);
-                        state = advance_message(state, cctp_message_flow::Event::HeaderOk);
-                        state = advance_message(state, cctp_message_flow::Event::BodyFailed);
+                        state = advance_message(state, bind_message_flow::Event::DecodeOk);
+                        state = advance_message(state, bind_message_flow::Event::HeaderOk);
+                        state = advance_message(state, bind_message_flow::Event::BodyFailed);
                     }
                     _ => {
-                        state = advance_message(state, cctp_message_flow::Event::DecodeOk);
-                        state = advance_message(state, cctp_message_flow::Event::HeaderOk);
-                        state = advance_message(state, cctp_message_flow::Event::BodyOk);
-                        state = advance_message(state, cctp_message_flow::Event::BindingFailed);
+                        state = advance_message(state, bind_message_flow::Event::DecodeOk);
+                        state = advance_message(state, bind_message_flow::Event::HeaderOk);
+                        state = advance_message(state, bind_message_flow::Event::BodyOk);
+                        state = advance_message(state, bind_message_flow::Event::BindingFailed);
                     }
                 }
-                state = advance_message(state, cctp_message_flow::Event::Finalize);
-                state = advance_message(state, cctp_message_flow::Event::ReachRejected);
-                BurnMessageOutcome {
+                state = advance_message(state, bind_message_flow::Event::Finalize);
+                state = advance_message(state, bind_message_flow::Event::ReachRejected);
+                BindMessageOutcome {
                     terminal: state,
-                    result_class: CctpMessageResultClass::Rejected,
+                    result_class: BindMessageResultClass::Rejected,
                     message: None,
+                    observed: None,
                     error_code: Some(code),
                     reason: Some(code.as_str().to_string()),
                 }
             }
         }
     }
+}
 
-    pub fn verify_proof(
-        &self,
-        raw_message: &[u8],
-        expected_message_id: MessageId,
-        attestation: &[u8],
-    ) -> ProofOutcome {
-        message::verify_proof(raw_message, expected_message_id, attestation)
+/// VerifyProof operation task handle: bind raw message bytes and expected
+/// message identity and validate the attestation byte length.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct VerifyProofTask;
+
+impl VerifyProofTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn run(&self, input: VerifyProofInput<'_>) -> ProofOutcome {
+        let mut state = verify_proof_flow::State::Requested
+            .step(verify_proof_flow::Event::Begin)
+            .expect("verify_proof_flow accepts Begin from Requested");
+        let outcome = message::verify_proof(
+            input.raw_message,
+            input.expected_message_id,
+            input.attestation,
+        );
+        let event = if outcome.accepted {
+            verify_proof_flow::Event::Valid
+        } else {
+            verify_proof_flow::Event::Invalid
+        };
+        state = state
+            .step(event)
+            .expect("verify_proof_flow declares verified or rejected");
+        state = state
+            .step(verify_proof_flow::Event::Finalize)
+            .expect("verify_proof_flow accepts Finalize from Finalizing");
+        let reach = if outcome.accepted {
+            verify_proof_flow::Event::ReachVerified
+        } else {
+            verify_proof_flow::Event::ReachRejected
+        };
+        let terminal = state
+            .step(reach)
+            .expect("verify_proof_flow reaches its terminal state");
+        debug_assert_eq!(
+            terminal,
+            if outcome.accepted {
+                verify_proof_flow::State::Verified
+            } else {
+                verify_proof_flow::State::Rejected
+            }
+        );
+        ProofOutcome {
+            terminal,
+            ..outcome
+        }
     }
 }
 
@@ -1162,21 +1320,21 @@ fn drive_quote_flow(class: quote::QuoteTermsClass) -> cctp_quote_flow::State {
 }
 
 fn advance_message(
-    state: cctp_message_flow::State,
-    event: cctp_message_flow::Event,
-) -> cctp_message_flow::State {
+    state: bind_message_flow::State,
+    event: bind_message_flow::Event,
+) -> bind_message_flow::State {
     state
         .step(event)
-        .unwrap_or_else(|| panic!("cctp_message_flow has no cell from {state:?} on {event:?}"))
+        .unwrap_or_else(|| panic!("bind_message_flow has no cell from {state:?} on {event:?}"))
 }
 
 fn advance_resolve(
     state: resolve_endpoint_flow::State,
     event: resolve_endpoint_flow::Event,
 ) -> resolve_endpoint_flow::State {
-    state.step(event).unwrap_or_else(|| {
-        panic!("resolve_endpoint_flow has no cell from {state:?} on {event:?}")
-    })
+    state
+        .step(event)
+        .unwrap_or_else(|| panic!("resolve_endpoint_flow has no cell from {state:?} on {event:?}"))
 }
 
 fn drive_read_fees(class: iris::FeesClass) -> read_fees_flow::State {
@@ -1249,9 +1407,9 @@ fn drive_read_attestation(class: iris::AttestationClass) -> read_attestation_flo
         C::Unavailable => (Event::ReachUnavailable, State::Unavailable),
         C::Refused => (Event::ReachRefused, State::Refused),
     };
-    let terminal = state.step(reach).unwrap_or_else(|| {
-        panic!("read_attestation_flow has no cell from {state:?} on {reach:?}")
-    });
+    let terminal = state
+        .step(reach)
+        .unwrap_or_else(|| panic!("read_attestation_flow has no cell from {state:?} on {reach:?}"));
     debug_assert_eq!(terminal, expected);
     terminal
 }

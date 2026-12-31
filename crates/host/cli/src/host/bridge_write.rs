@@ -8,7 +8,8 @@
 //! only performs injected I/O and passes typed answers back.
 
 use uniclaviger_cctp::{
-    BurnMessageExpectation, CctpMessageTask, IrisAttestationRequest, IrisAttestationResultClass,
+    BindMessageInput, BindMessageTask, IrisAttestationRequest, IrisAttestationResultClass,
+    VerifyProofInput, VerifyProofTask,
 };
 use uniclaviger_component_bridge_transfer::{
     BridgeExecutionAuthority, BridgeRequestMode, BridgeResumePlan, BridgeTaskRequirement,
@@ -39,9 +40,8 @@ use uniclaviger_solana_cctp::{
     AssembleReceiveOutcome, AssembleReceiveTask, AssessFeesInput, AssessFeesOutcome,
     AssessFeesTask, BurnPlanRequest, CctpPlan, CctpSignerSignature, CompileInput, CompileOutcome,
     CompileTask, CompiledCctpTransaction, ExtractSentInput, ExtractSentOutcome, ExtractSentTask,
-    MatchEventTemplateInput, MatchEventTemplateOutcome, MatchEventTemplateTask, PlanBurnInput,
-    PlanBurnOutcome, PlanBurnTask, PlanReceiveInput, PlanReceiveOutcome, PlanReceiveTask,
-    ReceivePlanRequest, SolanaCctpTask, SolanaFeeAccount, SolanaFeeQuote,
+    PlanBurnInput, PlanBurnOutcome, PlanBurnTask, PlanReceiveInput, PlanReceiveOutcome,
+    PlanReceiveTask, ReceivePlanRequest, SolanaCctpTask, SolanaFeeAccount, SolanaFeeQuote,
 };
 use uniclaviger_store::{
     BridgePreviewOutcome, BridgePreviewSignatureStage, BridgePreviewTask, BridgeRecordTask,
@@ -54,11 +54,13 @@ use uniclaviger_tx_submit::{
 };
 
 use super::bridge_read::{
-    MESSAGE_TRANSMITTER_PROGRAM, TOKEN_MESSENGER_PROGRAM, USDC_MINT, effective_message_id,
-    estimate_gas_task, evm_task, fact_value, load_record_by_id, native_usdc_asset, persist_record,
-    read_allowance_task, read_evm_transaction_nonce, read_fee_quote_task, read_nonce_task,
-    read_receipt_task, read_solana_account, read_solana_recipient, recipient_from_input,
-    resolve_recipient_address, retry_evm, retry_solana, solana_tx_config, verify_network_task,
+    MESSAGE_TRANSMITTER_PROGRAM, TOKEN_MESSENGER_PROGRAM, USDC_MINT, estimate_gas_task, evm_task,
+    fact_value, load_record_by_id, parse_observed_message, persist_record, read_allowance_task,
+    read_evm_transaction_nonce, read_fee_quote_task, read_nonce_task, read_receipt_task,
+    read_solana_account, read_solana_recipient, recipient_from_input, record_burn_expectation,
+    resolve_observed_message, resolve_recipient_address, resolve_record_evidence,
+    resolved_effective_message_id, retry_evm, retry_solana, solana_tx_config,
+    verify_attested_message_binding, verify_network_task,
 };
 use super::{
     BridgeDependencies, EvmOutcomeInfo, EvmResultOutcome, ReportParts, RuntimeNow, bridge_error,
@@ -838,45 +840,6 @@ fn receive_invalid_attestation(message: &'static str) -> BridgeError {
     )
 }
 
-fn verify_receive_message_template(
-    record: &BridgeTransferRecord,
-    source_template: &[u8],
-    message_id: MessageId,
-    raw_message: &[u8],
-) -> Result<(), BridgeError> {
-    let computed = MessageId::from_bytes(uniclaviger_evm::keccak256(raw_message))
-        .map_err(|_| receive_invalid_attestation("attested message identity is invalid"))?;
-    if computed != message_id {
-        return Err(receive_invalid_attestation(
-            "attested message identity does not match the attested message bytes",
-        ));
-    }
-    if MatchEventTemplateTask::new().run(MatchEventTemplateInput {
-        canonical: raw_message,
-        event: source_template,
-    }) != MatchEventTemplateOutcome::Matched
-    {
-        return Err(receive_invalid_attestation(
-            "attested message does not match the source event template",
-        ));
-    }
-    let expected = BurnMessageExpectation {
-        route: record.route(),
-        asset: native_usdc_asset(record.route().source()),
-        amount: record.amount(),
-        recipient: record.recipient().clone(),
-        expected_message_id: Some(message_id),
-        expected_payer: Some(record.payer().clone()),
-    };
-    let decoded = CctpMessageTask::new().decode_and_bind(raw_message, &expected);
-    if decoded.message.is_none() {
-        return Err(receive_invalid_attestation(
-            "attested message does not bind the recorded transfer facts",
-        ));
-    }
-    Ok(())
-}
-
 fn receive_proof_payload(
     deps: &BridgeDependencies<'_>,
     record: &BridgeTransferRecord,
@@ -979,8 +942,9 @@ fn receive_proof_payload(
             )));
         }
     };
-    let template_id = MessageId::from_bytes(uniclaviger_evm::keccak256(&source_template))
-        .map_err(|_| receive_invalid_attestation("source message identity is invalid"))?;
+    let template_id = parse_observed_message(&source_template)
+        .map(|observed| observed.message_id)
+        .ok_or_else(|| receive_invalid_attestation("source message identity is invalid"))?;
     if record.route().source() != BridgeChain::SolanaMainnetBeta
         && template_id != recorded_message_id
     {
@@ -1014,7 +978,8 @@ fn receive_proof_payload(
             | IrisAttestationResultClass::FastExpired => {
                 match (candidate.message_id, candidate.raw_message.as_deref()) {
                     (Some(id), Some(raw)) => {
-                        verify_receive_message_template(record, &source_template, id, raw).is_ok()
+                        verify_attested_message_binding(record, id, raw, Some(&source_template))
+                            .is_ok()
                     }
                     _ => false,
                 }
@@ -1087,24 +1052,41 @@ fn receive_proof_payload(
             "Iris returned no attested message bytes for the receive proof",
         ))
     })?;
-    verify_receive_message_template(record, &source_template, canonical_message_id, &raw_message)
-        .map_err(fail)?;
+    verify_attested_message_binding(
+        record,
+        canonical_message_id,
+        &raw_message,
+        Some(&source_template),
+    )
+    .map_err(|_| {
+        fail(receive_invalid_attestation(
+            "attested message does not bind the recorded transfer facts",
+        ))
+    })?;
     let message_id = canonical_message_id;
-    let proof = CctpMessageTask::new().verify_proof(&raw_message, message_id, &attestation);
+    let proof = VerifyProofTask::new().run(VerifyProofInput {
+        raw_message: &raw_message,
+        expected_message_id: message_id,
+        attestation: &attestation,
+    });
     if !proof.accepted {
         return Err(SimulationFailure::from(receive_invalid_attestation(
             "attestation proof does not bind the exact message identity",
         )));
     }
-    let expected = BurnMessageExpectation {
-        route: record.route(),
-        asset: native_usdc_asset(record.route().source()),
-        amount: record.amount(),
-        recipient: record.recipient().clone(),
-        expected_message_id: Some(message_id),
-        expected_payer: Some(record.payer().clone()),
+    let Some((_, expected)) = record_burn_expectation(record, message_id) else {
+        return Err(SimulationFailure::from(bridge_error(
+            BridgeErrorCode::MessageMismatch,
+            BridgeStage::Receive,
+            false,
+            "source burn message does not bind the recorded transfer facts",
+        )));
     };
-    let decoded = CctpMessageTask::new().decode_and_bind(&raw_message, &expected);
+    let decoded = BindMessageTask::new().run(BindMessageInput::Bound {
+        raw_message: &raw_message,
+        expectation: &expected,
+        source_template: None,
+    });
     if decoded.message.is_none() {
         return Err(SimulationFailure::from(bridge_error(
             BridgeErrorCode::MessageMismatch,
@@ -2249,124 +2231,10 @@ fn solana_confirmed_burn_facts(
         ExtractSentOutcome::Event(event) => event,
         _ => return None,
     };
-    let raw = event.message;
-    let message_id = MessageId::from_bytes(uniclaviger_evm::keccak256(&raw)).ok()?;
-    let amount = UsdcAmount::new(event.parsed.amount_base_units).ok()?;
-    let verified = VerifiedTransferFacts::new(
-        record.route().source_domain(),
-        record.route().destination_domain(),
-        native_usdc_asset(record.route().source()),
-        amount,
-        record.recipient().clone(),
-    )
-    .ok()?;
-    if verified != record_verified_expected(record) {
-        return None;
-    }
-    Some((message_id, verified))
-}
-
-fn record_verified_expected(record: &BridgeTransferRecord) -> VerifiedTransferFacts {
-    VerifiedTransferFacts::new(
-        record.route().source_domain(),
-        record.route().destination_domain(),
-        native_usdc_asset(record.route().source()),
-        record.amount(),
-        record.recipient().clone(),
-    )
-    .expect("record facts are checked")
-}
-
-pub(crate) fn verify_solana_attested_template(
-    deps: &BridgeDependencies<'_>,
-    record: &BridgeTransferRecord,
-    message_id: MessageId,
-    canonical_raw: &[u8],
-) -> Result<(), BridgeError> {
-    let computed = MessageId::from_bytes(uniclaviger_evm::keccak256(canonical_raw))
-        .map_err(|_| unsupported_stage(BridgeStage::Status))?;
-    if computed != message_id {
-        return Err(bridge_error(
-            BridgeErrorCode::MessageMismatch,
-            BridgeStage::Status,
-            false,
-            "attested message identity does not match the attested message bytes",
-        ));
-    }
-    let expectation = BurnMessageExpectation {
-        route: record.route(),
-        asset: native_usdc_asset(record.route().source()),
-        amount: record.amount(),
-        recipient: record.recipient().clone(),
-        expected_message_id: Some(message_id),
-        expected_payer: Some(record.payer().clone()),
-    };
-    let decoded = CctpMessageTask::new().decode_and_bind(canonical_raw, &expectation);
-    if decoded.message.is_none() {
-        return Err(bridge_error(
-            BridgeErrorCode::MessageMismatch,
-            BridgeStage::Status,
-            false,
-            "attested message does not bind the recorded transfer facts",
-        ));
-    }
-    let Some(event_key) =
-        fact_value(record, "eventAccount").and_then(|text| WalletAddress::parse(text).ok())
-    else {
-        // A record reconstructed from a source transaction can bind the
-        // canonical attested message directly to all route/amount/recipient/
-        // payer facts without a retained event-account fact.
-        return Ok(());
-    };
-    let account = read_solana_account(deps, &event_key)?;
-    if !account.exists {
-        return Err(bridge_error(
-            BridgeErrorCode::DestinationProofMissing,
-            BridgeStage::Status,
-            false,
-            "source event account is unavailable for attested message binding",
-        ));
-    }
-    if account.data.is_none() {
-        return Err(bridge_error(
-            BridgeErrorCode::DestinationProofMissing,
-            BridgeStage::Status,
-            false,
-            "source event account data is unavailable for attested message binding",
-        ));
-    }
-    let event = match ExtractSentTask::new().run(ExtractSentInput::Account { account: &account }) {
-        ExtractSentOutcome::Event(event) => event,
-        ExtractSentOutcome::Rejected(error) => {
-            return Err(bridge_error(
-                error.code(),
-                BridgeStage::Status,
-                false,
-                "decode the source MessageSent event account",
-            ));
-        }
-        _ => {
-            return Err(bridge_error(
-                BridgeErrorCode::InvalidInput,
-                BridgeStage::Status,
-                false,
-                "decode the source MessageSent event account",
-            ));
-        }
-    };
-    if MatchEventTemplateTask::new().run(MatchEventTemplateInput {
-        canonical: canonical_raw,
-        event: &event.message,
-    }) != MatchEventTemplateOutcome::Matched
-    {
-        return Err(bridge_error(
-            BridgeErrorCode::MessageMismatch,
-            BridgeStage::Status,
-            false,
-            "attested message does not match the source event message template",
-        ));
-    }
-    Ok(())
+    let observed = parse_observed_message(&event.message)?;
+    let expected = resolve_record_evidence(record)?.verified;
+    let verified = resolve_observed_message(deps, &observed, Some(&expected))?;
+    Some((observed.message_id, verified))
 }
 
 fn evm_confirmed_burn_facts(
@@ -2379,18 +2247,28 @@ fn evm_confirmed_burn_facts(
         .into_result()
         .map_err(|error| evm_error(error, BridgeStage::Submit))?;
     let raw = event.message().to_vec();
-    let message_id = MessageId::from_bytes(uniclaviger_evm::keccak256(&raw))
-        .map_err(|_| unsupported_stage(BridgeStage::Submit))?;
-    let expected = record_verified_expected(record);
-    let expectation = BurnMessageExpectation {
-        route: record.route(),
-        asset: native_usdc_asset(record.route().source()),
-        amount: record.amount(),
-        recipient: record.recipient().clone(),
-        expected_message_id: Some(message_id),
-        expected_payer: Some(record.payer().clone()),
+    let observed = parse_observed_message(&raw).ok_or_else(|| {
+        bridge_error(
+            BridgeErrorCode::MessageMismatch,
+            BridgeStage::Submit,
+            false,
+            "source burn event does not bind the confirmed transfer fields",
+        )
+    })?;
+    let message_id = observed.message_id;
+    let Some((expected, expectation)) = record_burn_expectation(record, message_id) else {
+        return Err(bridge_error(
+            BridgeErrorCode::MessageMismatch,
+            BridgeStage::Submit,
+            false,
+            "source burn event does not bind the confirmed transfer fields",
+        ));
     };
-    let decoded = CctpMessageTask::new().decode_and_bind(&raw, &expectation);
+    let decoded = BindMessageTask::new().run(BindMessageInput::Bound {
+        raw_message: &raw,
+        expectation: &expectation,
+        source_template: None,
+    });
     if decoded.message.is_none() {
         return Err(bridge_error(
             BridgeErrorCode::MessageMismatch,
@@ -2399,7 +2277,7 @@ fn evm_confirmed_burn_facts(
             "source burn event does not bind the confirmed transfer fields",
         ));
     }
-    Ok((message_id, expected))
+    Ok((message_id, expected.verified))
 }
 
 fn poll_step_status(
@@ -2612,7 +2490,7 @@ fn fail_preview_load(
             record.mode(),
             record.fee_bound(),
         )),
-        BridgeWriteStep::Receive => effective_message_id(record),
+        BridgeWriteStep::Receive => resolved_effective_message_id(record),
     };
     let expires = Timestamp::from_millis(now.as_millis().saturating_add(BRIDGE_PREVIEW_TTL_MILLIS));
     let placeholder = BridgePreviewRecord::new(
@@ -2664,7 +2542,7 @@ fn execute_step(
                 existing.mode(),
                 existing.fee_bound(),
             )),
-            BridgeWriteStep::Receive => effective_message_id(existing),
+            BridgeWriteStep::Receive => resolved_effective_message_id(existing),
         };
         let mut task = BridgeTransferTask::new(
             existing.clone(),
@@ -2846,7 +2724,9 @@ fn execute_task(
                                 task.record().mode(),
                                 task.record().fee_bound(),
                             )),
-                            BridgeWriteStep::Receive => effective_message_id(task.record()),
+                            BridgeWriteStep::Receive => {
+                                resolved_effective_message_id(task.record())
+                            }
                         });
                         let needs_event_account = rstep == BridgeWriteStep::Burn
                             && task.record().route().source() == BridgeChain::SolanaMainnetBeta;
@@ -3591,7 +3471,8 @@ fn run_receive(
             "receive requires a confirmed source burn message identity",
         )
     })?;
-    let effective_message = effective_message_id(&record).unwrap_or(recorded_message);
+    let effective_message =
+        resolved_effective_message_id(&record).unwrap_or(recorded_message);
     if let Some(selected) = message_id {
         if selected != recorded_message && selected != effective_message {
             return Err(bridge_error(

@@ -1812,7 +1812,9 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
     assert!(host_bridge.contains("ExtractApprovalTask::new("));
     assert!(host_bridge.contains("ResolveRecipientTask::new("));
     assert!(host_bridge.contains("ExtractSentTask::new("));
-    assert!(host_bridge.contains("MatchEventTemplateTask::new("));
+    assert!(host_bridge.contains("BindMessageTask::new("));
+    assert!(host_bridge.contains("VerifyProofTask::new("));
+    assert!(host_bridge.contains("ResolveEvidenceTask::new("));
     assert!(host_bridge.contains("AssessFeesTask::new("));
     assert!(host_bridge.contains("PlanBurnTask::new("));
     assert!(host_bridge.contains("PlanReceiveTask::new("));
@@ -1829,7 +1831,10 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
     assert!(host_endpoint.contains("ResolveEndpointTask::new("));
     assert!(!host_endpoint.contains("IrisConfig::new("));
     for (path, text) in sources("crates/host/cli/src/host") {
-        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("");
         if name != "bridge_read.rs" && name != "bridge_write.rs" {
             continue;
         }
@@ -1847,9 +1852,10 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
             );
         }
     }
-    let cctp_task =
-        fs::read_to_string(root.join("crates/plugins/cctp/src/task.rs")).unwrap();
+    let cctp_task = fs::read_to_string(root.join("crates/plugins/cctp/src/task.rs")).unwrap();
     for required in [
+        "pub bind_message_flow {",
+        "pub verify_proof_flow {",
         "pub resolve_endpoint_flow {",
         "pub read_fees_flow {",
         "pub read_fast_allowance_flow {",
@@ -1861,6 +1867,8 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
         );
     }
     for forbidden in [
+        "pub cctp_message_flow {",
+        "pub struct CctpMessageTask",
         "pub iris_attestation_flow {",
         "pub struct IrisAttestationTask",
         "pub fn query_fees(",
@@ -1871,6 +1879,19 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
         assert!(
             !cctp_task.contains(forbidden),
             "cctp task must withdraw old Iris entry {forbidden:?}"
+        );
+    }
+    for forbidden in [
+        "MatchEventTemplateTask",
+        "fn verify_evm_attested_template",
+        "fn verify_solana_attested_template",
+        "fn verify_receive_message_template",
+        "fn record_verified_expected",
+        "fn effective_message_id",
+    ] {
+        assert!(
+            !host_bridge.contains(forbidden),
+            "Host bridge must not retain duplicate message binding/template/message-id path {forbidden:?}"
         );
     }
     for forbidden in [
@@ -1943,8 +1964,7 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
             "Host bridge wiring must use bridge store tasks, not {forbidden}"
         );
     }
-    let rpc_exchange =
-        fs::read_to_string(root.join("crates/plugins/rpc/src/exchange.rs")).unwrap();
+    let rpc_exchange = fs::read_to_string(root.join("crates/plugins/rpc/src/exchange.rs")).unwrap();
     assert!(rpc_exchange.contains("\"getTransaction\""));
     for forbidden in ["\"getTransaction\"", "\"accountKeys\"", "programIdIndex"] {
         assert!(

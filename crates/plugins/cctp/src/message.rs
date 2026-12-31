@@ -110,7 +110,7 @@ fn recipient_word_from_evm(address: &EvmAddress) -> [u8; 32] {
     word
 }
 
-fn parse_raw(raw: &[u8]) -> Result<ParsedMessage, CctpErrorCode> {
+fn parse_raw_common(raw: &[u8], observed_template: bool) -> Result<ParsedMessage, CctpErrorCode> {
     if raw.len() < constants::MIN_MESSAGE_LEN {
         return Err(CctpErrorCode::InvalidLength);
     }
@@ -126,16 +126,17 @@ fn parse_raw(raw: &[u8]) -> Result<ParsedMessage, CctpErrorCode> {
     if body_version != constants::BURN_MESSAGE_VERSION {
         return Err(CctpErrorCode::UnsupportedMessageVersion);
     }
-    if raw.len() > constants::MIN_MESSAGE_LEN {
+    if !observed_template && raw.len() > constants::MIN_MESSAGE_LEN {
         return Err(CctpErrorCode::UnsupportedHookData);
     }
     let sender = read_word(raw, 44);
     let recipient = read_word(raw, 76);
     let min_finality_threshold = read_u32(raw, 140);
     let finality_threshold_executed = read_u32(raw, 144);
-    if constants::mode_for_threshold(min_finality_threshold).is_none()
-        || constants::mode_for_threshold(finality_threshold_executed).is_none()
-        || finality_threshold_executed < min_finality_threshold
+    if !observed_template
+        && (constants::mode_for_threshold(min_finality_threshold).is_none()
+            || constants::mode_for_threshold(finality_threshold_executed).is_none()
+            || finality_threshold_executed < min_finality_threshold)
     {
         return Err(CctpErrorCode::InvalidInput);
     }
@@ -162,6 +163,104 @@ fn parse_raw(raw: &[u8]) -> Result<ParsedMessage, CctpErrorCode> {
         body,
         message_id,
     })
+}
+
+fn parse_raw(raw: &[u8]) -> Result<ParsedMessage, CctpErrorCode> {
+    parse_raw_common(raw, false)
+}
+
+/// Compare a canonical Circle-attested CCTP message with a source event
+/// template. The source event account may carry placeholder zero nonce and
+/// zero finalityThresholdExecuted bytes while the attestation supplies the
+/// canonical values; every other byte must match exactly.
+pub(crate) fn message_matches_template(canonical: &[u8], event: &[u8]) -> bool {
+    if canonical.len() != event.len() || canonical.len() < 148 {
+        return false;
+    }
+    if canonical[..12] != event[..12] || canonical[44..144] != event[44..144] {
+        return false;
+    }
+    let nonce_zero = event[12..44].iter().all(|byte| *byte == 0);
+    if !nonce_zero && canonical[12..44] != event[12..44] {
+        return false;
+    }
+    let finality_zero = event[144..148].iter().all(|byte| *byte == 0);
+    if !finality_zero && canonical[144..148] != event[144..148] {
+        return false;
+    }
+    canonical[148..] == event[148..]
+}
+
+/// Decode one raw CCTP V2 message or source event template without binding it
+/// to a product record. The observed path accepts the placeholder zero
+/// finality threshold carried by a source event template and reports the
+/// protocol message identity derived from the raw bytes.
+pub(crate) fn decode_observed(raw: &[u8]) -> Result<ObservedParsed, CctpErrorCode> {
+    let parsed = parse_raw_common(raw, true)?;
+    let source_chain = parsed.header.source_domain.chain();
+    let native_asset = constants::native_usdc(source_chain);
+    let amount_units = word_to_u64(&parsed.body.amount).ok_or(CctpErrorCode::AmountMismatch)?;
+    let max_fee_units = word_to_u64(&parsed.body.max_fee).ok_or(CctpErrorCode::InvalidFee)?;
+    let fee_executed_units =
+        word_to_u64(&parsed.body.fee_executed).ok_or(CctpErrorCode::InvalidFee)?;
+    let amount = uniclaviger_data::bridge::UsdcAmount::new(amount_units)
+        .map_err(|_| CctpErrorCode::AmountMismatch)?;
+    let max_fee = UsdcFee::new(max_fee_units).map_err(|_| CctpErrorCode::InvalidFee)?;
+    let fee_executed = UsdcFee::new(fee_executed_units).map_err(|_| CctpErrorCode::InvalidFee)?;
+    if fee_executed_units > max_fee_units {
+        return Err(CctpErrorCode::InvalidFee);
+    }
+    if amount_units <= fee_executed_units {
+        return Err(CctpErrorCode::NetNotPositive);
+    }
+    if max_fee_units >= amount_units {
+        return Err(CctpErrorCode::InvalidFee);
+    }
+    let expiration_block =
+        word_to_u64(&parsed.body.expiration_block).ok_or(CctpErrorCode::InvalidInput)?;
+    let payer = match source_chain {
+        BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne => {
+            let address = evm_word_to_address(&parsed.body.message_sender)
+                .ok_or(CctpErrorCode::UnexpectedSender)?;
+            ChainAccountAddress::evm(source_chain, address)
+                .map_err(|_| CctpErrorCode::UnexpectedSender)?
+        }
+        BridgeChain::SolanaMainnetBeta => {
+            ChainAccountAddress::solana(WalletAddress::from_bytes(parsed.body.message_sender))
+        }
+    };
+    let requested_mode = if parsed.header.min_finality_threshold == constants::FINALITY_FAST {
+        uniclaviger_data::bridge::BridgeMode::Fast
+    } else {
+        uniclaviger_data::bridge::BridgeMode::Standard
+    };
+    Ok(ObservedParsed {
+        message_id: parsed.message_id,
+        source_domain: parsed.header.source_domain,
+        destination_domain: parsed.header.destination_domain,
+        asset: native_asset,
+        amount,
+        payer,
+        mint_recipient: parsed.body.mint_recipient,
+        max_fee,
+        fee_executed,
+        requested_mode,
+        expiration_block,
+    })
+}
+
+pub(crate) struct ObservedParsed {
+    pub(crate) message_id: MessageId,
+    pub(crate) source_domain: uniclaviger_data::bridge::CctpDomain,
+    pub(crate) destination_domain: uniclaviger_data::bridge::CctpDomain,
+    pub(crate) asset: uniclaviger_data::bridge::NativeUsdcAsset,
+    pub(crate) amount: uniclaviger_data::bridge::UsdcAmount,
+    pub(crate) payer: ChainAccountAddress,
+    pub(crate) mint_recipient: [u8; 32],
+    pub(crate) max_fee: UsdcFee,
+    pub(crate) fee_executed: UsdcFee,
+    pub(crate) requested_mode: uniclaviger_data::bridge::BridgeMode,
+    pub(crate) expiration_block: u64,
 }
 
 /// Decode one raw CCTP V2 burn message and bind every field to the expected
@@ -258,6 +357,7 @@ pub(crate) fn decode_and_bind(
         amount: expected.amount,
         recipient: expected.recipient.clone(),
         payer,
+        mint_recipient: parsed.body.mint_recipient,
         message_id: parsed.message_id,
         expiration_block,
         max_fee,
@@ -280,6 +380,7 @@ pub(crate) fn verify_proof(
         Ok(parsed) => {
             if parsed.message_id != expected_message_id {
                 return ProofOutcome {
+                    terminal: crate::task::verify_proof_flow::State::Rejected,
                     accepted: false,
                     message_id: expected_message_id,
                     proof: None,
@@ -289,6 +390,7 @@ pub(crate) fn verify_proof(
         }
         Err(code) => {
             return ProofOutcome {
+                terminal: crate::task::verify_proof_flow::State::Rejected,
                 accepted: false,
                 message_id: expected_message_id,
                 proof: None,
@@ -301,6 +403,7 @@ pub(crate) fn verify_proof(
         || attestation.len() % 65 != 0
     {
         return ProofOutcome {
+            terminal: crate::task::verify_proof_flow::State::Rejected,
             accepted: false,
             message_id: expected_message_id,
             proof: None,
@@ -308,6 +411,7 @@ pub(crate) fn verify_proof(
         };
     }
     ProofOutcome {
+        terminal: crate::task::verify_proof_flow::State::Verified,
         accepted: true,
         message_id: expected_message_id,
         proof: Some(attestation.to_vec()),
