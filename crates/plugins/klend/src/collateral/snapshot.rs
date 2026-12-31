@@ -40,8 +40,9 @@ use super::super::observed::{
 };
 use super::super::rpc::{AccountResponse, KlendAccountSource, ScanPage};
 use super::position_farm::{
-    ContractFailure, ReserveOracle, admit_stale_obligation, admit_stale_reserve,
-    admit_stale_warehouse,
+    ContractFailure, FarmConfig, FarmConfigOrder, ReserveOracle, admit_farm_configuration,
+    admit_reserve_farm_configuration, admit_stale_obligation, admit_stale_reserve,
+    admit_stale_warehouse, admit_target_farm_configuration,
 };
 use super::position_risk::{
     ChainClock, OracleConfidence, OracleKind, OracleObservation, OracleQuote, PositionReserve,
@@ -425,11 +426,20 @@ where
         if decoded.market_price_sf == 0 && !allow_observed_extension {
             return Err(WriteErrorCode::SimulationFailed);
         }
-        if decoded.farm_collateral.is_some() && !allow_observed_extension {
-            return Err(WriteErrorCode::CollateralStakedInFarm);
-        }
-        if decoded.farm_debt.is_some() && !allow_observed_extension {
-            return Err(WriteErrorCode::UnsupportedOperation);
+        if !allow_observed_extension {
+            let config = FarmConfig::from_presence(
+                decoded.farm_collateral.is_some(),
+                decoded.farm_debt.is_some(),
+            );
+            if let Err(failure) = admit_reserve_farm_configuration(relation, config) {
+                return Err(match failure {
+                    ContractFailure::TargetDebtFarmUnsupported
+                    | ContractFailure::NonTargetDebtFarmUnsupportedPath => {
+                        WriteErrorCode::UnsupportedOperation
+                    }
+                    _ => WriteErrorCode::CollateralStakedInFarm,
+                });
+            }
         }
         let reserve_key = parse_pubkey(&account_address)?;
         validate_reserve_pdas(&decoded, &program_id, &request.market, &reserve_key)?;
@@ -1364,56 +1374,52 @@ fn plan_extension(
         }));
     }
 
-    let target_collateral = target.reserve.farm_collateral.as_deref();
-    let target_debt = target.reserve.farm_debt.as_deref();
-    let non_target_any_farm = reserves.iter().any(|entry| {
-        entry.address != target_reserve.as_str()
-            && (entry.reserve.farm_collateral.is_some() || entry.reserve.farm_debt.is_some())
-    });
-
-    if !base_eligible {
-        if target_debt.is_some() {
-            return Err(PositionError::UnsupportedConfiguration);
-        }
-        if target_collateral.is_some() {
-            return Err(observed_verify_error(
-                WriteErrorCode::CollateralStakedInFarm,
-            ));
-        }
-        for entry in reserves
-            .iter()
-            .filter(|entry| entry.address != target_reserve.as_str())
-        {
-            if entry.reserve.farm_collateral.is_some() {
-                return Err(observed_verify_error(
-                    WriteErrorCode::CollateralStakedInFarm,
-                ));
+    let target_config = FarmConfig::from_presence(
+        target.reserve.farm_collateral.is_some(),
+        target.reserve.farm_debt.is_some(),
+    );
+    let non_target_configs: Vec<FarmConfig> = reserves
+        .iter()
+        .filter(|entry| entry.address != target_reserve.as_str())
+        .map(|entry| {
+            FarmConfig::from_presence(
+                entry.reserve.farm_collateral.is_some(),
+                entry.reserve.farm_debt.is_some(),
+            )
+        })
+        .collect();
+    if let Err(failure) = admit_farm_configuration(
+        base_eligible,
+        target_config,
+        non_target_configs.iter().copied(),
+    ) {
+        return Err(match failure {
+            ContractFailure::TargetDebtFarmUnsupported
+            | ContractFailure::NonTargetDebtFarmUnsupportedPath => {
+                PositionError::UnsupportedConfiguration
             }
-            if entry.reserve.farm_debt.is_some() {
-                return Err(PositionError::UnsupportedConfiguration);
-            }
-        }
-        return Ok(ExtensionPlan::inactive());
+            _ => observed_verify_error(WriteErrorCode::CollateralStakedInFarm),
+        });
     }
 
-    // Target debt Farm configuration is rejected for every action.
-    if target_debt.is_some() {
-        return Err(PositionError::UnsupportedConfiguration);
+    if !base_eligible {
+        return Ok(ExtensionPlan::inactive());
     }
 
     let active = obligation_stale
         || reserves.iter().any(|entry| entry.reserve.stale)
-        || target_collateral.is_some()
-        || target_debt.is_some()
-        || non_target_any_farm;
+        || target_config.any()
+        || non_target_configs.iter().any(|config| config.any());
     if !active {
         return Ok(ExtensionPlan::inactive());
     }
 
     let side = action_side.expect("base eligibility requires an action side");
-    let target_farm_state = match side {
-        FarmSide::Collateral => target_collateral.map(ToString::to_string),
-        FarmSide::Debt => None,
+    let sync_enabled = target_config.configured_is_debt(matches!(side, FarmSide::Debt));
+    let target_farm_state = if sync_enabled {
+        target.reserve.farm_collateral.clone()
+    } else {
+        None
     };
     let target_user_state = match &target_farm_state {
         Some(farm_state_text) => {
@@ -1427,10 +1433,14 @@ fn plan_extension(
         None => None,
     };
     let mut non_target_farm_states = Vec::new();
-    for entry in reserves
+    for (entry, config) in reserves
         .iter()
         .filter(|entry| entry.address != target_reserve.as_str())
+        .zip(non_target_configs.iter())
     {
+        if !config.configured_is_debt(matches!(side, FarmSide::Debt)) {
+            continue;
+        }
         let configured = match side {
             FarmSide::Collateral => entry.reserve.farm_collateral.as_deref(),
             FarmSide::Debt => entry.reserve.farm_debt.as_deref(),
@@ -1757,13 +1767,17 @@ fn verify_observed_create(
     {
         return Err(observed_verify_error(WriteErrorCode::ReserveStale));
     }
-    if reserve.farm_collateral.is_some() {
-        return Err(observed_verify_error(
-            WriteErrorCode::CollateralStakedInFarm,
-        ));
-    }
-    if reserve.farm_debt.is_some() {
-        return Err(PositionError::UnsupportedConfiguration);
+    let farm_config = FarmConfig::from_presence(
+        reserve.farm_collateral.is_some(),
+        reserve.farm_debt.is_some(),
+    );
+    if let Err(failure) =
+        admit_target_farm_configuration(farm_config, FarmConfigOrder::CollateralThenDebt)
+    {
+        return Err(match failure {
+            ContractFailure::TargetDebtFarmUnsupported => PositionError::UnsupportedConfiguration,
+            _ => observed_verify_error(WriteErrorCode::CollateralStakedInFarm),
+        });
     }
     let reserve_key = parse_pubkey(request.target_reserve).map_err(observed_verify_error)?;
     validate_reserve_pdas(&reserve, &program_id, request.market, &reserve_key)

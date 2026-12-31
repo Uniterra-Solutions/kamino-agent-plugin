@@ -279,11 +279,20 @@ fn verify_create_target(
     if reserve.market_price_sf == 0 {
         return Err(WriteErrorCode::SimulationFailed);
     }
-    if reserve.farm_collateral.is_some() {
-        return Err(WriteErrorCode::CollateralStakedInFarm);
-    }
-    if reserve.farm_debt.is_some() {
-        return Err(WriteErrorCode::UnsupportedOperation);
+    let farm_config = super::collateral::position_farm::FarmConfig::from_presence(
+        reserve.farm_collateral.is_some(),
+        reserve.farm_debt.is_some(),
+    );
+    if let Err(failure) = super::collateral::position_farm::admit_target_farm_configuration(
+        farm_config,
+        super::collateral::position_farm::FarmConfigOrder::CollateralThenDebt,
+    ) {
+        return Err(match failure {
+            super::collateral::position_farm::ContractFailure::TargetDebtFarmUnsupported => {
+                WriteErrorCode::UnsupportedOperation
+            }
+            _ => WriteErrorCode::CollateralStakedInFarm,
+        });
     }
     let reserve_key = parse_pubkey(&request.target_reserve)?;
     validate_reserve_pdas(&reserve, &program_id, &request.market, &reserve_key)?;

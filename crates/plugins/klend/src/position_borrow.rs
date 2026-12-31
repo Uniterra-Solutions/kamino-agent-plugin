@@ -379,7 +379,11 @@ fn validate_reserve_for_borrow(
     }
     // Target debt farm config is rejected (T41/T42); a collateral farm config
     // on the same reserve does not participate in a Debt-side V2 CPI.
-    if reserve.farm_debt.is_some() {
+    let farm_config = super::collateral::position_farm::FarmConfig::from_presence(
+        reserve.farm_collateral.is_some(),
+        reserve.farm_debt.is_some(),
+    );
+    if super::collateral::position_farm::admit_farm_configuration(true, farm_config, []).is_err() {
         return Err(PositionError::UnsupportedConfiguration);
     }
     let target_key = parse_pubkey_text(target_address.as_str())?;

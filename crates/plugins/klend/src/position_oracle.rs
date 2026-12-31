@@ -20,6 +20,7 @@ use uniclaviger_data::position::{
 use uniclaviger_data::shapes::{AccountId, Network, WalletAddress};
 use uniclaviger_data::write::WriteErrorCode;
 
+use crate::collateral::position_farm::FarmConfig;
 use crate::collateral::position_risk::{
     OracleKind, OracleObservation, OracleQuote, ScopeRole, scope_quote,
 };
@@ -126,7 +127,11 @@ fn extension_evidence(selection: &ObservedSelection) -> (bool, bool) {
                     .iter()
                     .any(|entry| entry.reserve.stale);
             let farm = observed.position.reserves.iter().any(|entry| {
-                entry.reserve.farm_collateral.is_some() || entry.reserve.farm_debt.is_some()
+                FarmConfig::from_presence(
+                    entry.reserve.farm_collateral.is_some(),
+                    entry.reserve.farm_debt.is_some(),
+                )
+                .any()
             }) || observed.farm.target_farm_state.is_some()
                 || observed.farm.target_user_state.is_some()
                 || !observed.farm.non_target_farm_states.is_empty();
@@ -159,11 +164,6 @@ pub struct PlanAdmissionEvidence {
     pub reserve_has_pyth_oracle: bool,
     pub reserve_has_switchboard_price_oracle: bool,
     pub reserve_has_switchboard_twap_oracle: bool,
-    pub reserve_has_farm_collateral: bool,
-    pub reserve_has_farm_debt: bool,
-    pub farm_target_farm_state: bool,
-    pub farm_target_user_state: bool,
-    pub farm_non_target_state_count: usize,
     pub stale_refresh_active: bool,
     pub farm_active: bool,
     pub feed_account_address: Option<AccountId>,
@@ -253,15 +253,6 @@ pub(crate) fn describe_admission(
         None => (None, None, None, None, None),
     };
     let (stale_refresh_active, farm_active) = extension_evidence(&selection);
-    let (farm_target_farm_state, farm_target_user_state, farm_non_target_state_count) =
-        match &selection {
-            ObservedSelection::Existing(observed) => (
-                observed.farm.target_farm_state.is_some(),
-                observed.farm.target_user_state.is_some(),
-                observed.farm.non_target_farm_states.len(),
-            ),
-            ObservedSelection::CreateNew(_) => (false, false, 0),
-        };
     let source_usage = match input.oracle() {
         OraclePlanEvidence::NoExternalDecode => PositionPlanUsage::ExecuteAllowed,
         OraclePlanEvidence::DecodeScopePrices(_) => PositionPlanUsage::SimulationOnly,
@@ -291,12 +282,6 @@ pub(crate) fn describe_admission(
             .is_some_and(|reserve| reserve.switchboard_price_oracle.is_some()),
         reserve_has_switchboard_twap_oracle: reserve
             .is_some_and(|reserve| reserve.switchboard_twap_oracle.is_some()),
-        reserve_has_farm_collateral: reserve
-            .is_some_and(|reserve| reserve.farm_collateral.is_some()),
-        reserve_has_farm_debt: reserve.is_some_and(|reserve| reserve.farm_debt.is_some()),
-        farm_target_farm_state,
-        farm_target_user_state,
-        farm_non_target_state_count,
         stale_refresh_active,
         farm_active,
         feed_account_address,

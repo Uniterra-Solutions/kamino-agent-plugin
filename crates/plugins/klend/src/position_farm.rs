@@ -75,6 +75,14 @@ impl FarmConfig {
     pub(crate) const fn any(self) -> bool {
         self.collateral || self.debt
     }
+
+    pub(crate) const fn from_presence(collateral: bool, debt: bool) -> Self {
+        Self { collateral, debt }
+    }
+
+    pub(crate) const fn configured_is_debt(self, is_debt: bool) -> bool {
+        if is_debt { self.debt } else { self.collateral }
+    }
 }
 
 /// Oracle shape of one reserve as observed in the complete warehouse.
@@ -526,6 +534,150 @@ pub(crate) fn strictest_usage(
     }
 }
 
+/// Historical precedence of target-side Farm configuration rejections. The
+/// single rejection table below owns which configured side is rejected; this
+/// only selects the order callers historically reported when both sides are
+/// configured on an unsupported path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FarmConfigOrder {
+    DebtThenCollateral,
+    CollateralThenDebt,
+}
+
+fn rejected_farm_side(
+    config: FarmConfig,
+    base_eligible: bool,
+    is_target: bool,
+    order: FarmConfigOrder,
+) -> Option<FarmSide> {
+    if base_eligible {
+        return (is_target && config.debt).then_some(FarmSide::Debt);
+    }
+    let sides = match order {
+        FarmConfigOrder::DebtThenCollateral => [FarmSide::Debt, FarmSide::Collateral],
+        FarmConfigOrder::CollateralThenDebt => [FarmSide::Collateral, FarmSide::Debt],
+    };
+    sides.into_iter().find(|side| config.configured(*side))
+}
+
+fn farm_config_failure(relation: ReserveRelation, side: FarmSide) -> ContractFailure {
+    match (relation, side) {
+        (ReserveRelation::Target, FarmSide::Debt) => ContractFailure::TargetDebtFarmUnsupported,
+        (ReserveRelation::Target, FarmSide::Collateral) => {
+            ContractFailure::TargetCollateralFarmUnsupportedPath
+        }
+        (ReserveRelation::NonTarget, FarmSide::Debt) => {
+            ContractFailure::NonTargetDebtFarmUnsupportedPath
+        }
+        (ReserveRelation::NonTarget, FarmSide::Collateral) => {
+            ContractFailure::NonTargetCollateralFarmUnsupportedPath
+        }
+    }
+}
+
+/// Single Farm configuration admission rule. On the supported existing path
+/// only target debt Farm configuration is rejected; outside that path target
+/// debt/collateral and non-target collateral/debt configurations are rejected
+/// with their original named codes.
+pub(crate) fn admit_farm_configuration(
+    base_eligible: bool,
+    target_config: FarmConfig,
+    non_target_configs: impl IntoIterator<Item = FarmConfig>,
+) -> Result<(), ContractFailure> {
+    if let Some(side) = rejected_farm_side(
+        target_config,
+        base_eligible,
+        true,
+        FarmConfigOrder::DebtThenCollateral,
+    ) {
+        return Err(farm_config_failure(ReserveRelation::Target, side));
+    }
+    for config in non_target_configs {
+        if let Some(side) = rejected_farm_side(
+            config,
+            base_eligible,
+            false,
+            FarmConfigOrder::CollateralThenDebt,
+        ) {
+            return Err(farm_config_failure(ReserveRelation::NonTarget, side));
+        }
+    }
+    Ok(())
+}
+
+/// Create-new target admission (`base_eligible` is always false for a new
+/// position). The order parameter preserves each caller's historical first
+/// reported failure when both target sides are configured.
+pub(crate) fn admit_target_farm_configuration(
+    target_config: FarmConfig,
+    order: FarmConfigOrder,
+) -> Result<(), ContractFailure> {
+    rejected_farm_side(target_config, false, true, order).map_or(Ok(()), |side| {
+        Err(farm_config_failure(ReserveRelation::Target, side))
+    })
+}
+
+/// Legacy per-reserve admission in reserve-loop order (collateral before
+/// debt). Callers map the returned side failure to their existing fixed code.
+pub(crate) fn admit_reserve_farm_configuration(
+    relation: ReserveRelation,
+    config: FarmConfig,
+) -> Result<(), ContractFailure> {
+    rejected_farm_side(
+        config,
+        false,
+        relation == ReserveRelation::Target,
+        FarmConfigOrder::CollateralThenDebt,
+    )
+    .map_or(Ok(()), |side| Err(farm_config_failure(relation, side)))
+}
+
+/// The single V2 Farm operation requirement table for an admitted path.
+pub(crate) fn farm_operation_requirement(
+    side: FarmSide,
+    sync_enabled: bool,
+) -> FarmOperationRequirement {
+    FarmOperationRequirement {
+        side,
+        sync_enabled,
+        sync_roles: if sync_enabled {
+            vec![
+                FarmAccountRequirement::USER_STATE,
+                FarmAccountRequirement::FARM_STATE,
+            ]
+        } else {
+            Vec::new()
+        },
+        readonly_placeholder_count: if sync_enabled { 0 } else { 2 },
+        farms_program: FarmAccountRequirement::FARMS_PROGRAM,
+    }
+}
+
+/// Derive the single Farm operation requirement from action and configuration
+/// after enforcing the admission table.
+pub(crate) fn derive_farm_requirement(
+    action: PositionAction,
+    base_eligible: bool,
+    target_config: FarmConfig,
+    non_target_configs: impl IntoIterator<Item = FarmConfig>,
+) -> Result<FarmOperationRequirement, ContractFailure> {
+    admit_farm_configuration(base_eligible, target_config, non_target_configs)?;
+    let side = FarmSide::for_action(action);
+    let sync_enabled = base_eligible && target_config.configured(side);
+    Ok(farm_operation_requirement(side, sync_enabled))
+}
+
+/// Single action-side sync answer for callers that already hold their own
+/// action-side classification. The admission table still runs first.
+pub(crate) fn farm_sync_enabled(
+    action: PositionAction,
+    base_eligible: bool,
+    target_config: FarmConfig,
+) -> Result<bool, ContractFailure> {
+    admit_farm_configuration(base_eligible, target_config, [])?;
+    Ok(base_eligible && target_config.configured(FarmSide::for_action(action)))
+}
+
 /// Single stale-admission rule for every KLend path. The obligation stale bit
 /// is admitted only on the restricted existing-position path; each stale
 /// reserve is admitted individually only when that reserve itself is
@@ -647,22 +799,14 @@ fn failed_old_path(
         return failure;
     }
 
-    // Preserve old Farm rejections on the unsupported path: target debt farm
-    // is unsupported configuration; collateral farms were rejected as staked
-    // in farm; non-target debt farm was also unsupported configuration.
-    if input.target_config.debt {
-        return ContractFailure::TargetDebtFarmUnsupported;
-    }
-    if input.target_config.collateral {
-        return ContractFailure::TargetCollateralFarmUnsupportedPath;
-    }
-    for reserve in ordered {
-        if reserve.farm_config.collateral {
-            return ContractFailure::NonTargetCollateralFarmUnsupportedPath;
-        }
-        if reserve.farm_config.debt {
-            return ContractFailure::NonTargetDebtFarmUnsupportedPath;
-        }
+    // Preserve old Farm rejections on the unsupported path through the single
+    // Farm configuration admission table.
+    if let Err(failure) = admit_farm_configuration(
+        false,
+        input.target_config,
+        ordered.iter().map(|reserve| reserve.farm_config),
+    ) {
+        return failure;
     }
 
     if !input.source.strict_observed {
@@ -694,10 +838,9 @@ fn derive_existing(
     }
 
     // Target debt Farm configuration is explicitly outside this slice even on
-    // the supported path, for every action.
-    if input.target_config.debt {
-        return Err(ContractFailure::TargetDebtFarmUnsupported);
-    }
+    // the supported path, for every action; the single Farm rule also answers
+    // the supported side sync requirement.
+    let farm = derive_farm_requirement(input.action, true, input.target_config, [])?;
 
     // Every stale reserve must itself be supported single-segment Scope; a
     // stale Pyth/non-Scope reserve cannot ride on another Scope reserve.
@@ -717,22 +860,6 @@ fn derive_existing(
         PriceSupply::SameSlotNone => return Err(ContractFailure::SameSlotNoPriceRejected),
         PriceSupply::MissingTwap => return Err(ContractFailure::MissingTwapRejected),
     }
-
-    let target_sync_enabled = input.target_config.configured(side);
-    let farm = FarmOperationRequirement {
-        side,
-        sync_enabled: target_sync_enabled,
-        sync_roles: if target_sync_enabled {
-            vec![
-                FarmAccountRequirement::USER_STATE,
-                FarmAccountRequirement::FARM_STATE,
-            ]
-        } else {
-            Vec::new()
-        },
-        readonly_placeholder_count: if target_sync_enabled { 0 } else { 2 },
-        farms_program: FarmAccountRequirement::FARMS_PROGRAM,
-    };
 
     let mut reserve_refresh_order = Vec::with_capacity(ordered.len() + 1);
     for reserve in &ordered {
@@ -847,12 +974,7 @@ fn derive_create_new(
         (created.target.stale, created.target.oracle),
         [],
     )?;
-    if input.target_config.debt {
-        return Err(ContractFailure::TargetDebtFarmUnsupported);
-    }
-    if input.target_config.collateral {
-        return Err(ContractFailure::TargetCollateralFarmUnsupportedPath);
-    }
+    admit_target_farm_configuration(input.target_config, FarmConfigOrder::DebtThenCollateral)?;
     Err(ContractFailure::NewPositionUnsupported)
 }
 

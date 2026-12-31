@@ -2030,11 +2030,6 @@ pub struct AssessPlanFacts {
     pub reserve_has_pyth_oracle: bool,
     pub reserve_has_switchboard_price_oracle: bool,
     pub reserve_has_switchboard_twap_oracle: bool,
-    pub reserve_has_farm_collateral: bool,
-    pub reserve_has_farm_debt: bool,
-    pub farm_target_farm_state: bool,
-    pub farm_target_user_state: bool,
-    pub farm_non_target_state_count: usize,
     pub stale_refresh_active: bool,
     pub farm_active: bool,
     pub feed_account_address: Option<AccountId>,
@@ -2268,12 +2263,7 @@ fn verified_scope_execution_allowed(request: &PositionRequest, facts: &AssessPla
     {
         return false;
     }
-    if facts.reserve_has_farm_collateral
-        || facts.reserve_has_farm_debt
-        || facts.farm_target_farm_state
-        || facts.farm_target_user_state
-        || facts.farm_non_target_state_count != 0
-    {
+    if facts.farm_active {
         return false;
     }
     let feed_address = AccountId::new(VERIFIED_EXECUTION_SCOPE_FEED);

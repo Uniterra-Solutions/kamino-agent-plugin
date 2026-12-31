@@ -3451,11 +3451,6 @@ fn verified_btu_facts() -> AssessPlanFacts {
         reserve_has_pyth_oracle: false,
         reserve_has_switchboard_price_oracle: false,
         reserve_has_switchboard_twap_oracle: false,
-        reserve_has_farm_collateral: false,
-        reserve_has_farm_debt: false,
-        farm_target_farm_state: false,
-        farm_target_user_state: false,
-        farm_non_target_state_count: 0,
         stale_refresh_active: true,
         farm_active: false,
         feed_account_address: Some(AccountId::new(VERIFIED_FEED)),
@@ -3502,7 +3497,7 @@ fn i15a_assess_plan_exact_allowlist_literals_and_boundaries() {
     );
 
     let mut farm_configured = verified_btu_facts();
-    farm_configured.reserve_has_farm_collateral = true;
+    farm_configured.farm_active = true;
     assert_eq!(
         assess(assess_btu_request(), farm_configured),
         AssessPlanOutcome::SimulationOnly
