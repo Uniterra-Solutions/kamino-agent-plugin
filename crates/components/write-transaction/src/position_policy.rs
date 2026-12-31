@@ -7,8 +7,11 @@
 //! inclusive policy ceilings: an amount equal to a bound is accepted and one
 //! unit above is refused.
 
+use uniclaviger_data::oracle::{
+    SCOPE_ORACLE_OWNER, SCOPE_PRICES_ACCOUNT_BYTES, SCOPE_PRICES_DISCRIMINATOR,
+};
 use uniclaviger_data::position::*;
-use uniclaviger_data::shapes::Network;
+use uniclaviger_data::shapes::{AccountId, Network};
 use uniclaviger_data::write::{
     ConfirmationDigest, MAX_TRANSACTION_BYTES, PolicyVersion, WriteErrorCode,
 };
@@ -2002,4 +2005,279 @@ pub(crate) fn check_post_borrow_invariants(
         return Err(BorrowRiskRejection::LiabilitiesBiggerThanAssets);
     }
     Ok(())
+}
+
+/// Facts consumed by the AssessPlan admission policy. Every value is observed
+/// evidence or protocol configuration supplied by the KLend adapter; the
+/// policy judgement itself lives only in this owner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssessPlanFacts {
+    pub source_evidence_present: bool,
+    pub scope_decode_present: bool,
+    pub source_usage: PositionPlanUsage,
+    pub selection_existing: bool,
+    pub position_reserve_count: usize,
+    pub scope_role_count: usize,
+    pub scope_role_reserve: Option<AccountId>,
+    pub scope_role_feed: Option<AccountId>,
+    pub scope_role_spot_index: Option<u16>,
+    pub scope_role_twap_index: Option<u16>,
+    pub position_reserve_address: Option<AccountId>,
+    pub reserve_lending_market: Option<AccountId>,
+    pub reserve_scope_prices: Option<AccountId>,
+    pub reserve_scope_price_chain: Option<[u16; 4]>,
+    pub reserve_max_twap_divergence_bps: Option<u64>,
+    pub reserve_has_pyth_oracle: bool,
+    pub reserve_has_switchboard_price_oracle: bool,
+    pub reserve_has_switchboard_twap_oracle: bool,
+    pub reserve_has_farm_collateral: bool,
+    pub reserve_has_farm_debt: bool,
+    pub farm_target_farm_state: bool,
+    pub farm_target_user_state: bool,
+    pub farm_non_target_state_count: usize,
+    pub extension_active: bool,
+    pub feed_account_address: Option<AccountId>,
+    pub feed_account_owner: Option<AccountId>,
+    pub feed_account_executable: Option<bool>,
+    pub feed_account_data_len: Option<usize>,
+    pub feed_account_discriminator: Option<[u8; 8]>,
+}
+
+uniclaviger_kernel::machine! {
+    /// AssessPlan operation: answer the exact Scope execution admission and
+    /// per-round usage ceiling from the supplied evidence facts. Every other
+    /// cell is an explicit reject returning `None`.
+    pub assess_plan_flow {
+        initial: Requested;
+        states { Requested, Judging }
+        terminal { ExecutionEligible, SimulationOnly, InputRejected }
+        events { Start, Eligible, Narrowed, Rejected }
+        open {}
+        transitions {
+            Requested {
+                Start => Judging,
+            }
+            Judging {
+                Eligible => ExecutionEligible,
+                Narrowed => SimulationOnly,
+                Rejected => InputRejected,
+            }
+        }
+        reject {
+            Requested { Eligible, Narrowed, Rejected }
+            Judging { Start }
+        }
+    }
+}
+
+/// Values injected when starting one AssessPlan operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssessPlanStart {
+    pub request: PositionRequest,
+    pub facts: AssessPlanFacts,
+}
+
+/// One declared input event handed to the AssessPlan task machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AssessPlanInput {
+    Start(AssessPlanStart),
+}
+
+/// Declared terminal answer of the AssessPlan operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssessPlanOutcome {
+    ExecutionEligible,
+    SimulationOnly,
+    InputRejected(PositionError),
+    Failed(PositionError),
+}
+
+impl AssessPlanOutcome {
+    /// Fixed error attached to an input rejection or contract failure.
+    pub fn error(self) -> Option<PositionError> {
+        match self {
+            AssessPlanOutcome::ExecutionEligible | AssessPlanOutcome::SimulationOnly => None,
+            AssessPlanOutcome::InputRejected(error) | AssessPlanOutcome::Failed(error) => {
+                Some(error)
+            }
+        }
+    }
+
+    /// Usage ceiling of an admitted answer.
+    pub fn usage(self) -> Option<PositionPlanUsage> {
+        match self {
+            AssessPlanOutcome::ExecutionEligible => Some(PositionPlanUsage::ExecuteAllowed),
+            AssessPlanOutcome::SimulationOnly => Some(PositionPlanUsage::SimulationOnly),
+            AssessPlanOutcome::InputRejected(_) | AssessPlanOutcome::Failed(_) => None,
+        }
+    }
+}
+
+/// The single reviewed KLend market and USDC reserve whose existing-position
+/// Scope plans may carry `ExecuteAllowed`. Literal exact values only; do not
+/// widen this table without new reviewed public evidence and tests.
+pub(crate) const VERIFIED_EXECUTION_MARKET: &str = "Btu8835QDYgdTnMJJBSidbfQhrZzryZbMhCpty6h6Xdk";
+pub(crate) const VERIFIED_EXECUTION_RESERVE: &str = "5rvXFUUZp1JsJ3bhJUYwWC2bEzo6WEnmAXZ9vnku9dDR";
+pub(crate) const VERIFIED_EXECUTION_SCOPE_FEED: &str =
+    "3t4JZcueEzTbVP6kLxXrL3VpWx45jDer4eqysweBchNH";
+pub(crate) const VERIFIED_EXECUTION_SPOT_INDEX: u16 = 13;
+const VERIFIED_EXECUTION_SPOT_CHAIN: [u16; 4] =
+    [VERIFIED_EXECUTION_SPOT_INDEX, u16::MAX, u16::MAX, u16::MAX];
+
+/// Stateful AssessPlan task machine. It owns the exact Scope execution
+/// allowlist and usage-ceiling admission; protocol layout and plan
+/// construction stay in KLend and Host only relays typed facts.
+#[derive(Debug, Clone)]
+pub struct AssessPlanSession {
+    state: assess_plan_flow::State,
+}
+
+impl AssessPlanSession {
+    pub fn new() -> Self {
+        Self {
+            state: assess_plan_flow::State::Requested,
+        }
+    }
+
+    pub fn state(&self) -> assess_plan_flow::State {
+        self.state
+    }
+
+    /// Advance the AssessPlan operation with one declared input and return
+    /// its typed terminal answer.
+    pub fn advance(&mut self, input: AssessPlanInput) -> AssessPlanOutcome {
+        let AssessPlanInput::Start(start) = input;
+        let Some(judging) = self.state.step(assess_plan_flow::Event::Start) else {
+            return AssessPlanOutcome::Failed(contract_violation());
+        };
+        self.state = judging;
+        match judge_assess_plan(&start) {
+            AssessPlanJudgement::ExecutionEligible => {
+                self.state = self
+                    .state
+                    .step(assess_plan_flow::Event::Eligible)
+                    .expect("assess_plan_flow declares execution eligible");
+                AssessPlanOutcome::ExecutionEligible
+            }
+            AssessPlanJudgement::SimulationOnly => {
+                self.state = self
+                    .state
+                    .step(assess_plan_flow::Event::Narrowed)
+                    .expect("assess_plan_flow declares simulation only");
+                AssessPlanOutcome::SimulationOnly
+            }
+            AssessPlanJudgement::InputRejected(error) => {
+                self.state = self
+                    .state
+                    .step(assess_plan_flow::Event::Rejected)
+                    .expect("assess_plan_flow declares input rejected");
+                AssessPlanOutcome::InputRejected(error)
+            }
+        }
+    }
+}
+
+impl Default for AssessPlanSession {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+enum AssessPlanJudgement {
+    ExecutionEligible,
+    SimulationOnly,
+    InputRejected(PositionError),
+}
+
+fn judge_assess_plan(start: &AssessPlanStart) -> AssessPlanJudgement {
+    let request = &start.request;
+    let facts = &start.facts;
+    if !facts.source_evidence_present
+        || request.scope().config_id.0.is_empty()
+        || request.scope().network != Network::MainnetBeta
+    {
+        return AssessPlanJudgement::InputRejected(PositionError::UnsupportedConfiguration);
+    }
+    let has_scope = facts.scope_role_count > 0;
+    if facts.scope_decode_present && !has_scope {
+        return AssessPlanJudgement::InputRejected(PositionError::PriceInvalid);
+    }
+    let verified = verified_scope_execution_allowed(request, facts);
+    let extension_required = facts.selection_existing && facts.extension_active && !verified;
+    if !facts.scope_decode_present {
+        if has_scope || extension_required {
+            return AssessPlanJudgement::InputRejected(PositionError::UnsupportedConfiguration);
+        }
+        if facts.source_usage == PositionPlanUsage::SimulationOnly {
+            return AssessPlanJudgement::SimulationOnly;
+        }
+        return AssessPlanJudgement::ExecutionEligible;
+    }
+    if extension_required && !has_scope {
+        return AssessPlanJudgement::InputRejected(PositionError::UnsupportedConfiguration);
+    }
+    if verified {
+        AssessPlanJudgement::ExecutionEligible
+    } else {
+        AssessPlanJudgement::SimulationOnly
+    }
+}
+
+fn verified_scope_execution_allowed(request: &PositionRequest, facts: &AssessPlanFacts) -> bool {
+    if !facts.selection_existing || facts.position_reserve_count != 1 || facts.scope_role_count != 1
+    {
+        return false;
+    }
+    if request.market().as_str() != VERIFIED_EXECUTION_MARKET
+        || request.reserve().as_str() != VERIFIED_EXECUTION_RESERVE
+    {
+        return false;
+    }
+    let Some(role_reserve) = &facts.scope_role_reserve else {
+        return false;
+    };
+    let Some(role_feed) = &facts.scope_role_feed else {
+        return false;
+    };
+    if role_reserve.as_str() != VERIFIED_EXECUTION_RESERVE
+        || role_feed.as_str() != VERIFIED_EXECUTION_SCOPE_FEED
+        || facts.scope_role_spot_index != Some(VERIFIED_EXECUTION_SPOT_INDEX)
+        || facts.scope_role_twap_index.is_some()
+    {
+        return false;
+    }
+    if facts
+        .position_reserve_address
+        .as_ref()
+        .map(AccountId::as_str)
+        != Some(VERIFIED_EXECUTION_RESERVE)
+    {
+        return false;
+    }
+    if facts.reserve_lending_market.as_ref().map(AccountId::as_str)
+        != Some(VERIFIED_EXECUTION_MARKET)
+        || facts.reserve_scope_prices.as_ref().map(AccountId::as_str)
+            != Some(VERIFIED_EXECUTION_SCOPE_FEED)
+        || facts.reserve_scope_price_chain != Some(VERIFIED_EXECUTION_SPOT_CHAIN)
+        || facts.reserve_max_twap_divergence_bps != Some(0)
+        || facts.reserve_has_pyth_oracle
+        || facts.reserve_has_switchboard_price_oracle
+        || facts.reserve_has_switchboard_twap_oracle
+    {
+        return false;
+    }
+    if facts.reserve_has_farm_collateral
+        || facts.reserve_has_farm_debt
+        || facts.farm_target_farm_state
+        || facts.farm_target_user_state
+        || facts.farm_non_target_state_count != 0
+    {
+        return false;
+    }
+    let feed_address = AccountId::new(VERIFIED_EXECUTION_SCOPE_FEED);
+    facts.feed_account_address.as_ref() == Some(&feed_address)
+        && facts.feed_account_owner.as_ref().map(AccountId::as_str) == Some(SCOPE_ORACLE_OWNER)
+        && facts.feed_account_executable == Some(false)
+        && facts.feed_account_data_len == Some(SCOPE_PRICES_ACCOUNT_BYTES)
+        && facts.feed_account_discriminator == Some(SCOPE_PRICES_DISCRIMINATOR)
 }

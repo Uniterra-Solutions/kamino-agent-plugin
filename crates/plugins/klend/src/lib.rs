@@ -85,7 +85,6 @@ mod position_farm;
 mod position_oracle;
 #[path = "position_repay.rs"]
 mod position_repay;
-mod position_scope_policy;
 #[path = "position_withdraw.rs"]
 mod position_withdraw;
 mod query_read;
@@ -96,6 +95,7 @@ mod rpc;
 mod tests;
 
 pub use position::PositionPlannerTask;
+pub use position_oracle::PlanAdmissionEvidence;
 pub use read::KlendTask;
 pub use rpc::{AccountReadQuery, AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
 
@@ -233,23 +233,24 @@ impl DescribePricesTask {
 }
 
 impl PositionPlannerTask {
-    /// Plan with explicit oracle evidence and return the plan plus its strict
-    /// per-round usage ceiling. Scope pricing is `SimulationOnly` except for
-    /// the single reviewed KLend market/reserve execution allowlist.
+    /// Extract the admission evidence/config facts for one planning input.
+    /// The write-transaction AssessPlan operation owns the exact allowlist and
+    /// usage policy; KLend returns only evidence and configuration facts.
+    pub fn describe_plan_admission(
+        &self,
+        input: &PositionPlanningInput,
+    ) -> PositionTaskResult<PlanAdmissionEvidence> {
+        PositionTaskResult::from_result(crate::position_oracle::describe_admission(input))
+    }
+
+    /// Plan with explicit oracle evidence and return the plan with its source
+    /// evidence ceiling. KLend does not decide the exact execution allowlist;
+    /// the write-transaction AssessPlan operation answers the admission usage.
     pub fn plan_position_input(
         &self,
         input: PositionPlanningInput,
     ) -> PositionTaskResult<PlannedPosition> {
         PositionTaskResult::from_result(crate::position::plan_with_input(input))
-    }
-
-    /// Plan one observed position request preserving the typed failure answer.
-    pub fn plan_position(
-        &self,
-        request: &PositionRequest,
-        snapshot: &PositionSnapshot,
-    ) -> PositionTaskResult<PositionPlan> {
-        PositionTaskResult::from_result(self.plan(request, snapshot))
     }
 
     /// Derive T24 simulation evidence and required post-simulation accounts.

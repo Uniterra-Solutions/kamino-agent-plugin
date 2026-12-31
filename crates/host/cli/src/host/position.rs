@@ -52,48 +52,15 @@ const POSITION_SIGN_CONTEXT: &str = "kamino-position-v2";
 /// this session only passes the bound request, observed source, read snapshot,
 /// declared task descriptors, simulation evidence and receipts by value.
 pub trait PositionPlannerPort {
-    /// Legacy bare-plan port retained only for old injected test doubles.
-    /// Production implementations never expose a bare plan and override
-    /// [`PositionPlannerPort::plan_position_input`] with the checked usage
-    /// ceiling entry.
-    fn plan_position(
-        &mut self,
-        task: TaskDescriptor,
-        input: (PositionRequest, PositionSnapshot),
-    ) -> PositionTaskResult<PositionPlan> {
-        let _ = (task, input);
-        PositionTaskResult::Failed(PositionFailure::new(
-            PositionError::UnsupportedConfiguration,
-        ))
-    }
-
     /// Checked planning entry: request, same snapshot and explicit oracle
-    /// evidence in, plan plus its per-round usage ceiling out. The default is
-    /// only a compatibility bridge for old injected test doubles; the formal
-    /// adapter overrides it and always calls K's checked planning entry.
+    /// evidence in, plan plus its per-round admitted usage ceiling out.
+    /// Implementations must supply this entry directly; there is no legacy
+    /// bare-plan fallback or default usage decision here.
     fn plan_position_input(
         &mut self,
         task: TaskDescriptor,
         input: PositionPlanningInput,
-    ) -> PositionTaskResult<PlannedPosition> {
-        if task != PositionPlannerTask::descriptor() {
-            return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
-                code: WriteErrorCode::ContractViolation,
-            }));
-        }
-        let request = input.request().clone();
-        let snapshot = input.snapshot().clone();
-        let usage = match input.oracle() {
-            OraclePlanEvidence::NoExternalDecode => PositionPlanUsage::ExecuteAllowed,
-            OraclePlanEvidence::DecodeScopePrices(_) => PositionPlanUsage::SimulationOnly,
-        };
-        match self.plan_position(task, (request, snapshot)) {
-            PositionTaskResult::Completed(plan) => {
-                PositionTaskResult::Completed(PlannedPosition::new(plan, usage))
-            }
-            PositionTaskResult::Failed(failure) => PositionTaskResult::Failed(failure),
-        }
-    }
+    ) -> PositionTaskResult<PlannedPosition>;
 
     /// Run K's single-batch observed reader with the single declared
     /// ReadSnapshot descriptor. The Host forwards each final-batch read event
@@ -661,10 +628,13 @@ impl<'a> HostPositionSession<'a> {
         run.enter("position-plan");
         let planned = self.planner.plan_position_input(descriptor, planning);
         run.leave();
-        if let PositionTaskResult::Completed(planned) = &planned {
-            state.plan = Some(planned.plan().clone());
+        match planned {
+            PositionTaskResult::Completed(planned) => {
+                state.plan = Some(planned.plan().clone());
+                task.plan_planned(planned)
+            }
+            PositionTaskResult::Failed(failure) => task.plan_failed(failure),
         }
-        task.plan_planned_result(planned)
     }
 
     fn compile_position(

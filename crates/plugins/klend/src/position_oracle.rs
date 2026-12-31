@@ -14,7 +14,8 @@ use uniclaviger_data::oracle::{
     OraclePlanEvidence, OraclePriceIndex, PriceDemand,
 };
 use uniclaviger_data::position::{
-    PositionAction, PositionError, PositionPlanUsage, PositionRequest, PositionSnapshot,
+    PositionAction, PositionError, PositionPlanUsage, PositionPlanningInput, PositionRequest,
+    PositionSnapshot,
 };
 use uniclaviger_data::shapes::{AccountId, Network, WalletAddress};
 use uniclaviger_data::write::WriteErrorCode;
@@ -109,6 +110,178 @@ fn selection_observations(
         ObservedSelection::Existing(observed) => observed.observations.clone(),
         ObservedSelection::CreateNew(created) => created.observations.clone(),
     }
+}
+
+/// Evidence and configuration facts for the write-transaction AssessPlan
+/// admission policy. This struct carries no policy answer; the component owner
+/// decides the exact allowlist, usage ceiling and input rejection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanAdmissionEvidence {
+    pub source_evidence_present: bool,
+    pub scope_decode_present: bool,
+    pub source_usage: PositionPlanUsage,
+    pub selection_existing: bool,
+    pub position_reserve_count: usize,
+    pub scope_role_count: usize,
+    pub scope_role_reserve: Option<AccountId>,
+    pub scope_role_feed: Option<AccountId>,
+    pub scope_role_spot_index: Option<u16>,
+    pub scope_role_twap_index: Option<u16>,
+    pub position_reserve_address: Option<AccountId>,
+    pub reserve_lending_market: Option<AccountId>,
+    pub reserve_scope_prices: Option<AccountId>,
+    pub reserve_scope_price_chain: Option<[u16; 4]>,
+    pub reserve_max_twap_divergence_bps: Option<u64>,
+    pub reserve_has_pyth_oracle: bool,
+    pub reserve_has_switchboard_price_oracle: bool,
+    pub reserve_has_switchboard_twap_oracle: bool,
+    pub reserve_has_farm_collateral: bool,
+    pub reserve_has_farm_debt: bool,
+    pub farm_target_farm_state: bool,
+    pub farm_target_user_state: bool,
+    pub farm_non_target_state_count: usize,
+    pub extension_active: bool,
+    pub feed_account_address: Option<AccountId>,
+    pub feed_account_owner: Option<AccountId>,
+    pub feed_account_executable: Option<bool>,
+    pub feed_account_data_len: Option<usize>,
+    pub feed_account_discriminator: Option<[u8; 8]>,
+}
+
+/// Extract the admission evidence facts for one bound planning input. The
+/// selection and observed snapshot are verified here; the policy decision is
+/// left to the write-transaction owner.
+pub(crate) fn describe_admission(
+    input: &PositionPlanningInput,
+) -> Result<PlanAdmissionEvidence, PositionError> {
+    let request = input.request();
+    let snapshot = input.snapshot();
+    let wallet = validate_request_snapshot_identity(request, snapshot)?;
+    let target_requires_referrer_state = matches!(request.action(), PositionAction::Borrow(_));
+    let allow_create_new = matches!(request.action(), PositionAction::Deposit(_));
+    let selection = verify_observed_selection_with_side(
+        &ObservedSelectionRequest {
+            snapshot,
+            wallet: &wallet,
+            market: request.market(),
+            requested_obligation: request.obligation(),
+            target_reserve: request.reserve(),
+            target_requires_referrer_state,
+            allow_create_new,
+        },
+        observed_action_side(request, snapshot),
+    )?;
+    let scope_roles = selection_scope_roles(&selection);
+    let role = scope_roles.first();
+    let (selection_existing, position_reserve_count, position_reserve_address, reserve) =
+        match &selection {
+            ObservedSelection::Existing(observed) => {
+                let entry = observed.position.reserves.first();
+                (
+                    true,
+                    observed.position.reserves.len(),
+                    entry.map(|entry| AccountId::new(entry.address.clone())),
+                    entry.map(|entry| &entry.reserve),
+                )
+            }
+            ObservedSelection::CreateNew(created) => (
+                false,
+                1,
+                Some(created.target_reserve_address.clone()),
+                Some(&created.target_reserve),
+            ),
+        };
+    let feed_account = role
+        .and_then(|role| AccountId::new(role.feed.clone()).into())
+        .and_then(|address: AccountId| {
+            snapshot
+                .batch()
+                .entry(&address)
+                .cloned()
+                .map(|entry| (address, entry))
+        })
+        .and_then(|(address, entry)| {
+            entry.account().map(|account| {
+                let mut discriminator = [0u8; 8];
+                if let Some(prefix) = account.data().get(..8) {
+                    discriminator.copy_from_slice(prefix);
+                }
+                (
+                    Some(address),
+                    Some(account.owner().clone()),
+                    Some(account.executable()),
+                    Some(account.data().len()),
+                    Some(discriminator),
+                )
+            })
+        });
+    let (
+        feed_account_address,
+        feed_account_owner,
+        feed_account_executable,
+        feed_account_data_len,
+        feed_account_discriminator,
+    ) = match feed_account {
+        Some((address, owner, executable, len, discriminator)) => {
+            (address, owner, executable, len, discriminator)
+        }
+        None => (None, None, None, None, None),
+    };
+    let extension_active = match &selection {
+        ObservedSelection::Existing(observed) => observed.farm.extension_active,
+        ObservedSelection::CreateNew(_) => false,
+    };
+    let (farm_target_farm_state, farm_target_user_state, farm_non_target_state_count) =
+        match &selection {
+            ObservedSelection::Existing(observed) => (
+                observed.farm.target_farm_state.is_some(),
+                observed.farm.target_user_state.is_some(),
+                observed.farm.non_target_farm_states.len(),
+            ),
+            ObservedSelection::CreateNew(_) => (false, false, 0),
+        };
+    let source_usage = match input.oracle() {
+        OraclePlanEvidence::NoExternalDecode => PositionPlanUsage::ExecuteAllowed,
+        OraclePlanEvidence::DecodeScopePrices(_) => PositionPlanUsage::SimulationOnly,
+    };
+    Ok(PlanAdmissionEvidence {
+        source_evidence_present: true,
+        scope_decode_present: !matches!(input.oracle(), OraclePlanEvidence::NoExternalDecode),
+        source_usage,
+        selection_existing,
+        position_reserve_count,
+        scope_role_count: scope_roles.len(),
+        scope_role_reserve: role
+            .and_then(|role| AccountId::new(role.reserve_address.clone()).into()),
+        scope_role_feed: role.and_then(|role| AccountId::new(role.feed.clone()).into()),
+        scope_role_spot_index: role.map(|role| role.spot_index),
+        scope_role_twap_index: role.and_then(|role| role.twap_index),
+        position_reserve_address,
+        reserve_lending_market: reserve
+            .and_then(|reserve| AccountId::new(reserve.lending_market.clone()).into()),
+        reserve_scope_prices: reserve
+            .and_then(|reserve| reserve.scope_prices.as_deref())
+            .and_then(|text| AccountId::new(text.to_string()).into()),
+        reserve_scope_price_chain: reserve.map(|reserve| reserve.scope_price_chain),
+        reserve_max_twap_divergence_bps: reserve.map(|reserve| reserve.max_twap_divergence_bps),
+        reserve_has_pyth_oracle: reserve.is_some_and(|reserve| reserve.pyth_oracle.is_some()),
+        reserve_has_switchboard_price_oracle: reserve
+            .is_some_and(|reserve| reserve.switchboard_price_oracle.is_some()),
+        reserve_has_switchboard_twap_oracle: reserve
+            .is_some_and(|reserve| reserve.switchboard_twap_oracle.is_some()),
+        reserve_has_farm_collateral: reserve
+            .is_some_and(|reserve| reserve.farm_collateral.is_some()),
+        reserve_has_farm_debt: reserve.is_some_and(|reserve| reserve.farm_debt.is_some()),
+        farm_target_farm_state,
+        farm_target_user_state,
+        farm_non_target_state_count,
+        extension_active,
+        feed_account_address,
+        feed_account_owner,
+        feed_account_executable,
+        feed_account_data_len,
+        feed_account_discriminator,
+    })
 }
 
 /// Describe the price demand for one bound request and B snapshot inside the
@@ -240,41 +413,6 @@ fn validate_decoded_facts(
     Ok(quotes)
 }
 
-/// Extension capability ceiling derived from the checked selection: any stale
-/// obligation/reserve or Farm configuration admitted by the restricted path is
-/// `SimulationOnly`, except the stale-only refresh of the single reviewed
-/// market/reserve allowlist with no Farm configuration.
-pub(crate) fn extension_usage_requirement(
-    snapshot: &PositionSnapshot,
-    selection: &ObservedSelection,
-) -> PositionPlanUsage {
-    match selection {
-        ObservedSelection::Existing(observed) if observed.farm.extension_active => {
-            if crate::position_scope_policy::verified_scope_execution_allowed(snapshot, selection) {
-                PositionPlanUsage::ExecuteAllowed
-            } else {
-                PositionPlanUsage::SimulationOnly
-            }
-        }
-        _ => PositionPlanUsage::ExecuteAllowed,
-    }
-}
-
-/// Strictest (most restrictive) of two usage ceilings. Usage can only be
-/// narrowed to `SimulationOnly`, never widened back to `ExecuteAllowed`.
-pub(crate) fn strictest_usage(
-    first: PositionPlanUsage,
-    second: PositionPlanUsage,
-) -> PositionPlanUsage {
-    if matches!(first, PositionPlanUsage::SimulationOnly)
-        || matches!(second, PositionPlanUsage::SimulationOnly)
-    {
-        PositionPlanUsage::SimulationOnly
-    } else {
-        PositionPlanUsage::ExecuteAllowed
-    }
-}
-
 /// Resolve the oracle evidence supplied to planning into the complete
 /// per-reserve observation map and the strict per-round usage ceiling.
 pub(crate) fn resolve_oracle_evidence(
@@ -284,23 +422,17 @@ pub(crate) fn resolve_oracle_evidence(
 ) -> Result<(BTreeMap<String, Vec<OracleObservation>>, PositionPlanUsage), PositionError> {
     let scope_roles = selection_scope_roles(selection);
     let has_scope = !scope_roles.is_empty();
-    let verified_execution =
-        crate::position_scope_policy::verified_scope_execution_allowed(snapshot, selection);
-    let extension_usage = extension_usage_requirement(snapshot, selection);
-    let extension_required = matches!(extension_usage, PositionPlanUsage::SimulationOnly);
-    if extension_required && !has_scope {
-        return Err(PositionError::UnsupportedConfiguration);
-    }
+    let extension_active = match selection {
+        ObservedSelection::Existing(observed) => observed.farm.extension_active,
+        ObservedSelection::CreateNew(_) => false,
+    };
     let mut observations = selection_observations(selection);
     match evidence {
         OraclePlanEvidence::NoExternalDecode => {
-            if has_scope || extension_required {
+            if has_scope || extension_active {
                 return Err(PositionError::UnsupportedConfiguration);
             }
-            Ok((
-                observations,
-                strictest_usage(PositionPlanUsage::ExecuteAllowed, extension_usage),
-            ))
+            Ok((observations, PositionPlanUsage::ExecuteAllowed))
         }
         OraclePlanEvidence::DecodeScopePrices(OracleDecodeAnswer::Failed(failure)) => {
             if !has_scope {
@@ -342,15 +474,7 @@ pub(crate) fn resolve_oracle_evidence(
                     }],
                 );
             }
-            let evidence_usage = if verified_execution {
-                PositionPlanUsage::ExecuteAllowed
-            } else {
-                PositionPlanUsage::SimulationOnly
-            };
-            Ok((
-                observations,
-                strictest_usage(evidence_usage, extension_usage),
-            ))
+            Ok((observations, PositionPlanUsage::SimulationOnly))
         }
     }
 }

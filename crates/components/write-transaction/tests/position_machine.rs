@@ -9,10 +9,11 @@ use std::path::PathBuf;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use uniclaviger_component_write_transaction::{
+    AssessPlanFacts, AssessPlanInput, AssessPlanOutcome, AssessPlanSession, AssessPlanStart,
     MAX_PRE_SIGN_REBUILDS, MAX_SAME_BYTES_RESENDS, PositionExecutionAuthority,
     PositionPolicyDecision, PositionPolicyEvent, PositionPolicySession, PositionPreview,
-    PositionTask, PositionTaskRequirement, PositionTaskStep, position_confirmation_flow,
-    position_execution_flow, position_policy_flow,
+    PositionTask, PositionTaskRequirement, PositionTaskStep, assess_plan_flow,
+    position_confirmation_flow, position_execution_flow, position_policy_flow,
 };
 use uniclaviger_data::position::*;
 use uniclaviger_data::shapes::{
@@ -1348,10 +1349,32 @@ where
 fn every_machine_has_full_cells_and_bounded_reachable_paths() {
     for spec in [
         &position_policy_flow::SPEC,
+        &assess_plan_flow::SPEC,
         &position_confirmation_flow::SPEC,
         &position_execution_flow::SPEC,
     ] {
         assert_machine_shape(spec);
+    }
+
+    // AssessPlan: every cell and bounded sequences; terminal states have no
+    // outgoing event.
+    assert_eq!(
+        bounded_walk(
+            assess_plan_flow::Event::ALL,
+            assess_plan_flow::State::Requested,
+            3,
+            &|state, event| state.step(event),
+        ),
+        assess_plan_flow::Event::ALL.len().pow(3)
+    );
+    for terminal in [
+        assess_plan_flow::State::ExecutionEligible,
+        assess_plan_flow::State::SimulationOnly,
+        assess_plan_flow::State::InputRejected,
+    ] {
+        for event in assess_plan_flow::Event::ALL {
+            assert_eq!(terminal.step(*event), None);
+        }
     }
 
     // Policy: every cell and bounded sequences.
@@ -2449,10 +2472,7 @@ fn typed_effect_failures_converge_to_one_terminal_without_later_effects() {
     .unwrap();
     plan_failed.start().unwrap();
     let failure = PositionFailure::new(PositionError::NoDebt);
-    match plan_failed
-        .plan_result(PositionTaskResult::Failed(failure))
-        .unwrap()
-    {
+    match plan_failed.plan_failed(failure).unwrap() {
         PositionTaskStep::Terminal(report) => {
             assert_eq!(report.status(), PositionStatus::Refused);
             assert_eq!(report.error(), Some(PositionError::NoDebt));
@@ -3387,4 +3407,189 @@ fn t46_old_valid_confirmation_replanned_restricted_refuses_before_any_effect() {
     assert!(task.preview_stored(fx.issued_at).is_err());
     assert!(task.preview_unavailable(fx.issued_at).is_err());
     no_effect_after_terminal(&mut task, &fx.plan, &fx);
+}
+
+// ---------------------------------------------------------------------------
+// I15a exact admission policy owner (write-transaction AssessPlan)
+// ---------------------------------------------------------------------------
+
+const VERIFIED_MARKET: &str = "Btu8835QDYgdTnMJJBSidbfQhrZzryZbMhCpty6h6Xdk";
+const VERIFIED_RESERVE: &str = "5rvXFUUZp1JsJ3bhJUYwWC2bEzo6WEnmAXZ9vnku9dDR";
+const VERIFIED_FEED: &str = "3t4JZcueEzTbVP6kLxXrL3VpWx45jDer4eqysweBchNH";
+const VERIFIED_OBLIGATION: &str = "2CepNy1SYr4eVAryUB8ReMoWTRMH6jCQX2EhpbhEBZpw";
+
+fn assess_btu_request() -> PositionRequest {
+    PositionRequest::new(
+        Scope::new("default", Network::MainnetBeta),
+        Some(WalletAddress::parse("Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r").unwrap()),
+        AccountId::new(VERIFIED_MARKET),
+        Some(AccountId::new(VERIFIED_OBLIGATION)),
+        AccountId::new(VERIFIED_RESERVE),
+        PositionAction::withdraw_collateral(100).unwrap(),
+        PositionMode::Simulate,
+    )
+    .unwrap()
+}
+
+fn verified_btu_facts() -> AssessPlanFacts {
+    AssessPlanFacts {
+        source_evidence_present: true,
+        scope_decode_present: true,
+        source_usage: PositionPlanUsage::SimulationOnly,
+        selection_existing: true,
+        position_reserve_count: 1,
+        scope_role_count: 1,
+        scope_role_reserve: Some(AccountId::new(VERIFIED_RESERVE)),
+        scope_role_feed: Some(AccountId::new(VERIFIED_FEED)),
+        scope_role_spot_index: Some(13),
+        scope_role_twap_index: None,
+        position_reserve_address: Some(AccountId::new(VERIFIED_RESERVE)),
+        reserve_lending_market: Some(AccountId::new(VERIFIED_MARKET)),
+        reserve_scope_prices: Some(AccountId::new(VERIFIED_FEED)),
+        reserve_scope_price_chain: Some([13, u16::MAX, u16::MAX, u16::MAX]),
+        reserve_max_twap_divergence_bps: Some(0),
+        reserve_has_pyth_oracle: false,
+        reserve_has_switchboard_price_oracle: false,
+        reserve_has_switchboard_twap_oracle: false,
+        reserve_has_farm_collateral: false,
+        reserve_has_farm_debt: false,
+        farm_target_farm_state: false,
+        farm_target_user_state: false,
+        farm_non_target_state_count: 0,
+        extension_active: true,
+        feed_account_address: Some(AccountId::new(VERIFIED_FEED)),
+        feed_account_owner: Some(AccountId::new(uniclaviger_data::oracle::SCOPE_ORACLE_OWNER)),
+        feed_account_executable: Some(false),
+        feed_account_data_len: Some(uniclaviger_data::oracle::SCOPE_PRICES_ACCOUNT_BYTES),
+        feed_account_discriminator: Some(uniclaviger_data::oracle::SCOPE_PRICES_DISCRIMINATOR),
+    }
+}
+
+fn assess(request: PositionRequest, facts: AssessPlanFacts) -> AssessPlanOutcome {
+    let mut session = AssessPlanSession::new();
+    session.advance(AssessPlanInput::Start(AssessPlanStart { request, facts }))
+}
+
+#[test]
+fn i15a_assess_plan_exact_allowlist_literals_and_boundaries() {
+    // Exact reviewed market/reserve/feed/index/spOT-chain/traits are eligible.
+    assert_eq!(
+        assess(assess_btu_request(), verified_btu_facts()),
+        AssessPlanOutcome::ExecutionEligible
+    );
+    assert_eq!(
+        assess(assess_btu_request(), verified_btu_facts()).usage(),
+        Some(PositionPlanUsage::ExecuteAllowed)
+    );
+
+    // Every exact literal trait is necessary: prefix/superset or any changed
+    // character stays out of the allowlist and keeps SimulationOnly.
+    let mut bad_market = assess_btu_request();
+    bad_market = PositionRequest::new(
+        bad_market.scope().clone(),
+        bad_market.wallet().cloned(),
+        AccountId::new("Btu8835QDYgdTnMJJBSidbfQhrZzryZbMhCpty6h6Xdz"),
+        bad_market.obligation().cloned(),
+        bad_market.reserve().clone(),
+        bad_market.action(),
+        bad_market.mode(),
+    )
+    .unwrap();
+    assert_eq!(
+        assess(bad_market, verified_btu_facts()),
+        AssessPlanOutcome::SimulationOnly
+    );
+
+    let mut farm_configured = verified_btu_facts();
+    farm_configured.reserve_has_farm_collateral = true;
+    assert_eq!(
+        assess(assess_btu_request(), farm_configured),
+        AssessPlanOutcome::SimulationOnly
+    );
+
+    let mut twap_enabled = verified_btu_facts();
+    twap_enabled.reserve_max_twap_divergence_bps = Some(300);
+    assert_eq!(
+        assess(assess_btu_request(), twap_enabled),
+        AssessPlanOutcome::SimulationOnly
+    );
+
+    let mut other_feed = verified_btu_facts();
+    other_feed.scope_role_feed = Some(AccountId::new(
+        "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+    ));
+    assert_eq!(
+        assess(assess_btu_request(), other_feed),
+        AssessPlanOutcome::SimulationOnly
+    );
+
+    let mut bad_feed_traits = verified_btu_facts();
+    bad_feed_traits.feed_account_discriminator = Some([0u8; 8]);
+    assert_eq!(
+        assess(assess_btu_request(), bad_feed_traits),
+        AssessPlanOutcome::SimulationOnly
+    );
+
+    let mut unverified_market = verified_btu_facts();
+    unverified_market.reserve_lending_market = Some(AccountId::new(
+        "7u3HeHxYDLhnCoErrtycNokbQYbWGzLs6JSDqGAv5PfF",
+    ));
+    assert_eq!(
+        assess(assess_btu_request(), unverified_market),
+        AssessPlanOutcome::SimulationOnly
+    );
+
+    // Missing evidence and missing Scope decode on a Scope/extension plan are
+    // rejected through the single AssessPlan input-rejection cell with the
+    // original UnsupportedConfiguration error.
+    let mut missing_evidence = verified_btu_facts();
+    missing_evidence.source_evidence_present = false;
+    assert_eq!(
+        assess(assess_btu_request(), missing_evidence),
+        AssessPlanOutcome::InputRejected(PositionError::UnsupportedConfiguration)
+    );
+    let mut no_external = verified_btu_facts();
+    no_external.scope_decode_present = false;
+    no_external.source_usage = PositionPlanUsage::ExecuteAllowed;
+    assert_eq!(
+        assess(assess_btu_request(), no_external),
+        AssessPlanOutcome::InputRejected(PositionError::UnsupportedConfiguration)
+    );
+
+    // Pyth / non-Scope positive remains execution eligible.
+    let pyth_request = PositionRequest::new(
+        Scope::new("default", Network::MainnetBeta),
+        Some(wallet()),
+        addr(1),
+        Some(addr(2)),
+        addr(3),
+        PositionAction::deposit(100).unwrap(),
+        PositionMode::Simulate,
+    )
+    .unwrap();
+    let mut pyth_facts = verified_btu_facts();
+    pyth_facts.scope_decode_present = false;
+    pyth_facts.source_usage = PositionPlanUsage::ExecuteAllowed;
+    pyth_facts.selection_existing = false;
+    pyth_facts.position_reserve_count = 1;
+    pyth_facts.scope_role_count = 0;
+    pyth_facts.scope_role_reserve = None;
+    pyth_facts.scope_role_feed = None;
+    pyth_facts.scope_role_spot_index = None;
+    pyth_facts.scope_role_twap_index = None;
+    pyth_facts.position_reserve_address = Some(addr(3));
+    pyth_facts.reserve_lending_market = Some(addr(1));
+    pyth_facts.reserve_scope_prices = None;
+    pyth_facts.reserve_scope_price_chain = None;
+    pyth_facts.reserve_max_twap_divergence_bps = None;
+    pyth_facts.extension_active = false;
+    pyth_facts.feed_account_address = None;
+    pyth_facts.feed_account_owner = None;
+    pyth_facts.feed_account_executable = None;
+    pyth_facts.feed_account_data_len = None;
+    pyth_facts.feed_account_discriminator = None;
+    assert_eq!(
+        assess(pyth_request, pyth_facts),
+        AssessPlanOutcome::ExecutionEligible
+    );
 }

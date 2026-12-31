@@ -1173,9 +1173,9 @@ pub fn fixture_plan_evidence(
             }
         }
     };
-    let plan = match uniclaviger_klend::PositionPlannerTask.plan_position(request, &snapshot) {
-        PositionTaskResult::Completed(plan) => plan,
-        PositionTaskResult::Failed(failure) => panic!("fixture plan failed: {failure:?}"),
+    let plan = match uniclaviger_klend::PositionPlannerTask.plan(request, &snapshot) {
+        Ok(plan) => plan,
+        Err(error) => panic!("fixture plan failed: {error:?}"),
     };
     let evidence = match uniclaviger_klend::PositionPlannerTask.build_simulation_evidence(
         &plan,

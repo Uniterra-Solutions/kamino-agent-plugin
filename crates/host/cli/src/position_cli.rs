@@ -17,10 +17,13 @@ use uniclaviger_component_task_contract::contracts::{
     PositionPlannerTask as PlannerDescriptor, ReadPositionSnapshotTask as ReadDescriptor,
     TaskContract,
 };
+use uniclaviger_component_write_transaction::{
+    AssessPlanFacts, AssessPlanInput, AssessPlanOutcome, AssessPlanSession, AssessPlanStart,
+};
 use uniclaviger_data::oracle::{OracleDecodeAnswer, OracleDecodeInput, PriceDemand};
 use uniclaviger_data::position::{
     ObservedBatch, PlannedPosition, PositionError, PositionFailure, PositionPlan,
-    PositionPlanningInput, PositionReadInput, PositionRequest, PositionSnapshot,
+    PositionPlanUsage, PositionPlanningInput, PositionReadInput, PositionRequest, PositionSnapshot,
     PositionTaskResult,
 };
 use uniclaviger_data::shapes::{AccountId, RequestId, Slot, Timestamp};
@@ -270,7 +273,79 @@ impl PositionPlannerPort for KlendPlannerAdapter {
                 code: uniclaviger_data::write::WriteErrorCode::ContractViolation,
             }));
         }
-        KlendPlannerTask.plan_position_input(input)
+        let evidence = match KlendPlannerTask.describe_plan_admission(&input) {
+            PositionTaskResult::Completed(evidence) => evidence,
+            PositionTaskResult::Failed(failure) => return PositionTaskResult::Failed(failure),
+        };
+        let facts = AssessPlanFacts {
+            source_evidence_present: evidence.source_evidence_present,
+            scope_decode_present: evidence.scope_decode_present,
+            source_usage: evidence.source_usage,
+            selection_existing: evidence.selection_existing,
+            position_reserve_count: evidence.position_reserve_count,
+            scope_role_count: evidence.scope_role_count,
+            scope_role_reserve: evidence.scope_role_reserve,
+            scope_role_feed: evidence.scope_role_feed,
+            scope_role_spot_index: evidence.scope_role_spot_index,
+            scope_role_twap_index: evidence.scope_role_twap_index,
+            position_reserve_address: evidence.position_reserve_address,
+            reserve_lending_market: evidence.reserve_lending_market,
+            reserve_scope_prices: evidence.reserve_scope_prices,
+            reserve_scope_price_chain: evidence.reserve_scope_price_chain,
+            reserve_max_twap_divergence_bps: evidence.reserve_max_twap_divergence_bps,
+            reserve_has_pyth_oracle: evidence.reserve_has_pyth_oracle,
+            reserve_has_switchboard_price_oracle: evidence.reserve_has_switchboard_price_oracle,
+            reserve_has_switchboard_twap_oracle: evidence.reserve_has_switchboard_twap_oracle,
+            reserve_has_farm_collateral: evidence.reserve_has_farm_collateral,
+            reserve_has_farm_debt: evidence.reserve_has_farm_debt,
+            farm_target_farm_state: evidence.farm_target_farm_state,
+            farm_target_user_state: evidence.farm_target_user_state,
+            farm_non_target_state_count: evidence.farm_non_target_state_count,
+            extension_active: evidence.extension_active,
+            feed_account_address: evidence.feed_account_address,
+            feed_account_owner: evidence.feed_account_owner,
+            feed_account_executable: evidence.feed_account_executable,
+            feed_account_data_len: evidence.feed_account_data_len,
+            feed_account_discriminator: evidence.feed_account_discriminator,
+        };
+        let mut session = AssessPlanSession::new();
+        let assessment = session.advance(AssessPlanInput::Start(AssessPlanStart {
+            request: input.request().clone(),
+            facts,
+        }));
+        let usage = match assessment {
+            AssessPlanOutcome::ExecutionEligible => PositionPlanUsage::ExecuteAllowed,
+            AssessPlanOutcome::SimulationOnly => PositionPlanUsage::SimulationOnly,
+            other => {
+                return PositionTaskResult::Failed(PositionFailure::new(other.error().unwrap_or(
+                    PositionError::Write {
+                        code: uniclaviger_data::write::WriteErrorCode::ContractViolation,
+                    },
+                )));
+            }
+        };
+        match KlendPlannerTask.plan_position_input(input) {
+            PositionTaskResult::Completed(planned) => {
+                let plan = planned.plan().clone();
+                let planned = if let Some(facts) = planned.deposit_facts() {
+                    PlannedPosition::with_deposit_facts(plan, usage, *facts)
+                } else if let Some(facts) = planned.withdraw_facts() {
+                    PlannedPosition::with_withdraw_facts(plan, usage, *facts)
+                } else if let Some(facts) = planned.repay_facts() {
+                    PlannedPosition::with_repay_facts(plan, usage, *facts)
+                } else if let Some(facts) = planned.borrow_facts() {
+                    PlannedPosition::with_borrow_facts(plan, usage, *facts)
+                } else {
+                    return PositionTaskResult::Failed(PositionFailure::new(
+                        PositionError::Write {
+                            code: uniclaviger_data::write::WriteErrorCode::ContractViolation,
+                        },
+                    ));
+                };
+                PositionTaskResult::Completed(planned)
+            }
+            PositionTaskResult::Failed(failure) => PositionTaskResult::Failed(failure),
+        }
     }
 
     fn read_position_snapshot(

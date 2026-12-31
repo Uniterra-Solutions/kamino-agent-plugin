@@ -25,13 +25,14 @@ use crate::position_policy::{contract_violation, validate_plan};
 
 pub use crate::position_execution::position_execution_flow;
 pub use crate::position_policy::{
+    AssessPlanFacts, AssessPlanInput, AssessPlanOutcome, AssessPlanSession, AssessPlanStart,
     BorrowInput, BorrowIntent, BorrowOutcome, BorrowSession, BorrowStart, DepositCollateralInput,
     DepositCollateralOutcome, DepositCollateralSession, DepositCollateralStart, DepositIntent,
     PositionExecutionAuthority, PositionPolicyDecision, PositionPolicyEvent, PositionPolicyOutcome,
     PositionPolicySession, RepayInput, RepayOutcome, RepaySession, RepayStart, RepaymentIntent,
     WithdrawCollateralInput, WithdrawCollateralOutcome, WithdrawCollateralSession,
-    WithdrawCollateralStart, WithdrawIntent, borrow_flow, deposit_collateral_flow,
-    position_policy_flow, repay_flow, withdraw_collateral_flow,
+    WithdrawCollateralStart, WithdrawIntent, assess_plan_flow, borrow_flow,
+    deposit_collateral_flow, position_policy_flow, repay_flow, withdraw_collateral_flow,
 };
 
 /// Maximum number of pre-signature rebuilds allowed after a blockhash/height
@@ -745,21 +746,6 @@ impl PositionTask {
         }
     }
 
-    /// Transitional compatibility entry for the old non-Scope bare-plan flow.
-    /// It is equivalent to supplying an explicit `ExecuteAllowed` ceiling; T35
-    /// removes the formal Host bare-plan call path. New callers must use
-    /// [`PositionTask::plan_planned`] with the checked usage ceiling.
-    pub fn plan_ready(&mut self, plan: PositionPlan) -> Result<PositionTaskStep, PositionError> {
-        self.accept_plan(
-            plan,
-            PositionPlanUsage::ExecuteAllowed,
-            None,
-            None,
-            None,
-            None,
-        )
-    }
-
     /// Single checked plan entry: accept the frozen plan together with its
     /// per-round usage ceiling. Any Scope role carries `SimulationOnly` and can
     /// never reach an execution effect; execute replanning under that ceiling
@@ -776,18 +762,6 @@ impl PositionTask {
             planned.repay_facts(),
             planned.borrow_facts(),
         )
-    }
-
-    /// Insert a terminal report for a SimulationOnly deposit. Other operations
-    /// remain unchanged.
-    pub fn plan_planned_result(
-        &mut self,
-        result: PositionTaskResult<PlannedPosition>,
-    ) -> Result<PositionTaskStep, PositionError> {
-        match result {
-            PositionTaskResult::Completed(planned) => self.plan_planned(planned),
-            PositionTaskResult::Failed(failure) => self.plan_failed(failure),
-        }
     }
 
     fn plan_action_admission(
@@ -959,19 +933,6 @@ impl PositionTask {
                 ))
             }
             None => Err(self.record_contract_error()),
-        }
-    }
-
-    /// Apply the typed compatibility planner result directly. `Failed` carries
-    /// a fixed code and stage and converges into one early refusal without any
-    /// plan.
-    pub fn plan_result(
-        &mut self,
-        result: PositionTaskResult<PositionPlan>,
-    ) -> Result<PositionTaskStep, PositionError> {
-        match result {
-            PositionTaskResult::Completed(plan) => self.plan_ready(plan),
-            PositionTaskResult::Failed(failure) => self.plan_failed(failure),
         }
     }
 

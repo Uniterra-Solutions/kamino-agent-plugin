@@ -133,12 +133,8 @@ fn plan_with_evidence(
         },
         crate::position_oracle::observed_action_side(request, snapshot),
     )?;
-    let (observations, evidence_usage) =
+    let (observations, usage) =
         crate::position_oracle::resolve_oracle_evidence(snapshot, &selection, evidence)?;
-    let usage = crate::position_oracle::strictest_usage(
-        evidence_usage,
-        crate::position_oracle::extension_usage_requirement(snapshot, &selection),
-    );
     replace_selection_observations(&mut selection, observations);
     let (plan, deposit_facts, withdraw_facts, repay_facts, borrow_facts) = match operation {
         RegisteredOperation::Deposit => {
