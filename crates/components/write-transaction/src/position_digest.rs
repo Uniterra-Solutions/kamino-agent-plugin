@@ -13,7 +13,10 @@
 //! * observation slots (rent source slot, snapshot slot, blockhash) are not
 //!   authorization fields and are deliberately not encoded.
 //!
-//! The confirmation digest is SHA-256 over the complete canonical payload.
+//! This module is the single owner of the v2 confirmation domain
+//! (`kamino-write-confirmation/v2`), field order, length/number encoding,
+//! optional markers, nonce/time fields and digest derivation; the resulting
+//! 32-byte digest is shown as lowercase 64-hex by the shared data shape.
 //! `PositionPreview::build` exposes the payload only through its result shape;
 //! the raw encoder stays private to this crate.
 
@@ -24,6 +27,8 @@ use uniclaviger_data::write::{
     AccountMetaPlan, ConfirmationDigest, InstructionPlan, MAX_TRANSACTION_BYTES, PolicyVersion,
     WriteErrorCode,
 };
+
+const CONFIRMATION_DOMAIN: &str = "kamino-write-confirmation/v2";
 
 fn write_value(buffer: &mut Vec<u8>, name: &str, value: &[u8]) {
     buffer.extend_from_slice(&(name.len() as u32).to_be_bytes());
@@ -461,17 +466,6 @@ impl<'a> PositionConfirmationBinding<'a> {
     }
 }
 
-/// Encode the complete frozen plan plus preview time/nonce window into the
-/// canonical v2 payload bytes through the single confirmation field contract.
-pub(crate) fn canonical_payload(
-    plan: &PositionPlan,
-    nonce: &str,
-    issued_at: Timestamp,
-    expires_at: Timestamp,
-) -> Result<Vec<u8>, PositionError> {
-    PositionConfirmationBinding::new(plan, nonce, issued_at, expires_at)?.canonical_payload()
-}
-
 fn encode_confirmation_binding(
     plan: &PositionPlan,
     nonce: &str,
@@ -481,7 +475,7 @@ fn encode_confirmation_binding(
     let policy = plan.policy();
     let mut out = Vec::new();
 
-    write_value(&mut out, "domain", POSITION_CONFIRMATION_DOMAIN.as_bytes());
+    write_value(&mut out, "domain", CONFIRMATION_DOMAIN.as_bytes());
     write_value(
         &mut out,
         "plan_schema_version",
@@ -632,9 +626,11 @@ fn encode_confirmation_binding(
 }
 
 pub(crate) fn digest_from_payload(payload: &[u8]) -> ConfirmationDigest {
-    let mut hasher = Sha256::new();
-    hasher.update(payload);
-    ConfirmationDigest::from_bytes(hasher.finalize().into())
+    ConfirmationDigest::from_bytes(sha256_message(payload))
+}
+
+pub(crate) fn payload_matches_digest(payload: &[u8], digest: ConfirmationDigest) -> bool {
+    digest_from_payload(payload) == digest
 }
 
 pub(crate) fn sha256_message(message: &[u8]) -> [u8; 32] {

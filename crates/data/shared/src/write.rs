@@ -1291,7 +1291,8 @@ impl MessageDigest {
     }
 
     pub fn parse_hex(input: &str) -> Result<Self, SafeError> {
-        let bytes = decode_hex_32(input).ok_or_else(|| invalid("invalid message digest"))?;
+        let bytes =
+            decode_hex_fixed::<32>(input).ok_or_else(|| invalid("invalid message digest"))?;
         Ok(Self { bytes })
     }
 
@@ -1340,8 +1341,10 @@ impl<'de> Deserialize<'de> for MessageDigest {
 }
 
 data! {
-    /// SHA-256 confirmation digest binding immutable intent fields and bounds
-    /// (hex-serialized). Never carries key material.
+    /// SHA-256 confirmation digest value (64 lowercase hex characters when
+    /// serialized; parsing accepts either hex case). Canonical payload fields,
+    /// field order and hash rules are owned by the confirmation encoder. Never
+    /// carries key material.
     #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub struct ConfirmationDigest {
         bytes: [u8; 32],
@@ -1354,7 +1357,8 @@ impl ConfirmationDigest {
     }
 
     pub fn parse_hex(input: &str) -> Result<Self, SafeError> {
-        let bytes = decode_hex_32(input).ok_or_else(|| invalid("invalid confirmation digest"))?;
+        let bytes =
+            decode_hex_fixed::<32>(input).ok_or_else(|| invalid("invalid confirmation digest"))?;
         Ok(Self { bytes })
     }
 
@@ -1473,7 +1477,8 @@ impl SignatureBytes {
     }
 
     pub fn parse_hex(input: &str) -> Result<Self, SafeError> {
-        let bytes = decode_hex_64(input).ok_or_else(|| invalid("invalid signature bytes"))?;
+        let bytes =
+            decode_hex_fixed::<64>(input).ok_or_else(|| invalid("invalid signature bytes"))?;
         Ok(Self { bytes })
     }
 
@@ -2720,34 +2725,16 @@ fn decode_hex_digit(byte: u8) -> Option<u8> {
     }
 }
 
-fn decode_hex_32(input: &str) -> Option<[u8; 32]> {
+fn decode_hex_fixed<const N: usize>(input: &str) -> Option<[u8; N]> {
     let raw = input.as_bytes();
-    if raw.len() != 64 {
+    if raw.len() != N * 2 {
         return None;
     }
-    let mut output = [0u8; 32];
-    let mut index = 0;
-    while index < 32 {
+    let mut output = [0u8; N];
+    for (index, slot) in output.iter_mut().enumerate() {
         let high = decode_hex_digit(raw[index * 2])?;
         let low = decode_hex_digit(raw[index * 2 + 1])?;
-        output[index] = (high << 4) | low;
-        index += 1;
-    }
-    Some(output)
-}
-
-fn decode_hex_64(input: &str) -> Option<[u8; 64]> {
-    let raw = input.as_bytes();
-    if raw.len() != 128 {
-        return None;
-    }
-    let mut output = [0u8; 64];
-    let mut index = 0;
-    while index < 64 {
-        let high = decode_hex_digit(raw[index * 2])?;
-        let low = decode_hex_digit(raw[index * 2 + 1])?;
-        output[index] = (high << 4) | low;
-        index += 1;
+        *slot = (high << 4) | low;
     }
     Some(output)
 }
