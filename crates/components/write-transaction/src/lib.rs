@@ -79,6 +79,7 @@ pub mod position_task;
 pub mod write_task;
 
 pub use position_task::{
+    AssessPlanFacts, AssessPlanInput, AssessPlanOutcome, AssessPlanSession, AssessPlanStart,
     BorrowInput, BorrowIntent, BorrowOutcome, BorrowSession, BorrowStart, DepositCollateralInput,
     DepositCollateralOutcome, DepositCollateralSession, DepositCollateralStart, DepositIntent,
     MAX_PRE_SIGN_REBUILDS, MAX_SAME_BYTES_RESENDS, PositionExecutionAuthority,
@@ -86,8 +87,8 @@ pub use position_task::{
     PositionPreview, PositionTask, PositionTaskRequirement, PositionTaskStep, RepayInput,
     RepayOutcome, RepaySession, RepayStart, RepaymentIntent, WithdrawCollateralInput,
     WithdrawCollateralOutcome, WithdrawCollateralSession, WithdrawCollateralStart, WithdrawIntent,
-    borrow_flow, deposit_collateral_flow, position_confirmation_flow, position_execution_flow,
-    position_policy_flow, repay_flow, withdraw_collateral_flow,
+    assess_plan_flow, borrow_flow, deposit_collateral_flow, position_confirmation_flow,
+    position_execution_flow, position_policy_flow, repay_flow, withdraw_collateral_flow,
 };
 pub use write_task::{
     ConfirmationEvent, ConfirmationTask, ExecutionEvent, ExecutionOutcome, ExecutionTask,

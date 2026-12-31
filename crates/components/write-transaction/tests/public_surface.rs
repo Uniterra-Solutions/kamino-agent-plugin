@@ -60,13 +60,15 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
         "position_task.rs: pub use crate::position_execution::position_execution_flow;",
         "position_task.rs: pub position_confirmation_flow {",
         "position_policy.rs: pub position_policy_flow {",
+        "position_policy.rs: pub assess_plan_flow {",
+        "position_policy.rs: pub struct AssessPlanSession {",
+        "position_policy.rs: pub struct AssessPlanFacts {",
         "position_execution.rs: pub position_execution_flow {",
         "position_task.rs: pub enum PositionTaskRequirement {",
         "position_task.rs: pub enum PositionTaskStep {",
         "position_task.rs: pub struct PositionPreview {",
         "position_task.rs: pub struct PositionTask {",
         "position_task.rs: pub fn plan_planned(",
-        "position_task.rs: pub fn plan_planned_result(",
         "position_task.rs: pub fn plan_usage(&self) -> Option<PositionPlanUsage> {",
         "position_policy.rs: pub enum PositionExecutionAuthority {",
         "position_policy.rs: pub enum PositionPolicyDecision {",
@@ -102,6 +104,9 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
         "pub fn digest_from_payload",
         "pub fn validate_plan(",
         "pub fn valid_execution_self_transition",
+        "pub fn plan_ready(",
+        "pub fn plan_result(",
+        "pub fn plan_planned_result(",
     ];
     for file in &files {
         let text = fs::read_to_string(file).expect("read source");

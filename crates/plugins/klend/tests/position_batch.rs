@@ -29,8 +29,6 @@ mod position_deposit;
 mod position_oracle;
 #[path = "../src/position_repay.rs"]
 mod position_repay;
-#[path = "../src/position_scope_policy.rs"]
-mod position_scope_policy;
 #[path = "../src/position_withdraw.rs"]
 mod position_withdraw;
 #[path = "../src/rpc.rs"]
@@ -4431,7 +4429,6 @@ fn verified_btu_market_scope_plan_is_execute_allowed_but_unverified_market_stays
         plan_scope_case(&common, &request, &snapshot, evidence),
         "verified BTU Scope withdraw",
     );
-    assert_eq!(planned.usage(), PositionPlanUsage::ExecuteAllowed);
     assert!(
         planned
             .plan()
@@ -4460,7 +4457,7 @@ fn verified_btu_market_scope_plan_is_execute_allowed_but_unverified_market_stays
         batch_slot,
     );
     let fresh_facts = btu_spot_facts(&fresh_accounts, Slot(batch_slot));
-    let fresh_planned = require_planned(
+    let _fresh_planned = require_planned(
         plan_scope_case(
             &common,
             &request,
@@ -4469,72 +4466,9 @@ fn verified_btu_market_scope_plan_is_execute_allowed_but_unverified_market_stays
         ),
         "fresh verified BTU Scope withdraw",
     );
-    assert_eq!(fresh_planned.usage(), PositionPlanUsage::ExecuteAllowed);
-
-    // Selection-level policy boundaries: the reviewed pair is accepted, while
-    // Farm configuration, TWAP re-enablement, feed substitution, and Scope
-    // shape changes are never unlocked.
-    let selection = verify_observed_selection_with_side(
-        &ObservedSelectionRequest {
-            snapshot: &snapshot,
-            wallet: request.wallet().unwrap(),
-            market: request.market(),
-            requested_obligation: request.obligation(),
-            target_reserve: request.reserve(),
-            target_requires_referrer_state: false,
-            allow_create_new: false,
-        },
-        Some(layout::farm_layout::FarmSide::Collateral),
-    )
-    .unwrap();
-    assert!(position_scope_policy::verified_scope_execution_allowed(
-        &snapshot, &selection
-    ));
-    let ObservedSelection::Existing(observed) = selection.clone() else {
-        panic!("expected existing selection");
-    };
-    let mut farm_configured = observed.clone();
-    farm_configured.position.reserves[0].reserve.farm_collateral =
-        Some("JAvnB9AKtgPsTEoKmn24Bq64UMoYcrtWtq42HHBdsPkh".to_string());
-    assert!(!position_scope_policy::verified_scope_execution_allowed(
-        &snapshot,
-        &ObservedSelection::Existing(farm_configured)
-    ));
-    let mut twap_enabled = observed.clone();
-    twap_enabled.position.reserves[0]
-        .reserve
-        .max_twap_divergence_bps = 300;
-    assert!(!position_scope_policy::verified_scope_execution_allowed(
-        &snapshot,
-        &ObservedSelection::Existing(twap_enabled)
-    ));
-    let mut other_feed = observed.clone();
-    other_feed.scope_roles[0].feed = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin".to_string();
-    assert!(!position_scope_policy::verified_scope_execution_allowed(
-        &snapshot,
-        &ObservedSelection::Existing(other_feed)
-    ));
-
-    // Corrupting the same-batch Scope feed account traits also refuses the
-    // executable policy even with the exact reviewed addresses.
-    let feed_address = AccountId::new("3t4JZcueEzTbVP6kLxXrL3VpWx45jDer4eqysweBchNH");
-    let mut bad_feed_accounts = accounts.clone();
-    bad_feed_accounts
-        .get_mut(feed_address.as_str())
-        .unwrap()
-        .data[..8]
-        .fill(0);
-    let bad_feed_snapshot = build_btu_snapshot(
-        &bad_feed_accounts,
-        &executable,
-        scan_slot,
-        floor_slot,
-        batch_slot,
-    );
-    assert!(!position_scope_policy::verified_scope_execution_allowed(
-        &bad_feed_snapshot,
-        &ObservedSelection::Existing(observed.clone())
-    ));
+    // The exact allowlist and admission usage ceiling are answered only by the
+    // write-transaction AssessPlan operation; KLend returns evidence facts and
+    // keeps only the protocol plan assertions above.
 
     // Same feed owner/length/discriminator and TWAP-disabled single-segment
     // spot shape on an unverified market/reserve stays SimulationOnly.

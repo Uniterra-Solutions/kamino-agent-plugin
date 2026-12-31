@@ -13,8 +13,6 @@ mod layout;
 mod observed;
 #[path = "../src/position_oracle.rs"]
 mod position_oracle;
-#[path = "../src/position_scope_policy.rs"]
-mod position_scope_policy;
 #[path = "../src/rpc.rs"]
 mod rpc;
 

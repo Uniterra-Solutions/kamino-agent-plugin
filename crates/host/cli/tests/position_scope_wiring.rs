@@ -245,10 +245,12 @@ fn compute_bundle(
         }
     };
     let planning = PositionPlanningInput::new(request.clone(), snapshot.clone(), evidence).unwrap();
-    let planned = match KlendPlannerTask.plan_position_input(planning.clone()) {
-        PositionTaskResult::Completed(planned) => planned,
-        PositionTaskResult::Failed(failure) => panic!("scope fixture plan failed: {failure:?}"),
-    };
+    let mut adapter = KlendPlannerAdapter;
+    let planned =
+        match adapter.plan_position_input(PositionPlannerTask::descriptor(), planning.clone()) {
+            PositionTaskResult::Completed(planned) => planned,
+            PositionTaskResult::Failed(failure) => panic!("scope fixture plan failed: {failure:?}"),
+        };
     let evidence = match KlendPlannerTask.build_simulation_evidence(
         planned.plan(),
         &snapshot,
@@ -657,7 +659,8 @@ fn t40_bundle(material: &T40Material, action: PositionAction) -> T40Bundle {
         }
     };
     let planning = PositionPlanningInput::new(request.clone(), snapshot.clone(), evidence).unwrap();
-    let planned = match KlendPlannerTask.plan_position_input(planning) {
+    let mut adapter = KlendPlannerAdapter;
+    let planned = match adapter.plan_position_input(PositionPlannerTask::descriptor(), planning) {
         PositionTaskResult::Completed(planned) => planned,
         PositionTaskResult::Failed(failure) => {
             panic!("T40 plan failed for {action:?}: {failure:?}")
@@ -2104,7 +2107,8 @@ fn t46_no_external_decode_and_bare_plan_reject_extension_without_usage_drop() {
         OraclePlanEvidence::DecodeScopePrices(answer),
     )
     .unwrap();
-    let planned = match KlendPlannerTask.plan_position_input(planning) {
+    let mut adapter = KlendPlannerAdapter;
+    let planned = match adapter.plan_position_input(PositionPlannerTask::descriptor(), planning) {
         PositionTaskResult::Completed(planned) => planned,
         PositionTaskResult::Failed(failure) => panic!("T46 checked plan failed: {failure:?}"),
     };
@@ -2118,7 +2122,7 @@ fn t46_no_external_decode_and_bare_plan_reject_extension_without_usage_drop() {
         OraclePlanEvidence::NoExternalDecode,
     )
     .unwrap();
-    match KlendPlannerTask.plan_position_input(no_external) {
+    match adapter.plan_position_input(PositionPlannerTask::descriptor(), no_external) {
         PositionTaskResult::Failed(failure) => {
             assert_eq!(failure.error(), PositionError::UnsupportedConfiguration)
         }
@@ -2127,11 +2131,9 @@ fn t46_no_external_decode_and_bare_plan_reject_extension_without_usage_drop() {
 
     // The old bare plan entry drops usage and must explicitly reject restricted
     // input rather than return an executable plan without a ceiling.
-    match KlendPlannerTask.plan_position(&request, &snapshot) {
-        PositionTaskResult::Failed(failure) => {
-            assert_eq!(failure.error(), PositionError::UnsupportedConfiguration)
-        }
-        other => panic!("bare plan entry accepted restricted extension input: {other:?}"),
+    match KlendPlannerTask.plan(&request, &snapshot) {
+        Err(error) => assert_eq!(error, PositionError::UnsupportedConfiguration),
+        Ok(_) => panic!("bare plan entry accepted restricted extension input"),
     }
 
     // Fresh non-Scope Pyth input still uses the original executable flow.
