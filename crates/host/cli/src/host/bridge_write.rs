@@ -30,10 +30,10 @@ use uniclaviger_data::signer::{
 use uniclaviger_data::write::{MessageDigest, SignatureBytes, SignedTransaction, UnsignedMessage};
 use uniclaviger_evm::{
     BuildApprovalInput, BuildApprovalTask, BuildBurnInput, BuildBurnTask, BuildReceiveInput,
-    BuildReceiveTask, DecideApprovalInput, DecideApprovalOutcome, DecideApprovalTask, EvmProfile,
-    EvmResultClass, EvmTransaction, ValidateAssetInput, ValidateAssetTask, ValidateSpenderInput,
-    ValidateSpenderTask, encode_signed_transaction, encode_unsigned_transaction,
-    extract_burn_message, signing_digest, transaction_hash,
+    BuildReceiveTask, DecideApprovalInput, DecideApprovalOutcome, DecideApprovalTask,
+    EncodeTransactionInput, EncodeTransactionTask, EvmError, EvmProfile, EvmResultClass,
+    EvmTransaction, ValidateAssetInput, ValidateAssetTask, ValidateSpenderInput,
+    ValidateSpenderTask, extract_burn_message,
 };
 use uniclaviger_solana_cctp::{
     BurnPlanRequest, CctpPlan, CctpSignerSignature, CompiledCctpTransaction, ObservedSolanaAccount,
@@ -551,10 +551,24 @@ fn evm_plan_and_receipt(
     )?;
     let gas_task = estimate_gas_task(deps, chain)?;
     let gas = evm_plan_outcome(gas_task.run(from, call), BridgeStage::Simulate)?;
-    let transaction = EvmTransaction::new(chain, nonce, &quote, gas, call)
+    let encoded = EncodeTransactionTask::new()
+        .run(EncodeTransactionInput::Quote {
+            chain,
+            nonce,
+            fee: &quote,
+            gas_limit: gas,
+            call,
+            access_list: Vec::new(),
+        })
+        .into_result()
         .map_err(|error| evm_error(error, BridgeStage::Simulate))?;
-    let unsigned_bytes = encode_unsigned_transaction(&transaction);
-    let signing = MessageDigest::from_bytes(signing_digest(&transaction));
+    let transaction = encoded.transaction().clone();
+    let unsigned_bytes = encoded.bytes().to_vec();
+    let signing_value = encoded
+        .signing_digest()
+        .ok_or(EvmError::InvalidRequest)
+        .map_err(|error| evm_error(error, BridgeStage::Simulate))?;
+    let signing = MessageDigest::from_bytes(signing_value);
     let message_digest = match step {
         BridgeWriteStep::Approve => None,
         BridgeWriteStep::Burn | BridgeWriteStep::Receive => Some(signing),
@@ -1683,9 +1697,18 @@ fn local_verify_and_artifact(
                     "local EVM signature verification failed; zero broadcast",
                 )));
             }
-            let signed_bytes = encode_signed_transaction(transaction, &signature.bytes())
+            let signature_bytes = signature.bytes();
+            let encoded = EncodeTransactionTask::new()
+                .run(EncodeTransactionInput::Signed {
+                    transaction,
+                    signature: &signature_bytes,
+                })
+                .into_result()
                 .map_err(|error| evm_error(error, BridgeStage::Sign))?;
-            let hash = transaction_hash(&signed_bytes)
+            let signed_bytes = encoded.bytes().to_vec();
+            let hash = encoded
+                .transaction_hash()
+                .ok_or(EvmError::InvalidSignature)
                 .map_err(|error| evm_error(error, BridgeStage::Sign))?;
             let tx_identity = BridgeTransactionIdentity::evm(*chain, hash)
                 .map_err(|_| unsupported_stage(BridgeStage::Sign))?;

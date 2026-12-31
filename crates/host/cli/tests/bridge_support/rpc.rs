@@ -6,7 +6,10 @@ use std::rc::Rc;
 use serde_json::{Value, json};
 use uniclaviger_data::shapes::WalletAddress;
 use uniclaviger_data::write::SignatureBytes;
-use uniclaviger_evm::{EvmHttpRequest, EvmHttpResponse, EvmRpcTransport, EvmTransportError};
+use uniclaviger_evm::{
+    DecodeTransactionInput, DecodeTransactionTask, EvmHttpRequest, EvmHttpResponse,
+    EvmRpcTransport, EvmTransportError,
+};
 use uniclaviger_rpc::{RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTransportError};
 use uniclaviger_tx_submit::{
     RpcHttpRequest as TxHttpRequest, RpcHttpResponse as TxHttpResponse,
@@ -158,7 +161,10 @@ impl ScriptedEvm {
             if let Some(text) = params.get(0).and_then(Value::as_str) {
                 let bytes = hex_decode(text);
                 state.sent.push(bytes.clone());
-                if let Ok(hash) = uniclaviger_evm::transaction_hash(&bytes) {
+                if let Ok(hash) = DecodeTransactionTask::new()
+                    .run(DecodeTransactionInput { bytes: &bytes })
+                    .into_transaction_hash()
+                {
                     state.last_sent_hash = Some(hash.as_str().to_string());
                 }
             }
@@ -216,7 +222,12 @@ impl ScriptedEvm {
             }
             "eth_sendRawTransaction" => {
                 if let Some(text) = params.get(0).and_then(Value::as_str) {
-                    match uniclaviger_evm::transaction_hash(&hex_decode(text)) {
+                    match DecodeTransactionTask::new()
+                        .run(DecodeTransactionInput {
+                            bytes: &hex_decode(text),
+                        })
+                        .into_transaction_hash()
+                    {
                         Ok(hash) => ScriptReply::Result(Value::String(hash.as_str().to_string())),
                         Err(_) => ScriptReply::error(-32_000, "invalid signed transaction"),
                     }

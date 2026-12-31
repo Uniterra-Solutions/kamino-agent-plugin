@@ -20,8 +20,9 @@
 //!
 //! ABI/wire helpers stay crate-private; only the profiles, closed operation
 //! machines (including BuildApproval/BuildBurn/BuildReceive/ValidateAsset/
-//! ValidateSpender/ValidateCall and DecodeAbiBytes), codec/receipt/event types
-//! and the RPC task are exported:
+//! ValidateSpender/ValidateCall, DecodeAbiBytes and EncodeTransaction/
+//! DecodeTransaction/VerifyAndFreeze), codec/receipt/event types and the RPC
+//! task are exported:
 //!
 //! ```compile_fail
 //! use uniclaviger_evm::calldata::encode_deposit_for_burn;
@@ -75,9 +76,11 @@ pub use calldata::{
     build_receive_flow, validate_call_flow, validate_spender_flow,
 };
 pub use encode::{
-    AccessListEntry, DecodedEvmTransaction, EvmTransaction, decode_transaction,
-    encode_signed_transaction, encode_unsigned_transaction, keccak256, keccak256_hex,
-    signing_digest, transaction_hash, validate_signed_transaction_for_profile,
+    AccessListEntry, DecodeTransactionInput, DecodeTransactionOutcome, DecodeTransactionTask,
+    DecodedEvmTransaction, EncodeTransactionInput, EncodeTransactionOutcome, EncodeTransactionTask,
+    EncodedEvmTransaction, EvmTransaction, FrozenEvmTransaction, VerifyAndFreezeInput,
+    VerifyAndFreezeOutcome, VerifyAndFreezeTask, decode_transaction_flow, encode_transaction_flow,
+    keccak256, keccak256_hex, verify_and_freeze_flow,
 };
 pub use endpoint::{
     EndpointPolicyMetadata, ResolvedEndpoint, resolve_endpoint, verify_endpoint_policy,

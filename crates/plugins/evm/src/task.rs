@@ -18,8 +18,8 @@ use uniclaviger_kernel::machine;
 use crate::allowance::{AllowanceObservation, decode_allowance_result};
 use crate::calldata::{build_allowance_call, validate_call_parts};
 use crate::encode::{
-    encode_hex_prefixed, parse_hex_quantity_u64, parse_hex_quantity_u128, transaction_hash,
-    validate_signed_transaction_for_profile,
+    VerifyAndFreezeInput, VerifyAndFreezeTask, encode_hex_prefixed, parse_hex_quantity_u64,
+    parse_hex_quantity_u128,
 };
 use crate::endpoint::ResolvedEndpoint;
 use crate::nonce_gas::EvmFeeQuote;
@@ -2322,10 +2322,17 @@ impl<'a> EvmTask<'a> {
     /// Keccak-256 hash of the exact signed bytes.
     pub fn send_raw_transaction(&self, signed_bytes: &[u8]) -> EvmOutcome<EvmTransactionHash> {
         let profile = self.profile;
+        let freeze = || {
+            VerifyAndFreezeTask::new()
+                .run(VerifyAndFreezeInput {
+                    profile,
+                    bytes: signed_bytes,
+                })
+                .into_result()
+        };
         self.run_call(
             || {
-                validate_signed_transaction_for_profile(profile, signed_bytes)?;
-                transaction_hash(signed_bytes)?;
+                freeze()?;
                 Ok((
                     "eth_sendRawTransaction",
                     json!([encode_hex_prefixed(signed_bytes)]),
@@ -2336,7 +2343,7 @@ impl<'a> EvmTask<'a> {
                 EvmTransactionHash::parse(text).map_err(|_| EvmError::MalformedResponse)
             },
             |returned| {
-                let expected = transaction_hash(signed_bytes)?;
+                let expected = freeze()?.transaction_hash();
                 if returned == expected {
                     Ok(returned)
                 } else {

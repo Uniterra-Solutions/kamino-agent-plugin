@@ -1798,6 +1798,7 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
     assert!(host_bridge.contains("ReadNonceTask::new("));
     assert!(host_bridge.contains("ReadFeeQuoteTask::new("));
     assert!(host_bridge.contains("EstimateGasTask::new("));
+    assert!(host_bridge.contains("EncodeTransactionTask::new("));
     for forbidden in [
         "StoreWriteTask::new(",
         "StoreReadTask::new(",
@@ -1807,6 +1808,13 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
         "bridge_previews/v1/",
         "classify_allowance",
         "decode_allowance_result",
+        "encode_unsigned_transaction(",
+        "encode_signed_transaction(",
+        "decode_transaction(",
+        "signing_digest(",
+        "transaction_hash(",
+        "validate_signed_transaction_for_profile(",
+        "EvmTransaction::new(",
         "verify_chain_id()",
         "task.read_fee_quote(",
         "task.estimate_gas(",
