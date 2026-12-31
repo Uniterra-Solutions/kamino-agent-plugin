@@ -6,6 +6,7 @@
 use std::fs;
 use std::path::Path;
 
+use uniclaviger_component_bridge_transfer::task::ClaimStepPreviewAnswer;
 use uniclaviger_component_bridge_transfer::{
     BridgeAttestationSession, BridgeCandidateSelection, BridgeExecutionAuthority,
     BridgeRequestMode, BridgeResumeAction, BridgeResumePlan, BridgeStepBinding, BridgeStepPreview,
@@ -411,6 +412,31 @@ fn execute_setup(
     let task = execute_task(record, BridgeWriteStep::Burn, preview.digest());
     let receipt = receipt_for(&preview, Some(message_id(3)), 42);
     (task, stored, receipt)
+}
+
+fn claim_answer(available: &BridgePreviewRecord, claimed_at: i64) -> ClaimStepPreviewAnswer {
+    let claimed = BridgePreviewRecord::new(
+        available.digest(),
+        available.transfer_id().clone(),
+        available.source_request_id().clone(),
+        available.step(),
+        available.route(),
+        available.amount(),
+        available.mode(),
+        available.fee_bound(),
+        available.recipient().clone(),
+        available.message_id(),
+        available.canonical_payload().to_vec(),
+        available.nonce().to_string(),
+        available.issued_at(),
+        available.expires_at(),
+        available.revision().next(),
+        BridgePreviewState::Claimed {
+            claimed_at: Timestamp::from_millis(claimed_at),
+        },
+    )
+    .unwrap();
+    ClaimStepPreviewAnswer::Claimed(claimed)
 }
 
 fn assert_machine_shape(spec: &MachineSpec) {
@@ -1895,7 +1921,7 @@ fn cross_step_digest_reuse_and_single_claim_are_rejected() {
         .unwrap();
     task.identity_verified(Timestamp::from_millis(TIME + 12))
         .unwrap();
-    task.claim_preview(true, Timestamp::from_millis(TIME + 13))
+    task.claim_preview(claim_answer(&stored, TIME + 13), Timestamp::from_millis(TIME + 13))
         .unwrap();
     let claimed = BridgePreviewRecord::new(
         stored.digest(),
@@ -2122,7 +2148,7 @@ fn execution_flow_confirms_once_and_unknown_forbids_automatic_reburn() {
         })
     );
     assert_eq!(
-        task.claim_preview(true, Timestamp::from_millis(TIME + 13))
+        task.claim_preview(claim_answer(&stored, TIME + 13), Timestamp::from_millis(TIME + 13))
             .unwrap(),
         BridgeTaskStep::NextTask(BridgeTaskRequirement::SignStep {
             step: BridgeWriteStep::Burn,
@@ -2197,7 +2223,7 @@ fn execution_flow_confirms_once_and_unknown_forbids_automatic_reburn() {
         .start_execution(Timestamp::from_millis(TIME + 10))
         .unwrap();
     ambiguous
-        .load_preview(stored2, Timestamp::from_millis(TIME + 10))
+        .load_preview(stored2.clone(), Timestamp::from_millis(TIME + 10))
         .unwrap();
     ambiguous
         .resimulation_ready(receipt2, Timestamp::from_millis(TIME + 11))
@@ -2206,7 +2232,10 @@ fn execution_flow_confirms_once_and_unknown_forbids_automatic_reburn() {
         .identity_verified(Timestamp::from_millis(TIME + 12))
         .unwrap();
     ambiguous
-        .claim_preview(true, Timestamp::from_millis(TIME + 13))
+        .claim_preview(
+            claim_answer(&stored2, TIME + 13),
+            Timestamp::from_millis(TIME + 13),
+        )
         .unwrap();
     ambiguous
         .signature_verified(Timestamp::from_millis(TIME + 14))
@@ -2271,7 +2300,7 @@ fn execution_rejections_clock_regression_expiry_and_local_signature_failure() {
         .start_execution(Timestamp::from_millis(TIME + 299_999))
         .unwrap();
     valid
-        .load_preview(stored, Timestamp::from_millis(TIME + 299_999))
+        .load_preview(stored.clone(), Timestamp::from_millis(TIME + 299_999))
         .unwrap();
     valid
         .resimulation_ready(receipt, Timestamp::from_millis(TIME + 299_999))
@@ -2280,7 +2309,10 @@ fn execution_rejections_clock_regression_expiry_and_local_signature_failure() {
         .identity_verified(Timestamp::from_millis(TIME + 299_999))
         .unwrap();
     valid
-        .claim_preview(true, Timestamp::from_millis(TIME + 299_999))
+        .claim_preview(
+            claim_answer(&stored, TIME + 299_999),
+            Timestamp::from_millis(TIME + 299_999),
+        )
         .unwrap();
     valid
         .signature_verified(Timestamp::from_millis(TIME + 299_999))
@@ -2336,7 +2368,7 @@ fn execution_rejections_clock_regression_expiry_and_local_signature_failure() {
         .start_execution(Timestamp::from_millis(TIME + 10))
         .unwrap();
     invalid
-        .load_preview(stored, Timestamp::from_millis(TIME + 10))
+        .load_preview(stored.clone(), Timestamp::from_millis(TIME + 10))
         .unwrap();
     invalid
         .resimulation_ready(receipt, Timestamp::from_millis(TIME + 11))
@@ -2345,7 +2377,10 @@ fn execution_rejections_clock_regression_expiry_and_local_signature_failure() {
         .identity_verified(Timestamp::from_millis(TIME + 12))
         .unwrap();
     invalid
-        .claim_preview(true, Timestamp::from_millis(TIME + 13))
+        .claim_preview(
+            claim_answer(&stored, TIME + 13),
+            Timestamp::from_millis(TIME + 13),
+        )
         .unwrap();
     let report = match invalid
         .signature_invalid(Timestamp::from_millis(TIME + 14))
@@ -2400,7 +2435,10 @@ fn execution_rejections_clock_regression_expiry_and_local_signature_failure() {
         .identity_verified(Timestamp::from_millis(TIME + 12))
         .unwrap();
     let report = match lost_claim
-        .claim_preview(false, Timestamp::from_millis(TIME + 13))
+        .claim_preview(
+            ClaimStepPreviewAnswer::AlreadyClaimed,
+            Timestamp::from_millis(TIME + 13),
+        )
         .unwrap()
     {
         BridgeTaskStep::Terminal(report) => report,
@@ -2526,7 +2564,7 @@ fn approve_and_receive_paths_cover_simulation_confirmation_and_unknown() {
         .start_execution(Timestamp::from_millis(TIME + 10))
         .unwrap();
     completed
-        .load_preview(stored, Timestamp::from_millis(TIME + 10))
+        .load_preview(stored.clone(), Timestamp::from_millis(TIME + 10))
         .unwrap();
     completed
         .resimulation_ready(receipt, Timestamp::from_millis(TIME + 11))
@@ -2535,7 +2573,10 @@ fn approve_and_receive_paths_cover_simulation_confirmation_and_unknown() {
         .identity_verified(Timestamp::from_millis(TIME + 12))
         .unwrap();
     completed
-        .claim_preview(true, Timestamp::from_millis(TIME + 13))
+        .claim_preview(
+            claim_answer(&stored, TIME + 13),
+            Timestamp::from_millis(TIME + 13),
+        )
         .unwrap();
     completed
         .signature_verified(Timestamp::from_millis(TIME + 14))
@@ -2585,7 +2626,7 @@ fn approve_and_receive_paths_cover_simulation_confirmation_and_unknown() {
         .start_execution(Timestamp::from_millis(TIME + 10))
         .unwrap();
     unknown
-        .load_preview(stored, Timestamp::from_millis(TIME + 10))
+        .load_preview(stored.clone(), Timestamp::from_millis(TIME + 10))
         .unwrap();
     unknown
         .resimulation_ready(receipt, Timestamp::from_millis(TIME + 11))
@@ -2594,7 +2635,10 @@ fn approve_and_receive_paths_cover_simulation_confirmation_and_unknown() {
         .identity_verified(Timestamp::from_millis(TIME + 12))
         .unwrap();
     unknown
-        .claim_preview(true, Timestamp::from_millis(TIME + 13))
+        .claim_preview(
+            claim_answer(&stored, TIME + 13),
+            Timestamp::from_millis(TIME + 13),
+        )
         .unwrap();
     unknown
         .signature_verified(Timestamp::from_millis(TIME + 14))
@@ -2933,7 +2977,7 @@ fn simulation_pointer_replacement_appends_history_and_claim_tracks_preview_revis
     let stored_available =
         record_step_preview(&preview_two, Revision::INITIAL, BridgePreviewState::Available).unwrap();
     execute
-        .load_preview(stored_available, Timestamp::from_millis(TIME + 23))
+        .load_preview(stored_available.clone(), Timestamp::from_millis(TIME + 23))
         .unwrap();
     let receipt_exec = receipt_for(&preview_two, Some(message_id(3)), 44);
     execute
@@ -2943,7 +2987,10 @@ fn simulation_pointer_replacement_appends_history_and_claim_tracks_preview_revis
         .identity_verified(Timestamp::from_millis(TIME + 25))
         .unwrap();
     execute
-        .claim_preview(true, Timestamp::from_millis(TIME + 26))
+        .claim_preview(
+            claim_answer(&stored_available, TIME + 26),
+            Timestamp::from_millis(TIME + 26),
+        )
         .unwrap();
     assert_eq!(
         execute.record().burn().preview_revision(),

@@ -1359,6 +1359,37 @@ fn validate_preview_binds_record(
     Ok(())
 }
 
+/// Outcome of comparing a step preview with the durable transfer record
+/// pointer and binding facts for the single ClaimStepPreview claim operation.
+pub(crate) enum PreviewClaimRecordFault {
+    StalePointer,
+    PointerMismatch,
+}
+
+/// Judge whether the preview being claimed is still the record's current
+/// simulated step pointer and binds the record's frozen transfer facts. The
+/// preview lock is held by the store claim operation while this comparison
+/// runs, so stale pointers and mismatched bindings never rewrite preview bytes.
+pub(crate) fn judge_preview_claim_record(
+    record: &BridgeTransferRecord,
+    step: BridgeWriteStep,
+    preview: &BridgePreviewRecord,
+    digest: BridgeDigest,
+) -> Result<(), PreviewClaimRecordFault> {
+    let step_record = step_record_of(record, step);
+    if step_record.current_preview_digest() != Some(digest) {
+        return Err(PreviewClaimRecordFault::StalePointer);
+    }
+    if step_record.state() != BridgeStepState::Simulated
+        || is_unknown_status(record.status())
+        || has_unknown_step(record)
+    {
+        return Err(PreviewClaimRecordFault::PointerMismatch);
+    }
+    validate_preview_binds_record(record, step, preview)
+        .map_err(|_| PreviewClaimRecordFault::PointerMismatch)
+}
+
 fn effective_message_id(record: &BridgeTransferRecord) -> Option<MessageId> {
     record
         .last_known()

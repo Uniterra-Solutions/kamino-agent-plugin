@@ -161,7 +161,10 @@ pub use bridge::{
     BridgeRecordTask, SupersedeStepPreviewOutcome, SupersedeStepPreviewRefusal,
     SupersedeStepPreviewTask, supersede_step_preview_flow,
 };
-pub use bridge_preview::{BridgePreviewOutcome, BridgePreviewSignatureStage, BridgePreviewTask};
+pub use bridge_preview::{
+    BridgePreviewOutcome, BridgePreviewSignatureStage, BridgePreviewTask,
+    ClaimStepPreviewOutcome, ClaimStepPreviewTask, claim_step_preview_flow,
+};
 pub use preview::{
     ClaimPositionPreviewOutcome, ClaimPositionPreviewTask, ClosePositionPreviewOutcome,
     ClosePositionPreviewTask, CreatePositionPreviewOutcome, CreatePositionPreviewTask,

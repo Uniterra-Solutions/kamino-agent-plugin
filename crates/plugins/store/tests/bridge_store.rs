@@ -22,8 +22,9 @@ use uniclaviger_data::shapes::{
 use uniclaviger_data::write::SignatureBytes;
 use uniclaviger_store::{
     BridgePreviewOutcome, BridgePreviewSignatureStage, BridgePreviewTask, BridgeRecordTask,
-    LocalStore, StoreWriteTask, SupersedeStepPreviewOutcome, SupersedeStepPreviewRefusal,
-    SupersedeStepPreviewTask,
+    ClaimStepPreviewOutcome, ClaimStepPreviewTask, LocalStore, StoreWriteTask,
+    SupersedeStepPreviewOutcome, SupersedeStepPreviewRefusal, SupersedeStepPreviewTask,
+    claim_step_preview_flow,
 };
 
 const ISSUED: i64 = 1_000_000;
@@ -393,6 +394,93 @@ fn preview_record(
         now(EXPIRES),
         revision,
         state,
+    )
+    .unwrap()
+}
+
+fn record_for_preview(preview: &BridgePreviewRecord) -> BridgeTransferRecord {
+    record_for_preview_with_amount(preview, preview.amount())
+}
+
+fn record_for_preview_with_amount(
+    preview: &BridgePreviewRecord,
+    amount: UsdcAmount,
+) -> BridgeTransferRecord {
+    let route = preview.route();
+    let pointer = |step: BridgeWriteStep| {
+        BridgeStepRecord::with_pointer(
+            step,
+            BridgeStepState::Simulated,
+            None,
+            Some(preview.digest()),
+            Revision::INITIAL,
+            Revision::INITIAL,
+            Vec::new(),
+        )
+        .unwrap()
+    };
+    let not_started = |step| step_record(step, BridgeStepState::NotStarted, None, None);
+    let (approve, burn, receive, status, next_step, burn_tx, message_id, verified) =
+        match preview.step() {
+            BridgeWriteStep::Approve => (
+                pointer(BridgeWriteStep::Approve),
+                not_started(BridgeWriteStep::Burn),
+                not_started(BridgeWriteStep::Receive),
+                BridgeTransferStatus::ApproveSimulated,
+                BridgeNextStep::Approve,
+                None,
+                None,
+                None,
+            ),
+            BridgeWriteStep::Burn => (
+                not_started(BridgeWriteStep::Approve),
+                pointer(BridgeWriteStep::Burn),
+                not_started(BridgeWriteStep::Receive),
+                BridgeTransferStatus::BurnSimulated,
+                BridgeNextStep::Burn,
+                None,
+                None,
+                None,
+            ),
+            BridgeWriteStep::Receive => {
+                let burn_tx = evm_tx(route.source(), 0x66);
+                let recorded_message = preview.message_id().or(Some(message_id(3))).unwrap();
+                (
+                    not_started(BridgeWriteStep::Approve),
+                    step_record(
+                        BridgeWriteStep::Burn,
+                        BridgeStepState::Confirmed,
+                        Some(burn_tx.clone()),
+                        Some(digest(0x99)),
+                    ),
+                    pointer(BridgeWriteStep::Receive),
+                    BridgeTransferStatus::ReceiveSimulated,
+                    BridgeNextStep::Receive,
+                    Some(burn_tx),
+                    Some(recorded_message),
+                    Some(verified_for(route, preview.amount())),
+                )
+            }
+        };
+    BridgeTransferRecord::new(
+        preview.transfer_id().clone(),
+        route,
+        preview.source_request_id().clone(),
+        payer_for(route),
+        preview.recipient().clone(),
+        amount,
+        preview.mode(),
+        preview.fee_bound(),
+        status,
+        next_step,
+        burn_tx,
+        message_id,
+        verified,
+        approve,
+        burn,
+        receive,
+        Vec::new(),
+        now(NOW),
     )
     .unwrap()
 }
@@ -1107,29 +1195,80 @@ fn preview_create_claim_signature_outcome_and_reopen() {
     // Reopen reads the available record in a new store instance.
     let reopened = LocalStore::new(&temp.path);
     let reopened_task = BridgePreviewTask::new(&reopened);
+    let claim_record = record_for_preview(&available);
     assert_eq!(
         reopened_task.load(d, now(NOW + 100)),
-        ProcessResult::Completed(available)
+        ProcessResult::Completed(available.clone())
     );
 
-    // Claim is CAS guarded and only succeeds once.
-    assert_refused_preview(
-        reopened_task.claim(d, Revision(1), now(NOW)),
-        SafeErrorCode::WriteConflict,
+    // Claim is CAS guarded and only succeeds once. The single store operation
+    // reports revision, expiry, stale-pointer and binding-mismatch terminals
+    // without changing preview bytes.
+    let claim_task = ClaimStepPreviewTask::new(&reopened);
+    let revision_conflict =
+        claim_task.claim(&claim_record, BridgeWriteStep::Burn, d, Revision(1), now(NOW));
+    assert_eq!(
+        revision_conflict.terminal_state(),
+        claim_step_preview_flow::State::RevisionConflict
     );
-    assert_refused_preview(
-        reopened_task.claim(d, Revision::INITIAL, now(ISSUED - 1)),
-        SafeErrorCode::ContractViolation,
+    assert_refused_preview(revision_conflict.process_result(), SafeErrorCode::WriteConflict);
+    let backwards =
+        claim_task.claim(&claim_record, BridgeWriteStep::Burn, d, Revision::INITIAL, now(ISSUED - 1));
+    assert_eq!(
+        backwards.terminal_state(),
+        claim_step_preview_flow::State::ExpiredAtClaim
     );
-    assert_refused_preview(
-        reopened_task.claim(d, Revision::INITIAL, now(EXPIRES)),
-        SafeErrorCode::ContractViolation,
+    assert_refused_preview(backwards.process_result(), SafeErrorCode::ContractViolation);
+    let expired =
+        claim_task.claim(&claim_record, BridgeWriteStep::Burn, d, Revision::INITIAL, now(EXPIRES));
+    assert_eq!(
+        expired.terminal_state(),
+        claim_step_preview_flow::State::ExpiredAtClaim
     );
+    assert_refused_preview(expired.process_result(), SafeErrorCode::ContractViolation);
+    let stale_pointer_record = claim_record
+        .with_step_record(
+            step_record(BridgeWriteStep::Burn, BridgeStepState::Simulated, None, None),
+            now(NOW),
+        )
+        .unwrap();
+    let stale_pointer = claim_task.claim(
+        &stale_pointer_record,
+        BridgeWriteStep::Burn,
+        d,
+        Revision::INITIAL,
+        now(NOW),
+    );
+    assert_eq!(
+        stale_pointer.terminal_state(),
+        claim_step_preview_flow::State::StalePointer
+    );
+    assert_refused_preview(stale_pointer.process_result(), SafeErrorCode::ContractViolation);
+    let mismatched_record =
+        record_for_preview_with_amount(&available, UsdcAmount::new(100_000_001).unwrap());
+    let mismatched = claim_task.claim(
+        &mismatched_record,
+        BridgeWriteStep::Burn,
+        d,
+        Revision::INITIAL,
+        now(NOW),
+    );
+    assert_eq!(
+        mismatched.terminal_state(),
+        claim_step_preview_flow::State::PointerMismatch
+    );
+    assert_refused_preview(mismatched.process_result(), SafeErrorCode::ContractViolation);
     assert_eq!(fs::read(&file).unwrap(), before);
-    let claimed = match reopened_task.claim(d, Revision::INITIAL, now(NOW)) {
-        ProcessResult::Completed(record) => record,
+    let claimed = match claim_task.claim(&claim_record, BridgeWriteStep::Burn, d, Revision::INITIAL, now(NOW)) {
+        ClaimStepPreviewOutcome::Claimed(record) => record,
         other => panic!("claim failed: {other:?}"),
     };
+    let repeated = claim_task.claim(&claim_record, BridgeWriteStep::Burn, d, Revision(1), now(NOW + 1));
+    assert_eq!(
+        repeated.terminal_state(),
+        claim_step_preview_flow::State::AlreadyClaimed
+    );
+    assert_refused_preview(repeated.process_result(), SafeErrorCode::ContractViolation);
     assert_eq!(claimed.revision(), Revision(1));
     assert!(matches!(
         claimed.state(),
@@ -1352,13 +1491,20 @@ fn preview_cross_step_reuse_expiry_and_unknown_retention() {
         Revision::INITIAL,
         BridgePreviewState::Available,
     );
+    let claimed_claim_record = record_for_preview(&claimed_record);
     assert_eq!(
         task.create(&claimed_record, Revision::INITIAL, now(NOW)),
         ProcessResult::Completed(claimed_record)
     );
     assert!(matches!(
-        task.claim(claimed_digest, Revision::INITIAL, now(NOW)),
-        ProcessResult::Completed(_)
+        ClaimStepPreviewTask::new(&store).claim(
+            &claimed_claim_record,
+            BridgeWriteStep::Burn,
+            claimed_digest,
+            Revision::INITIAL,
+            now(NOW),
+        ),
+        ClaimStepPreviewOutcome::Claimed(_)
     ));
     assert_refused_preview(
         task.load(claimed_digest, now(EXPIRES)),
@@ -1377,14 +1523,21 @@ fn preview_cross_step_reuse_expiry_and_unknown_retention() {
         Revision::INITIAL,
         BridgePreviewState::Available,
     );
+    let unknown_claim_record = record_for_preview(&unknown_record);
     assert_eq!(
         task.create(&unknown_record, Revision::INITIAL, now(NOW)),
         ProcessResult::Completed(unknown_record)
     );
     let sig = signature_for(route, BridgeWriteStep::Burn, 0x77);
     assert!(matches!(
-        task.claim(unknown_digest, Revision::INITIAL, now(NOW)),
-        ProcessResult::Completed(_)
+        ClaimStepPreviewTask::new(&store).claim(
+            &unknown_claim_record,
+            BridgeWriteStep::Burn,
+            unknown_digest,
+            Revision::INITIAL,
+            now(NOW),
+        ),
+        ClaimStepPreviewOutcome::Claimed(_)
     ));
     assert!(matches!(
         task.record_signature(
@@ -1442,6 +1595,24 @@ fn preview_cross_step_reuse_expiry_and_unknown_retention() {
         },
         now(NOW + 400),
     ));
+    let unknown_bytes = fs::read(preview_path(&temp.path, unknown_digest)).unwrap();
+    let unknown_claim = ClaimStepPreviewTask::new(&store).claim(
+        &unknown_claim_record,
+        BridgeWriteStep::Burn,
+        unknown_digest,
+        Revision(4),
+        now(NOW + 400),
+    );
+    assert_eq!(
+        unknown_claim.terminal_state(),
+        claim_step_preview_flow::State::AlreadyClaimed
+    );
+    assert_refused_preview(unknown_claim.process_result(), SafeErrorCode::ContractViolation);
+    assert_eq!(
+        fs::read(preview_path(&temp.path, unknown_digest)).unwrap(),
+        unknown_bytes,
+        "an unknown preview outcome must never be overwritten by claim"
+    );
 
     // Failed before signing keeps no signature.
     let failed_digest = digest(0x45);
@@ -1452,13 +1623,20 @@ fn preview_cross_step_reuse_expiry_and_unknown_retention() {
         Revision::INITIAL,
         BridgePreviewState::Available,
     );
+    let failed_claim_record = record_for_preview(&failed_record);
     assert_eq!(
         task.create(&failed_record, Revision::INITIAL, now(NOW)),
         ProcessResult::Completed(failed_record)
     );
     assert!(matches!(
-        task.claim(failed_digest, Revision::INITIAL, now(NOW)),
-        ProcessResult::Completed(_)
+        ClaimStepPreviewTask::new(&store).claim(
+            &failed_claim_record,
+            BridgeWriteStep::Burn,
+            failed_digest,
+            Revision::INITIAL,
+            now(NOW),
+        ),
+        ClaimStepPreviewOutcome::Claimed(_)
     ));
     let failed = match task.outcome(
         failed_digest,
@@ -1493,6 +1671,8 @@ fn preview_corruption_version_symlink_half_write_and_restart_claim_reject() {
         task.create(&available, Revision::INITIAL, now(NOW)),
         ProcessResult::Completed(available.clone())
     );
+    let claim_record = record_for_preview(&available);
+    let claim_task = ClaimStepPreviewTask::new(&store);
     let file = preview_path(&temp.path, d);
     let original = fs::read(&file).unwrap();
 
@@ -1511,7 +1691,9 @@ fn preview_corruption_version_symlink_half_write_and_restart_claim_reject() {
     symlink(&dir_backup, previews_root(&temp.path)).unwrap();
     assert_refused_preview(task.load(d, now(NOW)), SafeErrorCode::SettingCorrupt);
     assert_refused_preview(
-        task.claim(d, Revision::INITIAL, now(NOW)),
+        claim_task
+            .claim(&claim_record, BridgeWriteStep::Burn, d, Revision::INITIAL, now(NOW))
+            .process_result(),
         SafeErrorCode::SettingCorrupt,
     );
     fs::remove_file(previews_root(&temp.path)).unwrap();
@@ -1557,8 +1739,14 @@ fn preview_corruption_version_symlink_half_write_and_restart_claim_reject() {
     fs::write(&file, &original).unwrap();
 
     // Claim once, reopen, and prove a restart cannot re-claim or mutate it.
-    let claimed = match task.claim(d, Revision::INITIAL, now(NOW)) {
-        ProcessResult::Completed(record) => record,
+    let claimed = match claim_task.claim(
+        &claim_record,
+        BridgeWriteStep::Burn,
+        d,
+        Revision::INITIAL,
+        now(NOW),
+    ) {
+        ClaimStepPreviewOutcome::Claimed(record) => record,
         other => panic!("claim failed: {other:?}"),
     };
     let reopened = LocalStore::new(&temp.path);
@@ -1568,9 +1756,22 @@ fn preview_corruption_version_symlink_half_write_and_restart_claim_reject() {
         reopened_task.load(d, now(NOW + 100)),
         ProcessResult::Completed(claimed.clone())
     );
-    assert_not_completed_preview(reopened_task.claim(d, Revision(1), now(NOW + 100)));
+    let reopened_claim = ClaimStepPreviewTask::new(&reopened);
+    assert_not_completed_preview(
+        reopened_claim
+            .claim(&claim_record, BridgeWriteStep::Burn, d, Revision(1), now(NOW + 100))
+            .process_result(),
+    );
     assert_refused_preview(
-        reopened_task.claim(d, Revision::INITIAL, now(NOW + 100)),
+        reopened_claim
+            .claim(
+                &claim_record,
+                BridgeWriteStep::Burn,
+                d,
+                Revision::INITIAL,
+                now(NOW + 100),
+            )
+            .process_result(),
         SafeErrorCode::WriteConflict,
     );
     assert_eq!(fs::read(&file).unwrap(), after_claim);
@@ -1594,7 +1795,15 @@ fn cross_process_bridge_claim_child() {
     let go = std::env::var("UNICLAVIGER_BRIDGE_RACE_CHILD_GO").unwrap();
     let d = BridgeDigest::parse_hex(&digest_text).unwrap();
     let store = LocalStore::new(root);
-    let task = BridgePreviewTask::new(&store);
+    let preview = preview_record(
+        d,
+        "transfer-race",
+        BridgeWriteStep::Burn,
+        Revision::INITIAL,
+        BridgePreviewState::Available,
+    );
+    let claim_record = record_for_preview(&preview);
+    let claim_task = ClaimStepPreviewTask::new(&store);
     fs::write(&ready, b"ready").unwrap();
     let mut started = false;
     for _ in 0..2_000 {
@@ -1605,8 +1814,14 @@ fn cross_process_bridge_claim_child() {
         thread::sleep(Duration::from_millis(2));
     }
     assert!(started, "race start barrier was not released");
-    match task.claim(d, Revision::INITIAL, now(NOW)) {
-        ProcessResult::Completed(record) => assert_eq!(record.revision(), Revision(1)),
+    match claim_task.claim(
+        &claim_record,
+        BridgeWriteStep::Burn,
+        d,
+        Revision::INITIAL,
+        now(NOW),
+    ) {
+        ClaimStepPreviewOutcome::Claimed(record) => assert_eq!(record.revision(), Revision(1)),
         other => panic!("claim did not win: {other:?}"),
     }
 }
@@ -1624,9 +1839,10 @@ fn preview_two_processes_racing_to_claim_have_exactly_one_winner() {
         Revision::INITIAL,
         BridgePreviewState::Available,
     );
+    let claim_record = record_for_preview(&available);
     assert_eq!(
         task.create(&available, Revision::INITIAL, now(NOW)),
-        ProcessResult::Completed(available)
+        ProcessResult::Completed(available.clone())
     );
     let exe = std::env::current_exe().unwrap();
     let ready_one = temp.path.join("ready-one");
@@ -1676,11 +1892,11 @@ fn preview_two_processes_racing_to_claim_have_exactly_one_winner() {
     };
     assert_eq!(stored.revision(), Revision(1));
     assert!(matches!(stored.state(), BridgePreviewState::Claimed { .. }));
-    assert_not_completed_preview(BridgePreviewTask::new(&reopened).claim(
-        d,
-        Revision(1),
-        now(NOW + 100),
-    ));
+    assert_not_completed_preview(
+        ClaimStepPreviewTask::new(&reopened)
+            .claim(&claim_record, BridgeWriteStep::Burn, d, Revision(1), now(NOW + 100))
+            .process_result(),
+    );
 }
 
 #[test]
@@ -1760,8 +1976,14 @@ fn bridge_tasks_connect_only_by_checked_transfer_id_and_step_digest() {
     let record_bytes = fs::read(record_path(&temp.path, id)).unwrap();
     let preview_bytes = fs::read(preview_path(&temp.path, step_digest)).unwrap();
     assert!(matches!(
-        preview_task.claim(step_digest, Revision::INITIAL, now(NOW)),
-        ProcessResult::Completed(_)
+        ClaimStepPreviewTask::new(&store).claim(
+            &record,
+            BridgeWriteStep::Burn,
+            step_digest,
+            Revision::INITIAL,
+            now(NOW),
+        ),
+        ClaimStepPreviewOutcome::Claimed(_)
     ));
     assert_eq!(fs::read(record_path(&temp.path, id)).unwrap(), record_bytes);
     assert_eq!(
@@ -2173,14 +2395,29 @@ fn pointer_replacement_refuses_claimed_signed_broadcast_unknown_and_fact_mismatc
             BridgePreviewState::Unknown { .. } | BridgePreviewState::Confirmed { .. } => 5,
             _ => unreachable!(),
         };
+        let preview_seed = preview_record(
+            preview_digest,
+            &id_text,
+            BridgeWriteStep::Burn,
+            Revision::INITIAL,
+            BridgePreviewState::Available,
+        );
+        let claim_record = record_for_preview(&preview_seed);
         let mut revision = Revision::INITIAL;
         let mut current = preview_task
             .load(preview_digest, now(NOW))
             .completed()
             .unwrap();
         if target_level >= 1 {
-            current = preview_task
-                .claim(preview_digest, revision, now(NOW + 100))
+            current = ClaimStepPreviewTask::new(&store)
+                .claim(
+                    &claim_record,
+                    BridgeWriteStep::Burn,
+                    preview_digest,
+                    revision,
+                    now(NOW + 100),
+                )
+                .process_result()
                 .completed()
                 .unwrap();
             revision = current.revision();
@@ -2553,7 +2790,12 @@ fn preview_supersede_is_immutable_history_transition_only() {
         BridgePreviewTask::new(&LocalStore::new(&temp.path)).load(d, now(EXPIRES + 60_000)),
         ProcessResult::Completed(stored.clone())
     );
-    assert_not_completed_preview(task.claim(d, Revision(1), now(NOW + 200)));
+    let claim_record = record_for_preview(&available);
+    assert_not_completed_preview(
+        ClaimStepPreviewTask::new(&store)
+            .claim(&claim_record, BridgeWriteStep::Burn, d, Revision(1), now(NOW + 200))
+            .process_result(),
+    );
     assert_not_completed_preview(task.outcome(
         d,
         Revision(1),

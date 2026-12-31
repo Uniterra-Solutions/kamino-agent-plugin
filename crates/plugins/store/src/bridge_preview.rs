@@ -15,13 +15,14 @@ use std::path::{Path, PathBuf};
 
 use uniclaviger_data::bridge::{
     BRIDGE_PREVIEW_NAMESPACE, BRIDGE_PREVIEW_SCHEMA_VERSION, BridgeDigest, BridgePreviewRecord,
-    BridgePreviewState, BridgeSignature, BridgeTransactionIdentity,
-    MAX_BRIDGE_PREVIEW_PAYLOAD_BYTES,
+    BridgePreviewState, BridgeSignature, BridgeTransactionIdentity, BridgeTransferRecord,
+    BridgeWriteStep, MAX_BRIDGE_PREVIEW_PAYLOAD_BYTES,
 };
 use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::shapes::{Revision, SafeError, SafeErrorCode, Timestamp};
 
 use crate::LocalStore;
+use crate::bridge::{PreviewClaimRecordFault, judge_preview_claim_record};
 use crate::bridge_fs::{
     FileFault, WriteFault, acquire_lock, ensure_namespace, existing_namespace, read_file,
     remove_file, write_atomic,
@@ -43,6 +44,8 @@ const PREVIEW_BACKWARDS: &str = "bridge preview clock is before its issue time";
 const PREVIEW_CLOCK_ORDER: &str = "bridge preview clock moved backwards";
 const PREVIEW_INVALID_RECORD: &str = "bridge preview record is invalid";
 const PREVIEW_INVALID_TRANSITION: &str = "bridge preview state transition is not allowed";
+const PREVIEW_STALE_POINTER: &str = "bridge preview pointer is stale";
+const PREVIEW_POINTER_MISMATCH: &str = "bridge preview does not match the transfer record";
 
 /// Signature-bearing progress stage for a claimed bridge preview.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,28 +138,6 @@ impl<'a> BridgePreviewTask<'a> {
             return refused(SafeErrorCode::ContractViolation, PREVIEW_EXPIRED);
         }
         ProcessResult::Completed(record)
-    }
-
-    /// CAS-transition an available record to claimed at the Host-injected
-    /// time. Only one cross-process caller can succeed; the lock is held while
-    /// the expiry and revision are rechecked.
-    pub fn claim(
-        &self,
-        digest: BridgeDigest,
-        expected_revision: Revision,
-        now: Timestamp,
-    ) -> ProcessResult<BridgePreviewRecord> {
-        self.apply_proposed(digest, expected_revision, now, |current| {
-            let Some(current) = current else {
-                return Err(unavailable_error());
-            };
-            let next_revision = next_revision(current.revision())?;
-            rebuild(
-                current,
-                next_revision,
-                BridgePreviewState::Claimed { claimed_at: now },
-            )
-        })
     }
 
     /// CAS-record a verified/frozen/submitted signature progress state. A
@@ -291,6 +272,307 @@ impl<'a> BridgePreviewTask<'a> {
                 PREVIEW_UNCERTAIN,
             )),
         }
+    }
+}
+
+uniclaviger_kernel::machine! {
+    /// ClaimStepPreview operation machine: CompareClaim -> Claimed /
+    /// AlreadyClaimed / ExpiredAtClaim / StalePointer / PointerMismatch /
+    /// RevisionConflict / IllegalTransition. One locked compare-claim CAS
+    /// transitions an available record to claimed at the Host-injected time;
+    /// only one cross-process caller can win. Every event maps to a declared
+    /// terminal and there are no open states.
+    pub claim_step_preview_flow {
+        initial: CompareClaim;
+        states { CompareClaim }
+        terminal {
+            Claimed, AlreadyClaimed, ExpiredAtClaim, StalePointer,
+            PointerMismatch, RevisionConflict, IllegalTransition,
+        }
+        events {
+            Claimed, AlreadyClaimed, ExpiredAtClaim, StalePointer,
+            PointerMismatch, RevisionConflict, IllegalTransition,
+        }
+        open {}
+        transitions {
+            CompareClaim {
+                Claimed => Claimed,
+                AlreadyClaimed => AlreadyClaimed,
+                ExpiredAtClaim => ExpiredAtClaim,
+                StalePointer => StalePointer,
+                PointerMismatch => PointerMismatch,
+                RevisionConflict => RevisionConflict,
+                IllegalTransition => IllegalTransition,
+            }
+        }
+    }
+}
+
+/// Typed answer of the single ClaimStepPreview operation. `Claimed` carries
+/// the stored claimed preview record; `AlreadyClaimed`, `ExpiredAtClaim`,
+/// `StalePointer`, `PointerMismatch`, `RevisionConflict` and
+/// `IllegalTransition` carry the unchanged safe error classification for the
+/// repeated claim, expiry/clock window, stale record pointer, record binding
+/// mismatch, revision CAS conflict and remaining lock-in conditions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClaimStepPreviewOutcome {
+    Claimed(BridgePreviewRecord),
+    AlreadyClaimed(SafeError),
+    ExpiredAtClaim(SafeError),
+    StalePointer(SafeError),
+    PointerMismatch(SafeError),
+    RevisionConflict(SafeError),
+    IllegalTransition(SafeError),
+}
+
+impl ClaimStepPreviewOutcome {
+    pub fn terminal_state(&self) -> claim_step_preview_flow::State {
+        match self {
+            Self::Claimed(_) => claim_step_preview_flow::State::Claimed,
+            Self::AlreadyClaimed(_) => claim_step_preview_flow::State::AlreadyClaimed,
+            Self::ExpiredAtClaim(_) => claim_step_preview_flow::State::ExpiredAtClaim,
+            Self::StalePointer(_) => claim_step_preview_flow::State::StalePointer,
+            Self::PointerMismatch(_) => claim_step_preview_flow::State::PointerMismatch,
+            Self::RevisionConflict(_) => claim_step_preview_flow::State::RevisionConflict,
+            Self::IllegalTransition(_) => claim_step_preview_flow::State::IllegalTransition,
+        }
+    }
+
+    pub fn error(&self) -> Option<&SafeError> {
+        match self {
+            Self::Claimed(_) => None,
+            Self::AlreadyClaimed(error)
+            | Self::ExpiredAtClaim(error)
+            | Self::StalePointer(error)
+            | Self::PointerMismatch(error)
+            | Self::RevisionConflict(error)
+            | Self::IllegalTransition(error) => Some(error),
+        }
+    }
+
+    pub fn process_result(&self) -> ProcessResult<BridgePreviewRecord> {
+        match self {
+            Self::Claimed(record) => ProcessResult::Completed(record.clone()),
+            Self::AlreadyClaimed(error)
+            | Self::ExpiredAtClaim(error)
+            | Self::StalePointer(error)
+            | Self::PointerMismatch(error)
+            | Self::RevisionConflict(error) => ProcessResult::Refused(error.clone()),
+            Self::IllegalTransition(error) => classify_claim_error(error.clone()),
+        }
+    }
+}
+
+fn classify_claim_error(error: SafeError) -> ProcessResult<BridgePreviewRecord> {
+    match error.code {
+        SafeErrorCode::WriteNotSubmitted => ProcessResult::Failed(error),
+        SafeErrorCode::SettingUnreadable | SafeErrorCode::WriteUncertain => {
+            ProcessResult::Unavailable(error)
+        }
+        _ => ProcessResult::Refused(error),
+    }
+}
+
+/// The single ClaimStepPreview operation entry. The store owns the locked
+/// compare-claim CAS, expiry/revision/state checks and the record pointer and
+/// binding comparison; the Host injects the record snapshot, expected preview
+/// revision and timestamp.
+pub struct ClaimStepPreviewTask<'a> {
+    store: &'a LocalStore,
+}
+
+impl<'a> ClaimStepPreviewTask<'a> {
+    pub fn new(store: &'a LocalStore) -> Self {
+        Self { store }
+    }
+
+    /// Execute one ClaimStepPreview operation through its declared state
+    /// machine.
+    pub fn claim(
+        &self,
+        record: &BridgeTransferRecord,
+        step: BridgeWriteStep,
+        digest: BridgeDigest,
+        expected_revision: Revision,
+        now: Timestamp,
+    ) -> ClaimStepPreviewOutcome {
+        let outcome = self.claim_outcome(record, step, digest, expected_revision, now);
+        let terminal = outcome.terminal_state();
+        let event = match terminal {
+            claim_step_preview_flow::State::Claimed => claim_step_preview_flow::Event::Claimed,
+            claim_step_preview_flow::State::AlreadyClaimed => {
+                claim_step_preview_flow::Event::AlreadyClaimed
+            }
+            claim_step_preview_flow::State::ExpiredAtClaim => {
+                claim_step_preview_flow::Event::ExpiredAtClaim
+            }
+            claim_step_preview_flow::State::StalePointer => {
+                claim_step_preview_flow::Event::StalePointer
+            }
+            claim_step_preview_flow::State::PointerMismatch => {
+                claim_step_preview_flow::Event::PointerMismatch
+            }
+            claim_step_preview_flow::State::RevisionConflict => {
+                claim_step_preview_flow::Event::RevisionConflict
+            }
+            claim_step_preview_flow::State::IllegalTransition => {
+                claim_step_preview_flow::Event::IllegalTransition
+            }
+            claim_step_preview_flow::State::CompareClaim => {
+                unreachable!("claim operation must terminate")
+            }
+        };
+        let reached = claim_step_preview_flow::State::CompareClaim
+            .step(event)
+            .expect("declared claim cell");
+        debug_assert_eq!(reached, terminal);
+        outcome
+    }
+
+    fn claim_outcome(
+        &self,
+        record: &BridgeTransferRecord,
+        step: BridgeWriteStep,
+        digest: BridgeDigest,
+        expected_revision: Revision,
+        now: Timestamp,
+    ) -> ClaimStepPreviewOutcome {
+        let dir = match ensure_namespace(self.store, BRIDGE_PREVIEW_NAMESPACE) {
+            Ok(dir) => dir,
+            Err(fault) => {
+                return ClaimStepPreviewOutcome::IllegalTransition(claim_write_setup_error(
+                    fault,
+                ));
+            }
+        };
+        let _lock = match acquire_lock(&dir) {
+            Ok(lock) => lock,
+            Err(fault) => {
+                return ClaimStepPreviewOutcome::IllegalTransition(claim_write_setup_error(
+                    fault,
+                ));
+            }
+        };
+        let current = match read_preview(&dir, digest) {
+            Ok(Some(record)) => record,
+            Ok(None) => {
+                return ClaimStepPreviewOutcome::IllegalTransition(unavailable_error());
+            }
+            Err(fault) => {
+                return ClaimStepPreviewOutcome::IllegalTransition(claim_read_error(fault));
+            }
+        };
+        if expected_revision != current.revision() {
+            return ClaimStepPreviewOutcome::RevisionConflict(SafeError::new(
+                SafeErrorCode::WriteConflict,
+                PREVIEW_CONFLICT,
+            ));
+        }
+        if now < current.issued_at() {
+            return ClaimStepPreviewOutcome::ExpiredAtClaim(SafeError::new(
+                SafeErrorCode::ContractViolation,
+                PREVIEW_BACKWARDS,
+            ));
+        }
+        if let Some(previous) = state_timestamp(current.state()) {
+            if now < previous {
+                return ClaimStepPreviewOutcome::ExpiredAtClaim(SafeError::new(
+                    SafeErrorCode::ContractViolation,
+                    PREVIEW_CLOCK_ORDER,
+                ));
+            }
+        }
+        match current.state() {
+            BridgePreviewState::Available => {
+                if now >= current.expires_at() {
+                    return ClaimStepPreviewOutcome::ExpiredAtClaim(SafeError::new(
+                        SafeErrorCode::ContractViolation,
+                        PREVIEW_EXPIRED,
+                    ));
+                }
+                match judge_preview_claim_record(record, step, &current, digest) {
+                    Ok(()) => {}
+                    Err(PreviewClaimRecordFault::StalePointer) => {
+                        return ClaimStepPreviewOutcome::StalePointer(SafeError::new(
+                            SafeErrorCode::ContractViolation,
+                            PREVIEW_STALE_POINTER,
+                        ));
+                    }
+                    Err(PreviewClaimRecordFault::PointerMismatch) => {
+                        return ClaimStepPreviewOutcome::PointerMismatch(SafeError::new(
+                            SafeErrorCode::ContractViolation,
+                            PREVIEW_POINTER_MISMATCH,
+                        ));
+                    }
+                }
+            }
+            BridgePreviewState::Superseded { .. } | BridgePreviewState::Stale { .. } => {
+                return ClaimStepPreviewOutcome::StalePointer(SafeError::new(
+                    SafeErrorCode::ContractViolation,
+                    PREVIEW_STALE_POINTER,
+                ));
+            }
+            _ => {
+                return ClaimStepPreviewOutcome::AlreadyClaimed(invalid_transition());
+            }
+        }
+        let next = match next_revision(current.revision()).and_then(|revision| {
+            rebuild(
+                &current,
+                revision,
+                BridgePreviewState::Claimed { claimed_at: now },
+            )
+        }) {
+            Ok(next) => next,
+            Err(error) => return ClaimStepPreviewOutcome::IllegalTransition(error),
+        };
+        let bytes = match encode_preview(&next) {
+            Ok(bytes) => bytes,
+            Err(error) => return ClaimStepPreviewOutcome::IllegalTransition(error),
+        };
+        match write_atomic(
+            &dir,
+            &preview_file_name(digest),
+            &digest.to_hex(),
+            &bytes,
+            false,
+            MAX_PREVIEW_FILE_BYTES,
+        ) {
+            Ok(()) => ClaimStepPreviewOutcome::Claimed(next),
+            Err(WriteFault::Exists) => ClaimStepPreviewOutcome::IllegalTransition(
+                SafeError::new(SafeErrorCode::WriteConflict, PREVIEW_EXISTS),
+            ),
+            Err(WriteFault::NotPersisted) => ClaimStepPreviewOutcome::IllegalTransition(
+                SafeError::new(SafeErrorCode::WriteNotSubmitted, PREVIEW_NOT_PERSISTED),
+            ),
+            Err(WriteFault::Uncertain) => ClaimStepPreviewOutcome::IllegalTransition(
+                SafeError::new(SafeErrorCode::WriteUncertain, PREVIEW_UNCERTAIN),
+            ),
+        }
+    }
+}
+
+fn claim_read_error(fault: FileFault) -> SafeError {
+    match fault {
+        FileFault::Unreadable => unavailable_error(),
+        FileFault::Corrupt => SafeError::new(SafeErrorCode::SettingCorrupt, PREVIEW_CORRUPT),
+        FileFault::InvalidVersion => SafeError::new(
+            SafeErrorCode::SettingInvalidVersion,
+            PREVIEW_INVALID_VERSION,
+        ),
+        FileFault::Insecure => SafeError::new(SafeErrorCode::SettingCorrupt, PREVIEW_INSECURE),
+    }
+}
+
+fn claim_write_setup_error(fault: FileFault) -> SafeError {
+    match fault {
+        FileFault::Corrupt | FileFault::InvalidVersion | FileFault::Insecure => {
+            claim_read_error(fault)
+        }
+        FileFault::Unreadable => SafeError::new(
+            SafeErrorCode::WriteNotSubmitted,
+            PREVIEW_NOT_PERSISTED,
+        ),
     }
 }
 

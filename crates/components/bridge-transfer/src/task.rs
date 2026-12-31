@@ -371,6 +371,21 @@ fn valid_execution_self_transition(
     )
 }
 
+/// Typed answer of the single-use ClaimStepPreview operation consumed by the
+/// bridge write-step task. The store owns the locked compare/claim decision;
+/// the task only projects the declared answer into its execution machine and
+/// advances the durable step progress.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClaimStepPreviewAnswer {
+    Claimed(BridgePreviewRecord),
+    AlreadyClaimed,
+    ExpiredAtClaim,
+    StalePointer,
+    PointerMismatch,
+    RevisionConflict,
+    IllegalTransition,
+}
+
 /// Next task requirement emitted by a bridge write-step session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BridgeTaskRequirement {
@@ -2111,11 +2126,14 @@ impl BridgeTransferTask {
         })
     }
 
-    /// Record the single-use preview claim answer. A lost or repeated claim
-    /// returns `needs_preview` and never proceeds to signing.
+    /// Apply the typed single-use preview claim answer from the store. The
+    /// store owns the locked claim decision; the task validates the returned
+    /// claimed record and original window, advances the durable step
+    /// lifecycle revision, and converges every refused answer to
+    /// `needs_preview` without signing.
     pub fn claim_preview(
         &mut self,
-        claimed: bool,
+        answer: ClaimStepPreviewAnswer,
         now: Timestamp,
     ) -> Result<BridgeTaskStep, BridgeError> {
         self.ensure_active()?;
@@ -2125,67 +2143,111 @@ impl BridgeTransferTask {
         let Some(digest) = self.requested_digest else {
             return Err(self.record_contract_error());
         };
-        if !claimed
-            || self.consumed_digests.contains(&digest)
-            || self.claimed_digest == Some(digest)
-        {
-            let _ = self.check_loaded_window(now);
-            self.advance_execution(bridge_step_execution_flow::Event::ClaimRejected)?;
-            return self.finish(ReportParts {
-                status: self.record.status(),
-                step_result: BridgeStepResult::NeedsPreview,
-                submitted: SubmittedState::False,
-                source_tx: None,
-                destination_tx: None,
-                message_id: self
-                    .expected_message_id
-                    .or_else(|| self.effective_message_id()),
-                confirmation_digest: None,
-                expires_at: None,
-                next_step: self.record.next_step(),
-                error: Some(bridge_error(
+        match answer {
+            ClaimStepPreviewAnswer::Claimed(record) => {
+                let previous_revision = self
+                    .preview_record
+                    .as_ref()
+                    .map(BridgePreviewRecord::revision);
+                let valid = record.digest() == digest
+                    && matches!(
+                        record.state(),
+                        BridgePreviewState::Claimed { claimed_at } if *claimed_at == now
+                    )
+                    && previous_revision.is_some_and(|revision| record.revision() > revision)
+                    && !self.consumed_digests.contains(&digest)
+                    && self.claimed_digest != Some(digest);
+                if !valid {
+                    return self.reject_claim(
+                        bridge_error(
+                            BridgeErrorCode::PreviewConsumed,
+                            BridgeStage::Confirm,
+                            false,
+                            "the preview was already claimed; re-simulate for a fresh digest",
+                        ),
+                        now,
+                    );
+                }
+                if let Err(error) = self.check_loaded_window(now) {
+                    return self.reject_claim(error, now);
+                }
+                self.consumed_digests.insert(digest);
+                self.claimed_digest = Some(digest);
+                let next_preview_revision =
+                    self.current_step_record().preview_revision().next();
+                self.advance_preview_revision(next_preview_revision, now)?;
+                self.advance_execution(bridge_step_execution_flow::Event::ClaimAcquired)?;
+                let chain = step_chain(self.record.route(), self.step);
+                let (slot, scheme) = slot_and_scheme(chain);
+                Ok(BridgeTaskStep::NextTask(BridgeTaskRequirement::SignStep {
+                    step: self.step,
+                    digest,
+                    chain,
+                    slot,
+                    scheme,
+                }))
+            }
+            ClaimStepPreviewAnswer::AlreadyClaimed
+            | ClaimStepPreviewAnswer::RevisionConflict
+            | ClaimStepPreviewAnswer::IllegalTransition => self.reject_claim(
+                bridge_error(
                     BridgeErrorCode::PreviewConsumed,
                     BridgeStage::Confirm,
                     false,
                     "the preview was already claimed; re-simulate for a fresh digest",
-                )),
-                warnings: Vec::new(),
-                observed_at: now,
-            });
+                ),
+                now,
+            ),
+            ClaimStepPreviewAnswer::ExpiredAtClaim => {
+                let error = self
+                    .check_loaded_window(now)
+                    .err()
+                    .unwrap_or_else(|| {
+                        bridge_error(
+                            BridgeErrorCode::ConfirmationExpired,
+                            BridgeStage::Confirm,
+                            false,
+                            "the 300000 ms preview window expired; re-simulate and reconfirm",
+                        )
+                    });
+                self.reject_claim(error, now)
+            }
+            ClaimStepPreviewAnswer::StalePointer | ClaimStepPreviewAnswer::PointerMismatch => {
+                self.reject_claim(
+                    bridge_error(
+                        BridgeErrorCode::ConfirmationDigestMismatch,
+                        BridgeStage::Confirm,
+                        false,
+                        "the confirmed preview no longer matches the record; re-simulate and confirm a fresh preview",
+                    ),
+                    now,
+                )
+            }
         }
-        if let Err(error) = self.check_loaded_window(now) {
-            self.advance_execution(bridge_step_execution_flow::Event::ClaimRejected)?;
-            return self.finish(ReportParts {
-                status: self.record.status(),
-                step_result: BridgeStepResult::NeedsPreview,
-                submitted: SubmittedState::False,
-                source_tx: None,
-                destination_tx: None,
-                message_id: self
-                    .expected_message_id
-                    .or_else(|| self.effective_message_id()),
-                confirmation_digest: None,
-                expires_at: None,
-                next_step: self.record.next_step(),
-                error: Some(error),
-                warnings: Vec::new(),
-                observed_at: now,
-            });
-        }
-        self.consumed_digests.insert(digest);
-        self.claimed_digest = Some(digest);
-        let next_preview_revision = self.current_step_record().preview_revision().next();
-        self.advance_preview_revision(next_preview_revision, now)?;
-        self.advance_execution(bridge_step_execution_flow::Event::ClaimAcquired)?;
-        let chain = step_chain(self.record.route(), self.step);
-        let (slot, scheme) = slot_and_scheme(chain);
-        Ok(BridgeTaskStep::NextTask(BridgeTaskRequirement::SignStep {
-            step: self.step,
-            digest,
-            chain,
-            slot,
-            scheme,
-        }))
+    }
+
+    fn reject_claim(
+        &mut self,
+        error: BridgeError,
+        now: Timestamp,
+    ) -> Result<BridgeTaskStep, BridgeError> {
+        self.advance_execution(bridge_step_execution_flow::Event::ClaimRejected)?;
+        self.finish(ReportParts {
+            status: self.record.status(),
+            step_result: BridgeStepResult::NeedsPreview,
+            submitted: SubmittedState::False,
+            source_tx: None,
+            destination_tx: None,
+            message_id: self
+                .expected_message_id
+                .or_else(|| self.effective_message_id()),
+            confirmation_digest: None,
+            expires_at: None,
+            next_step: self.record.next_step(),
+            error: Some(error),
+            warnings: Vec::new(),
+            observed_at: now,
+        })
     }
 
     /// Reject a signer refusal before any signature or broadcast exists.
