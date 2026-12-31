@@ -97,7 +97,10 @@ mod tests;
 
 pub use position::PositionPlannerTask;
 pub use read::KlendTask;
-pub use rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, KlendBatchSource, ScanPage};
+pub use rpc::{
+    AccountReadQuery, AccountResponse, AccountScanQuery, KlendAccountSource, KlendBatchSource,
+    ScanPage,
+};
 
 use uniclaviger_data::oracle::OracleWork;
 use uniclaviger_data::position::{

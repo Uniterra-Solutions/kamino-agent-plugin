@@ -4,10 +4,11 @@
 //! The blocking HTTP client (ureq with TLS) is adapted to the RPC plugin's
 //! [`RpcTransport`] boundary so third-party client types never leak. Timeout,
 //! bounded retry and backoff live only here in the Host runner layer, outside
-//! every declared task machine. Each retry dispatches a fresh [`RpcTask`].
-//! ScanAccounts responses are mapped back to the KLend account-source
-//! declarations by value, preserving context slot, cursor, result class and
-//! stop reason; the Host forwards each scan page event explicitly.
+//! every declared task machine. Each retry dispatches a fresh task handle.
+//! ScanAccounts and ReadAccount responses are mapped back to the KLend
+//! account-source declarations by value, preserving context slot, cursor,
+//! result class, account/absence evidence and stop reason; the Host forwards
+//! each scan and account read event explicitly.
 
 use std::error::Error as StdError;
 use std::io;
@@ -24,10 +25,10 @@ use uniclaviger_klend::{
 };
 use uniclaviger_rpc::{
     PositionBatchTask, PositionReadEndpoint, PositionReadError, PositionReadOutcome,
-    PositionReadRequest, PositionReadResultClass, PositionReadTask, RpcCallOutcome, RpcCallRequest,
-    RpcHttpRequest, RpcHttpResponse, RpcQuery, RpcResultClass, RpcTask, RpcTransport,
-    RpcTransportError, ScanAccount, ScanAccountsOutcome, ScanAccountsRequest,
-    ScanAccountsResultClass, ScanAccountsTask,
+    PositionReadRequest, PositionReadResultClass, PositionReadTask, ReadAccountError,
+    ReadAccountOutcome, ReadAccountRequest, ReadAccountResultClass, ReadAccountTask,
+    RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTransportError, ScanAccount,
+    ScanAccountsOutcome, ScanAccountsRequest, ScanAccountsResultClass, ScanAccountsTask,
 };
 use uniclaviger_tx_submit::{
     Commitment, RpcHttpRequest as SolRpcHttpRequest, RpcHttpResponse as SolRpcHttpResponse,
@@ -268,31 +269,27 @@ fn schedule_retry<T>(
     }
 }
 
-/// Host retry table for the generic RPC exchange outcomes. Only plausibly
-/// transient failures are retried; refusals, unsupported queries, duplicate
-/// cursors and complete answers stop immediately.
-fn retry_rpc_exchange(outcome: &RpcCallOutcome) -> HostRpcRetry {
+/// Host retry table for ReadAccount outcomes. Only plausibly transient
+/// failures are retried; refusals, unsupported reads, duplicate cursors and
+/// complete answers stop immediately.
+fn retry_read_account(outcome: &ReadAccountOutcome) -> HostRpcRetry {
     match outcome.result_class {
-        RpcResultClass::Complete
-        | RpcResultClass::Refused
-        | RpcResultClass::StoppedDuplicateCursor
-        | RpcResultClass::Unsupported => HostRpcRetry::Stop,
-        RpcResultClass::UnavailableTimeout => HostRpcRetry::RetrySameEndpoint,
-        RpcResultClass::StoppedByBudget => {
-            if matches!(outcome.stop_reason, Some(StopReason::LimitReached)) {
+        ReadAccountResultClass::Complete
+        | ReadAccountResultClass::Refused
+        | ReadAccountResultClass::StoppedDuplicateCursor
+        | ReadAccountResultClass::Unsupported => HostRpcRetry::Stop,
+        ReadAccountResultClass::UnavailableTimeout => HostRpcRetry::RetrySameEndpoint,
+        ReadAccountResultClass::StoppedByBudget => {
+            if matches!(outcome.error, Some(ReadAccountError::RateLimited)) {
                 HostRpcRetry::RetrySameEndpoint
             } else {
                 HostRpcRetry::Stop
             }
         }
-        RpcResultClass::Failed => {
+        ReadAccountResultClass::Failed => {
             if matches!(
-                outcome.stop_reason,
-                Some(
-                    StopReason::SourceFailed
-                        | StopReason::PaginationInterrupted
-                        | StopReason::Timeout
-                )
+                outcome.error,
+                Some(ReadAccountError::TransportFailed | ReadAccountError::ServerFailed)
             ) {
                 HostRpcRetry::RetrySameEndpoint
             } else {
@@ -375,9 +372,9 @@ fn retry_raw_rpc(attempt: &RawRpcAttempt) -> HostRpcRetry {
     }
 }
 
-/// One scheduled RPC dispatch result: final outcome plus the attempt count.
-struct ScheduledRpcOutcome {
-    outcome: RpcCallOutcome,
+/// One scheduled ReadAccount dispatch result: final outcome plus attempt count.
+struct ScheduledReadAccountOutcome {
+    outcome: ReadAccountOutcome,
     #[allow(dead_code)]
     attempts: usize,
 }
@@ -419,12 +416,12 @@ impl HostKlendSource {
         }
     }
 
-    /// Dispatch one RPC task with bounded retries and backoff for retryable
-    /// result classes/stop reasons. Every retry constructs a new RPC task and
-    /// re-dispatches the same request. The final result class and last stop
-    /// reason are returned unchanged.
-    fn schedule(&self, request: &RpcCallRequest) -> ScheduledRpcOutcome {
-        schedule_rpc(
+    /// Dispatch one ReadAccount task with bounded retries and backoff for
+    /// retryable result classes/stop reasons. Every retry constructs a new
+    /// ReadAccount task and re-dispatches the same request. The final result
+    /// class and last stop reason are returned unchanged.
+    fn schedule_read(&self, request: &ReadAccountRequest) -> ScheduledReadAccountOutcome {
+        schedule_read(
             self.transport.as_ref(),
             self.retry_policy,
             self.sleeper.as_ref(),
@@ -442,19 +439,19 @@ impl HostKlendSource {
     }
 }
 
-fn schedule_rpc(
+fn schedule_read(
     transport: &dyn RpcTransport,
     retry_policy: HostRetryPolicy,
     sleeper: &dyn HostSleeper,
-    request: &RpcCallRequest,
-) -> ScheduledRpcOutcome {
+    request: &ReadAccountRequest,
+) -> ScheduledReadAccountOutcome {
     let (outcome, attempts) = schedule_retry(
         retry_policy,
         sleeper,
-        || RpcTask::new(transport).run(request).outcome,
-        retry_rpc_exchange,
+        || ReadAccountTask::new(transport).run(request),
+        retry_read_account,
     );
-    ScheduledRpcOutcome { outcome, attempts }
+    ScheduledReadAccountOutcome { outcome, attempts }
 }
 
 fn schedule_scan(
@@ -505,25 +502,24 @@ impl KlendAccountSource for HostKlendSource {
                 };
             }
         };
-        let request = RpcCallRequest {
+        let request = ReadAccountRequest {
             url: url.to_string(),
-            query: RpcQuery::AccountInfo {
-                address: address.clone(),
-            },
+            address: address.clone(),
+            confirmed: false,
         };
-        map_account_response(self.schedule(&request).outcome)
+        map_read_account_response(self.schedule_read(&request).outcome)
     }
 }
 
-fn stop_reason_for(outcome: &RpcCallOutcome) -> StopReason {
+fn stop_reason_for_read_account(outcome: &ReadAccountOutcome) -> StopReason {
     outcome.stop_reason.unwrap_or(match outcome.result_class {
-        RpcResultClass::Complete => StopReason::SourceFailed,
-        RpcResultClass::UnavailableTimeout => StopReason::Timeout,
-        RpcResultClass::Refused => StopReason::Rejected,
-        RpcResultClass::StoppedByBudget => StopReason::LimitReached,
-        RpcResultClass::StoppedDuplicateCursor => StopReason::DuplicateCursor,
-        RpcResultClass::Failed => StopReason::SourceFailed,
-        RpcResultClass::Unsupported => StopReason::Unsupported,
+        ReadAccountResultClass::Complete => StopReason::SourceFailed,
+        ReadAccountResultClass::UnavailableTimeout => StopReason::Timeout,
+        ReadAccountResultClass::Refused => StopReason::Rejected,
+        ReadAccountResultClass::StoppedByBudget => StopReason::LimitReached,
+        ReadAccountResultClass::StoppedDuplicateCursor => StopReason::DuplicateCursor,
+        ReadAccountResultClass::Failed => StopReason::SourceFailed,
+        ReadAccountResultClass::Unsupported => StopReason::Unsupported,
     })
 }
 
@@ -581,26 +577,16 @@ fn map_scan_page(outcome: ScanAccountsOutcome) -> ScanPage {
     }
 }
 
-fn map_account_response(outcome: RpcCallOutcome) -> AccountResponse {
+fn map_read_account_response(outcome: ReadAccountOutcome) -> AccountResponse {
     match outcome.result_class {
-        RpcResultClass::Complete => match outcome.accounts.len() {
-            0 => AccountResponse::NotFound {
-                context_slot: outcome.context_slot,
-            },
-            1 => AccountResponse::Found(
-                outcome
-                    .accounts
-                    .into_iter()
-                    .next()
-                    .expect("account info complete response has exactly one account"),
-            ),
-            _ => AccountResponse::Failed {
-                reason: StopReason::SourceFailed,
+        ReadAccountResultClass::Complete => match outcome.account {
+            Some(account) => AccountResponse::Found(account),
+            None => AccountResponse::NotFound {
                 context_slot: outcome.context_slot,
             },
         },
         _ => AccountResponse::Failed {
-            reason: stop_reason_for(&outcome),
+            reason: stop_reason_for_read_account(&outcome),
             context_slot: outcome.context_slot,
         },
     }
@@ -842,121 +828,25 @@ impl KlendAccountSource for HostPositionAccountSource<'_> {
         if let Some(cached) = self.cache.borrow().get(address.as_str()) {
             return cached.clone();
         }
-        let response = self.raw_account(address);
+        let request = ReadAccountRequest {
+            url: self.reader.endpoint.as_str().to_string(),
+            address: address.clone(),
+            confirmed: true,
+        };
+        let response = map_read_account_response(
+            schedule_read(
+                self.reader.transport.as_ref(),
+                self.reader.retry_policy,
+                self.reader.sleeper.as_ref(),
+                &request,
+            )
+            .outcome,
+        );
         self.cache
             .borrow_mut()
             .insert(address.as_str().to_string(), response.clone());
         response
     }
-}
-
-impl HostPositionAccountSource<'_> {
-    fn raw_account(&self, address: &AccountId) -> AccountResponse {
-        let result = match self.reader.raw_rpc_result(
-            "getAccountInfo",
-            json!([
-                address.as_str(),
-                {"encoding": "base64", "commitment": "confirmed"}
-            ]),
-        ) {
-            Ok(result) => result,
-            Err(_) => {
-                return AccountResponse::Failed {
-                    reason: StopReason::SourceFailed,
-                    context_slot: None,
-                };
-            }
-        };
-        let Some(object) = result.as_object() else {
-            return AccountResponse::Failed {
-                reason: StopReason::SourceFailed,
-                context_slot: None,
-            };
-        };
-        let context_slot = object
-            .get("context")
-            .and_then(|context| context.get("slot"))
-            .and_then(Value::as_u64)
-            .map(Slot);
-        let value = object.get("value").cloned().unwrap_or(Value::Null);
-        if value.is_null() {
-            return AccountResponse::NotFound { context_slot };
-        }
-        if value.get("lamports").and_then(Value::as_u64).is_none() {
-            return AccountResponse::Failed {
-                reason: StopReason::SourceFailed,
-                context_slot,
-            };
-        }
-        let Some(owner) = value.get("owner").and_then(Value::as_str) else {
-            return AccountResponse::Failed {
-                reason: StopReason::SourceFailed,
-                context_slot,
-            };
-        };
-        let Some(encoded) = value
-            .get("data")
-            .and_then(Value::as_array)
-            .and_then(|data| data.first())
-            .and_then(Value::as_str)
-        else {
-            return AccountResponse::Failed {
-                reason: StopReason::SourceFailed,
-                context_slot,
-            };
-        };
-        let Some(data) = decode_base64(encoded) else {
-            return AccountResponse::Failed {
-                reason: StopReason::SourceFailed,
-                context_slot,
-            };
-        };
-        AccountResponse::Found(ChainAccount {
-            address: address.clone(),
-            owner: AccountId::new(owner.to_string()),
-            data,
-            slot: context_slot,
-        })
-    }
-}
-
-fn decode_base64(text: &str) -> Option<Vec<u8>> {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let bytes: Vec<u8> = text
-        .bytes()
-        .filter(|byte| !byte.is_ascii_whitespace())
-        .collect();
-    if bytes.len() % 4 != 0 {
-        return None;
-    }
-    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
-    let mut index = 0usize;
-    while index < bytes.len() {
-        let mut values = [0u8; 4];
-        let mut padding = 0usize;
-        for slot in 0..4 {
-            let byte = bytes[index + slot];
-            if byte == b'=' {
-                padding += 1;
-                values[slot] = 0;
-                continue;
-            }
-            if padding > 0 {
-                return None;
-            }
-            let value = TABLE.iter().position(|candidate| *candidate == byte)? as u8;
-            values[slot] = value;
-        }
-        out.push((values[0] << 2) | (values[1] >> 4));
-        if padding < 2 {
-            out.push((values[1] << 4) | (values[2] >> 2));
-        }
-        if padding < 1 {
-            out.push((values[2] << 6) | values[3]);
-        }
-        index += 4;
-    }
-    Some(out)
 }
 
 /// Transaction transport paired with the same immutable endpoint used by the

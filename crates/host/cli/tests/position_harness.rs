@@ -27,7 +27,7 @@ use uniclaviger_klend::{KlendAccountSource, ScanPage};
 use uniclaviger_metrics::{HttpRequest as MetricsRequest, HttpTransport as _, MetricsSource as _};
 use uniclaviger_portfolio::{HttpRequest as PortfolioRequest, HttpTransport as _};
 use uniclaviger_rpc::{
-    RpcCallRequest, RpcQuery, RpcResultClass, RpcTask, RpcTransport, ScanAccountsRequest,
+    ReadAccountRequest, ReadAccountResultClass, ReadAccountTask, RpcTransport, ScanAccountsRequest,
     ScanAccountsResultClass, ScanAccountsTask,
 };
 use uniclaviger_solana_tx::{
@@ -1152,17 +1152,16 @@ fn scripted_rpc_fixture_drives_read_and_tx_transports_on_single_endpoint() {
     assert_eq!(read_outcome.result_class, ScanAccountsResultClass::Complete);
     assert_eq!(read_outcome.context_slot, Some(Slot(FIXED_SLOT)));
     assert!(read_outcome.accounts.is_empty());
-    let account_info_outcome = RpcTask::new(&read).run(&RpcCallRequest {
+    let account_info_outcome = ReadAccountTask::new(&read).run(&ReadAccountRequest {
         url: endpoint.clone(),
-        query: RpcQuery::AccountInfo {
-            address: AccountId::new(VECTOR_WALLET),
-        },
+        address: AccountId::new(VECTOR_WALLET),
+        confirmed: false,
     });
-    assert_eq!(account_info_outcome.result_class, RpcResultClass::Complete);
     assert_eq!(
-        account_info_outcome.outcome.context_slot,
-        Some(Slot(FIXED_SLOT))
+        account_info_outcome.result_class,
+        ReadAccountResultClass::Complete
     );
+    assert_eq!(account_info_outcome.context_slot, Some(Slot(FIXED_SLOT)));
 
     let config = TxSubmitConfig::new(Network::MainnetBeta, &endpoint, Commitment::Confirmed)
         .expect("tx config");

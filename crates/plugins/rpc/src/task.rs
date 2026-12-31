@@ -6,11 +6,9 @@
 //! Plugins return only these typed result classes, never a control retryable
 //! decision; the Host retry table selects retry versus stop.
 
-use crate::RpcCallOutcome;
-
 uniclaviger_kernel::machine! {
-    /// Generic RPC exchange: accepted -> send -> receive -> decode -> terminal.
-    pub rpc_exchange_flow {
+    /// ReadAccount operation: accepted -> send -> receive -> decode -> terminal.
+    pub read_account_flow {
         initial: Accepted;
         states { Accepted, Sending, Receiving, Decoding, Finalizing }
         terminal {
@@ -218,7 +216,7 @@ uniclaviger_kernel::data! {
     /// Terminal result classes exposed by the RPC exchange task.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
     #[serde(rename_all = "snake_case")]
-    pub enum RpcResultClass {
+    pub enum ReadAccountResultClass {
         Complete,
         UnavailableTimeout,
         Refused,
@@ -229,49 +227,29 @@ uniclaviger_kernel::data! {
     }
 }
 
-impl RpcResultClass {
-    pub fn terminal_state(self) -> rpc_exchange_flow::State {
+impl ReadAccountResultClass {
+    pub fn terminal_state(self) -> read_account_flow::State {
         match self {
-            Self::Complete => rpc_exchange_flow::State::Complete,
-            Self::UnavailableTimeout => rpc_exchange_flow::State::UnavailableTimeout,
-            Self::Refused => rpc_exchange_flow::State::Refused,
-            Self::StoppedByBudget => rpc_exchange_flow::State::StoppedByBudget,
-            Self::StoppedDuplicateCursor => rpc_exchange_flow::State::StoppedDuplicateCursor,
-            Self::Failed => rpc_exchange_flow::State::Failed,
-            Self::Unsupported => rpc_exchange_flow::State::Unsupported,
+            Self::Complete => read_account_flow::State::Complete,
+            Self::UnavailableTimeout => read_account_flow::State::UnavailableTimeout,
+            Self::Refused => read_account_flow::State::Refused,
+            Self::StoppedByBudget => read_account_flow::State::StoppedByBudget,
+            Self::StoppedDuplicateCursor => read_account_flow::State::StoppedDuplicateCursor,
+            Self::Failed => read_account_flow::State::Failed,
+            Self::Unsupported => read_account_flow::State::Unsupported,
         }
     }
 
-    pub fn from_terminal(state: rpc_exchange_flow::State) -> Option<Self> {
+    pub fn from_terminal(state: read_account_flow::State) -> Option<Self> {
         match state {
-            rpc_exchange_flow::State::Complete => Some(Self::Complete),
-            rpc_exchange_flow::State::UnavailableTimeout => Some(Self::UnavailableTimeout),
-            rpc_exchange_flow::State::Refused => Some(Self::Refused),
-            rpc_exchange_flow::State::StoppedByBudget => Some(Self::StoppedByBudget),
-            rpc_exchange_flow::State::StoppedDuplicateCursor => Some(Self::StoppedDuplicateCursor),
-            rpc_exchange_flow::State::Failed => Some(Self::Failed),
-            rpc_exchange_flow::State::Unsupported => Some(Self::Unsupported),
+            read_account_flow::State::Complete => Some(Self::Complete),
+            read_account_flow::State::UnavailableTimeout => Some(Self::UnavailableTimeout),
+            read_account_flow::State::Refused => Some(Self::Refused),
+            read_account_flow::State::StoppedByBudget => Some(Self::StoppedByBudget),
+            read_account_flow::State::StoppedDuplicateCursor => Some(Self::StoppedDuplicateCursor),
+            read_account_flow::State::Failed => Some(Self::Failed),
+            read_account_flow::State::Unsupported => Some(Self::Unsupported),
             _ => None,
-        }
-    }
-}
-
-/// Terminal outcome of one RPC exchange task invocation.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RpcTaskOutcome {
-    pub terminal: rpc_exchange_flow::State,
-    pub result_class: RpcResultClass,
-    pub outcome: RpcCallOutcome,
-}
-
-impl RpcTaskOutcome {
-    pub fn new(terminal: rpc_exchange_flow::State, outcome: RpcCallOutcome) -> Self {
-        let result_class = RpcResultClass::from_terminal(terminal)
-            .expect("rpc exchange task must terminate in a declared result class");
-        Self {
-            terminal,
-            result_class,
-            outcome,
         }
     }
 }

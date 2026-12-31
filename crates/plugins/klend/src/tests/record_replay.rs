@@ -178,9 +178,14 @@ fn run_recorded(
         let page = source.scan_program_accounts(&query);
         match task.accept_scan_page(page) {
             Some(next) => query = next,
-            None => return task.finish(source),
+            None => break,
         }
     }
+    while let Some(query) = task.next_account_query() {
+        let response = source.get_account(&query.address);
+        task.accept_account(response);
+    }
+    task.finish()
 }
 
 #[test]

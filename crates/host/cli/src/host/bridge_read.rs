@@ -19,7 +19,7 @@ use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::shapes::{AccountId, MintId, Revision, Timestamp, WalletAddress};
 use uniclaviger_data::write::MessageDigest;
 use uniclaviger_evm::{EvmOutcome, EvmProfile, EvmTask, ReceiptStatus, extract_burn_message};
-use uniclaviger_rpc::{RpcCallRequest, RpcQuery, RpcResultClass, RpcTask};
+use uniclaviger_rpc::{ReadAccountRequest, ReadAccountResultClass, ReadAccountTask};
 use uniclaviger_solana_cctp::{ObservedSolanaAccount, SolanaCctpTask, SolanaFeeQuote};
 use uniclaviger_store::{BridgePreviewTask, BridgeRecordTask};
 use uniclaviger_terminal::{BridgeCommandInput, BridgeTransferLookup, ParsedBridgeCommand};
@@ -144,15 +144,14 @@ pub(crate) fn read_solana_account(
     deps: &BridgeDependencies<'_>,
     address: &WalletAddress,
 ) -> Result<ObservedSolanaAccount, BridgeError> {
-    let task = RpcTask::new(deps.solana_read_transport);
-    let request = RpcCallRequest {
+    let task = ReadAccountTask::new(deps.solana_read_transport);
+    let request = ReadAccountRequest {
         url: deps.solana_rpc_url.clone(),
-        query: RpcQuery::AccountInfo {
-            address: AccountId::new(address.as_str()),
-        },
+        address: AccountId::new(address.as_str()),
+        confirmed: false,
     };
     let outcome = task.run(&request);
-    if outcome.result_class != RpcResultClass::Complete {
+    if outcome.result_class != ReadAccountResultClass::Complete {
         return Err(bridge_error(
             BridgeErrorCode::SourceUnavailable,
             BridgeStage::Precheck,
@@ -160,7 +159,7 @@ pub(crate) fn read_solana_account(
             "re-read the Solana account from the same endpoint",
         ));
     }
-    match outcome.outcome.accounts.first() {
+    match outcome.account {
         None => Ok(ObservedSolanaAccount {
             address: address.clone(),
             owner_program: None,
@@ -171,7 +170,7 @@ pub(crate) fn read_solana_account(
             address: address.clone(),
             owner_program: WalletAddress::parse(account.owner.as_str()).ok(),
             exists: true,
-            data: Some(account.data.clone()),
+            data: Some(account.data),
         }),
     }
 }

@@ -6,9 +6,10 @@ use serde_json::Value;
 use uniclaviger_data::contracts::StopReason;
 use uniclaviger_data::shapes::{AccountFilter, AccountId, ChainAccount, Slot};
 use uniclaviger_rpc::{
-    DataSlice, RpcCallRequest, RpcHttpRequest, RpcHttpResponse, RpcQuery, RpcResultClass, RpcTask,
-    RpcTaskOutcome, RpcTransport, RpcTransportError, ScanAccount, ScanAccountsOutcome,
-    ScanAccountsRequest, ScanAccountsResultClass, ScanAccountsTask, scan_accounts_flow,
+    DataSlice, ReadAccountOutcome, ReadAccountRequest, ReadAccountResultClass, ReadAccountTask,
+    RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTransportError, ScanAccount,
+    ScanAccountsOutcome, ScanAccountsRequest, ScanAccountsResultClass, ScanAccountsTask,
+    scan_accounts_flow,
 };
 
 const PROGRAM_ID: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
@@ -68,10 +69,11 @@ impl RpcTransport for ScriptedTransport {
     }
 }
 
-fn base_request(query: RpcQuery) -> RpcCallRequest {
-    RpcCallRequest {
+fn read_request(address: AccountId, confirmed: bool) -> ReadAccountRequest {
+    ReadAccountRequest {
         url: MAINNET_URL.to_string(),
-        query,
+        address,
+        confirmed,
     }
 }
 
@@ -93,22 +95,12 @@ fn scan_request(cursor: Option<&str>) -> ScanAccountsRequest {
     }
 }
 
-fn account_info_query() -> RpcQuery {
-    RpcQuery::AccountInfo {
-        address: AccountId::new(ACCOUNT_A),
-    }
-}
-
-fn run(request: &RpcCallRequest, transport: &dyn RpcTransport) -> RpcTaskOutcome {
-    let outcome = RpcTask::new(transport).run(request);
+fn run(request: &ReadAccountRequest, transport: &dyn RpcTransport) -> ReadAccountOutcome {
+    let outcome = ReadAccountTask::new(transport).run(request);
     assert_eq!(
         outcome.terminal,
         outcome.result_class.terminal_state(),
         "terminal state must match result class"
-    );
-    assert_eq!(
-        outcome.outcome.result_class, outcome.result_class,
-        "outcome class must match task result class"
     );
     outcome
 }
@@ -191,17 +183,17 @@ fn captured_empty_program_accounts_page_is_complete_only_with_context_slot() {
 #[test]
 fn captured_account_info_replays_found_and_missing_answers() {
     let transport = ScriptedTransport::ok(ACCOUNT_INFO_FOUND);
-    let outcome = run(&base_request(account_info_query()), &transport);
-    assert_eq!(outcome.result_class, RpcResultClass::Complete);
-    assert_eq!(outcome.outcome.context_slot, Some(Slot(77)));
+    let outcome = run(&read_request(AccountId::new(ACCOUNT_A), false), &transport);
+    assert_eq!(outcome.result_class, ReadAccountResultClass::Complete);
+    assert_eq!(outcome.context_slot, Some(Slot(77)));
     assert_eq!(
-        outcome.outcome.accounts,
-        vec![ChainAccount {
+        outcome.account,
+        Some(ChainAccount {
             address: AccountId::new(ACCOUNT_A),
             owner: AccountId::new(PROGRAM_ID),
             data: vec![7, 8, 9],
             slot: Some(Slot(77)),
-        }]
+        })
     );
     let sent = transport.only_request();
     let body: Value = serde_json::from_str(&sent.body).unwrap();
@@ -210,11 +202,11 @@ fn captured_account_info_replays_found_and_missing_answers() {
     assert_eq!(body["params"][1]["encoding"], "base64");
 
     let transport = ScriptedTransport::ok(ACCOUNT_INFO_MISSING);
-    let outcome = run(&base_request(account_info_query()), &transport);
-    assert_eq!(outcome.result_class, RpcResultClass::Complete);
-    assert_eq!(outcome.outcome.context_slot, Some(Slot(77)));
-    assert!(outcome.outcome.accounts.is_empty());
-    assert_eq!(outcome.outcome.stop_reason, None);
+    let outcome = run(&read_request(AccountId::new(ACCOUNT_A), false), &transport);
+    assert_eq!(outcome.result_class, ReadAccountResultClass::Complete);
+    assert_eq!(outcome.context_slot, Some(Slot(77)));
+    assert!(outcome.account.is_none());
+    assert_eq!(outcome.stop_reason, None);
 }
 
 #[test]
@@ -451,15 +443,10 @@ fn unsupported_network_and_invalid_params_stop_before_transport() {
     assert_eq!(outcome.result_class, ScanAccountsResultClass::Unsupported);
     assert_eq!(transport.calls(), 0);
 
-    let bad_address = RpcCallRequest {
-        url: MAINNET_URL.to_string(),
-        query: RpcQuery::AccountInfo {
-            address: AccountId::new("0OIl"),
-        },
-    };
+    let bad_address = read_request(AccountId::new("0OIl"), false);
     let outcome = run(&bad_address, &transport);
-    assert_eq!(outcome.result_class, RpcResultClass::Refused);
-    assert_eq!(outcome.outcome.stop_reason, Some(StopReason::Rejected));
+    assert_eq!(outcome.result_class, ReadAccountResultClass::Refused);
+    assert_eq!(outcome.stop_reason, Some(StopReason::Rejected));
     assert_eq!(transport.calls(), 0);
 }
 

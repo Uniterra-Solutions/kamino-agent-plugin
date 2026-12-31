@@ -7,7 +7,7 @@
 //! or missing conversion inputs become explicit issues and missing
 //! observations; they never become an empty account or numeric zero.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use uniclaviger_data::contracts::{
     EvidenceOutcome, ExternalEvidence, KlendReadRequest, StopReason, UnexaminedScope,
@@ -27,21 +27,42 @@ use super::query_read::{
     ScanResult, ScanSession, ScanStep, ScanTerminal, failed_outcome, gap, stop_issue_code,
     stop_missing_reason, stop_reason_label,
 };
-use super::rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
+#[cfg(test)]
+use super::rpc::KlendAccountSource;
+use super::rpc::{AccountReadQuery, AccountResponse, AccountScanQuery, ScanPage};
 use uniclaviger_data::shapes::ChainAccount;
 
 const DEPOSIT_FIELD: &str = "borrowing.deposit_quantity";
 const BORROW_FIELD: &str = "borrowing.borrow_quantity";
 
-/// KLend read task driven by Host-forwarded scan events.
+/// KLend read task driven by Host-forwarded read events.
 ///
-/// The Host starts the request, receives each `AccountScanQuery` read event,
-/// forwards the ordinary RPC scan result back as `ScanPage`, and calls
-/// `finish` with the injected account source only for reserve-account reads.
+/// The Host starts the request, forwards each `AccountScanQuery` result back
+/// as `ScanPage`, then forwards each required reserve `AccountReadQuery`
+/// result back as `AccountResponse`, and finally calls `finish`. The KLend
+/// plugin never calls an account-source callback directly; reserve decoding
+/// and obligation conversion stay in this owner.
 pub struct KlendTask {
     request: Option<KlendReadRequest>,
     session: Option<ScanSession>,
     scan: Option<ScanResult>,
+    accounts: Option<AccountReadSession>,
+}
+
+struct AccountReadSession {
+    pending: VecDeque<AccountId>,
+    awaiting: Option<AccountId>,
+    responses: BTreeMap<String, AccountResponse>,
+}
+
+impl AccountReadSession {
+    fn new(addresses: Vec<AccountId>) -> Self {
+        Self {
+            pending: addresses.into(),
+            awaiting: None,
+            responses: BTreeMap::new(),
+        }
+    }
 }
 
 impl KlendTask {
@@ -50,6 +71,7 @@ impl KlendTask {
             request: None,
             session: None,
             scan: None,
+            accounts: None,
         }
     }
 
@@ -57,6 +79,7 @@ impl KlendTask {
     pub fn start(&mut self, request: &KlendReadRequest) -> AccountScanQuery {
         self.request = Some(request.clone());
         self.scan = None;
+        self.accounts = None;
         let session = ScanSession::new(request.program_id.clone(), &request.target.wallet);
         let (session, query) = session.start();
         self.session = Some(session);
@@ -64,7 +87,7 @@ impl KlendTask {
     }
 
     /// Accept one Host-forwarded scan page; `Some(query)` requests the next
-    /// page and `None` marks the scan complete and ready for `finish`.
+    /// page and `None` marks the scan complete and ready for account queries.
     pub fn accept_scan_page(&mut self, page: ScanPage) -> Option<AccountScanQuery> {
         let session = self
             .session
@@ -82,9 +105,43 @@ impl KlendTask {
         }
     }
 
-    /// Resolve the completed scan into shared evidence using the injected
-    /// account source for reserve-account reads.
-    pub fn finish(mut self, source: &mut dyn KlendAccountSource) -> ExternalEvidence {
+    /// Return the next reserve-account read event for the Host to forward.
+    /// `None` means every required reserve read has been accepted and
+    /// `finish` can produce the shared evidence.
+    pub fn next_account_query(&mut self) -> Option<AccountReadQuery> {
+        self.ensure_account_session();
+        let session = self
+            .accounts
+            .as_mut()
+            .expect("account read session is initialized");
+        assert!(
+            session.awaiting.is_none(),
+            "KLendTask::accept_account must precede the next account query"
+        );
+        let address = session.pending.pop_front()?;
+        session.awaiting = Some(address.clone());
+        Some(AccountReadQuery { address })
+    }
+
+    /// Accept one Host-forwarded reserve-account answer for the last
+    /// `AccountReadQuery`.
+    pub fn accept_account(&mut self, response: AccountResponse) {
+        let session = self
+            .accounts
+            .as_mut()
+            .expect("KLendTask::next_account_query must precede an account response");
+        let address = session
+            .awaiting
+            .take()
+            .expect("KLendTask::next_account_query must precede an account response");
+        session
+            .responses
+            .insert(address.as_str().to_string(), response);
+    }
+
+    /// Resolve the completed scan and forwarded account answers into shared
+    /// evidence. All reserve-account reads must have been forwarded first.
+    pub fn finish(mut self) -> ExternalEvidence {
         let request = self
             .request
             .take()
@@ -93,7 +150,34 @@ impl KlendTask {
             .scan
             .take()
             .expect("KLendTask scan must complete before finish");
-        run_klend_task(&request, source, scan)
+        self.ensure_account_session();
+        let session = self
+            .accounts
+            .take()
+            .expect("account read session is initialized");
+        assert!(
+            session.pending.is_empty() && session.awaiting.is_none(),
+            "KLendTask has unforwarded account read events"
+        );
+        run_klend_task(&request, scan, &session.responses)
+    }
+
+    fn ensure_account_session(&mut self) {
+        if self.accounts.is_some() {
+            return;
+        }
+        let addresses = {
+            let request = self
+                .request
+                .as_ref()
+                .expect("KLendTask::start must precede account queries");
+            let scan = self
+                .scan
+                .as_ref()
+                .expect("KLendTask scan must complete before account queries");
+            required_reserve_addresses(request, &scan.accounts)
+        };
+        self.accounts = Some(AccountReadSession::new(addresses));
     }
 }
 
@@ -103,11 +187,67 @@ impl Default for KlendTask {
     }
 }
 
-/// Run one KLend read from Host-forwarded scan evidence and return the shared evidence.
+/// Collect the unique reserve addresses needed by the discovered wallet
+/// obligations, in the exact deposit-then-borrow encounter order used by the
+/// reader. The Host forwards one account read per address.
+fn required_reserve_addresses(
+    request: &KlendReadRequest,
+    accounts: &[ChainAccount],
+) -> Vec<AccountId> {
+    let mut seen_accounts = BTreeSet::new();
+    let mut seen_reserves = BTreeSet::new();
+    let mut addresses = Vec::new();
+    for raw in accounts {
+        let address = raw.address.as_str().to_string();
+        if !seen_accounts.insert(address) {
+            continue;
+        }
+        if !account_owner_is(raw, request.program_id.as_str()) {
+            continue;
+        }
+        let Ok(obligation) = decode_obligation(&raw.data) else {
+            continue;
+        };
+        if obligation.owner.as_str() != request.target.wallet.as_str() {
+            continue;
+        }
+        let has_position = obligation
+            .deposits
+            .iter()
+            .any(|deposit| deposit.deposited_certificate_atoms > 0)
+            || obligation
+                .borrows
+                .iter()
+                .any(|borrow| borrow.borrowed_amount_sf > 0);
+        if !has_position {
+            continue;
+        }
+        for deposit in &obligation.deposits {
+            if deposit.deposited_certificate_atoms == 0 {
+                continue;
+            }
+            if seen_reserves.insert(deposit.reserve.clone()) {
+                addresses.push(AccountId::new(deposit.reserve.clone()));
+            }
+        }
+        for borrow in &obligation.borrows {
+            if borrow.borrowed_amount_sf == 0 {
+                continue;
+            }
+            if seen_reserves.insert(borrow.reserve.clone()) {
+                addresses.push(AccountId::new(borrow.reserve.clone()));
+            }
+        }
+    }
+    addresses
+}
+
+/// Run one KLend read from Host-forwarded scan evidence and reserve account
+/// answers and return the shared evidence.
 fn run_klend_task(
     request: &KlendReadRequest,
-    source: &mut dyn KlendAccountSource,
     scan: ScanResult,
+    account_responses: &BTreeMap<String, AccountResponse>,
 ) -> ExternalEvidence {
     let source_ref = SourceRef {
         origin: SourceOrigin::KlendProgram,
@@ -123,7 +263,7 @@ fn run_klend_task(
 
     let mut reader = KlendReader {
         request,
-        source,
+        account_responses,
         source_ref: source_ref.clone(),
         observations: Vec::new(),
         accounts: Vec::new(),
@@ -174,7 +314,7 @@ fn run_klend_task(
 }
 
 /// Collect one complete or partial KLend evidence set from a simulated or
-/// offline RPC source. All failures terminate as explicit evidence outcomes.
+/// offline RPC source by forwarding every read event explicitly.
 #[cfg(test)]
 pub(crate) fn collect_klend_evidence(
     request: &KlendReadRequest,
@@ -186,9 +326,14 @@ pub(crate) fn collect_klend_evidence(
         let page = source.scan_program_accounts(&query);
         match task.accept_scan_page(page) {
             Some(next) => query = next,
-            None => return task.finish(source),
+            None => break,
         }
     }
+    while let Some(query) = task.next_account_query() {
+        let response = source.get_account(&query.address);
+        task.accept_account(response);
+    }
+    task.finish()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,7 +361,7 @@ struct ReserveFailure {
 
 struct KlendReader<'a> {
     request: &'a KlendReadRequest,
-    source: &'a mut dyn KlendAccountSource,
+    account_responses: &'a BTreeMap<String, AccountResponse>,
     source_ref: SourceRef,
     observations: Vec<Observation>,
     accounts: Vec<AccountEvidence>,
@@ -683,13 +828,14 @@ impl KlendReader<'_> {
         if let Some(cached) = self.reserves.get(address) {
             return cached.clone();
         }
-        let state = match self
-            .source
-            .get_account(&AccountId::new(address.to_string()))
-        {
+        let responses = self.account_responses;
+        let response = responses.get(address).unwrap_or_else(|| {
+            panic!("Host did not forward a reserve account response for {address}")
+        });
+        let state = match response {
             AccountResponse::Found(raw) => {
                 self.record_slot(raw.slot);
-                if !account_address_is(&raw, address) {
+                if !account_address_is(raw, address) {
                     ReserveState::Failed(ReserveFailure {
                         code: IssueCode::ContractViolation,
                         missing: MissingReason::Unavailable,
@@ -698,7 +844,7 @@ impl KlendReader<'_> {
                             raw.address.as_str()
                         ),
                     })
-                } else if !account_owner_is(&raw, self.request.program_id.as_str()) {
+                } else if !account_owner_is(raw, self.request.program_id.as_str()) {
                     ReserveState::Failed(ReserveFailure {
                         code: IssueCode::OwnerMismatch,
                         missing: MissingReason::Unavailable,
@@ -727,7 +873,7 @@ impl KlendReader<'_> {
                 }
             }
             AccountResponse::NotFound { context_slot } => {
-                self.record_slot(context_slot);
+                self.record_slot(*context_slot);
                 ReserveState::Failed(ReserveFailure {
                     code: IssueCode::MissingConverter,
                     missing: MissingReason::RateUnavailable,
@@ -738,11 +884,14 @@ impl KlendReader<'_> {
                 reason,
                 context_slot,
             } => {
-                self.record_slot(context_slot);
+                self.record_slot(*context_slot);
                 ReserveState::Failed(ReserveFailure {
-                    code: stop_issue_code(reason),
-                    missing: stop_missing_reason(reason),
-                    detail: format!("reserve account read failed: {}", stop_reason_label(reason)),
+                    code: stop_issue_code(*reason),
+                    missing: stop_missing_reason(*reason),
+                    detail: format!(
+                        "reserve account read failed: {}",
+                        stop_reason_label(*reason)
+                    ),
                 })
             }
         };
