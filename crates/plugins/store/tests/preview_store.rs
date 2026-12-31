@@ -21,8 +21,9 @@ use uniclaviger_data::write::{ConfirmationDigest, SignatureBytes};
 use uniclaviger_store::{
     ClaimPositionPreviewOutcome, ClaimPositionPreviewTask, CreatePositionPreviewTask,
     LoadPositionPreviewOutcome, LoadPositionPreviewReason, LoadPositionPreviewTask, LocalStore,
-    PreviewOutcome, PreviewSignatureStage, PreviewStoreTask, StoreWriteTask,
-    claim_position_preview_flow, create_position_preview_flow, load_position_preview_flow,
+    PreviewOutcome, PreviewSignatureStage, PreviewStoreTask, RecordPositionSignatureOutcome,
+    RecordPositionSignatureTask, StoreWriteTask, claim_position_preview_flow,
+    create_position_preview_flow, load_position_preview_flow, record_position_signature_flow,
 };
 
 const ISSUED: i64 = 1_000;
@@ -141,6 +142,19 @@ fn preview_claim(
     now: Timestamp,
 ) -> ClaimPositionPreviewOutcome {
     ClaimPositionPreviewTask::new(store).claim(digest, expected_revision, now)
+}
+
+fn preview_record_signature(
+    store: &LocalStore,
+    digest: ConfirmationDigest,
+    expected_revision: Revision,
+    signature: SignatureBytes,
+    stage: PreviewSignatureStage,
+    now: Timestamp,
+) -> ProcessResult<PreviewRecord> {
+    RecordPositionSignatureTask::new(store)
+        .record(digest, expected_revision, signature, stage, now)
+        .process_result()
 }
 
 #[test]
@@ -453,13 +467,22 @@ fn preview_signature_and_outcome_transitions_are_validated_and_preserve_signatur
     let other_sig = SignatureBytes::from_bytes([0x5b; 64]);
 
     // Cannot record a signature or outcome before claiming.
-    assert_not_completed(task.record_signature(
+    let before_claim = RecordPositionSignatureTask::new(&store).record(
         d,
         Revision::INITIAL,
         sig,
         PreviewSignatureStage::SignedVerified,
         now(NOW),
+    );
+    assert_eq!(
+        before_claim.terminal_state(),
+        record_position_signature_flow::State::IllegalTransition
+    );
+    assert!(matches!(
+        before_claim,
+        RecordPositionSignatureOutcome::IllegalTransition(_)
     ));
+    assert_not_completed(before_claim.process_result());
     assert_not_completed(task.outcome(d, Revision::INITIAL, PreviewOutcome::Unknown, now(NOW)));
 
     let claimed = match preview_claim(&store, d, Revision::INITIAL, now(NOW)).process_result() {
@@ -470,14 +493,14 @@ fn preview_signature_and_outcome_transitions_are_validated_and_preserve_signatur
     assert_eq!(claimed.revision(), Revision(1));
 
     // Wrong order, wrong revision, wrong signature and backwards clock fail.
-    assert_not_completed(task.record_signature(
+    assert_not_completed(preview_record_signature(&store,
         d,
         Revision(1),
         sig,
         PreviewSignatureStage::Frozen,
         now(NOW + 100),
     ));
-    assert_not_completed(task.record_signature(
+    assert_not_completed(preview_record_signature(&store,
         d,
         Revision(1),
         sig,
@@ -490,38 +513,55 @@ fn preview_signature_and_outcome_transitions_are_validated_and_preserve_signatur
         PreviewOutcome::Confirmed { slot: Slot(9) },
         now(NOW + 100),
     ));
-    assert_refused(
-        task.record_signature(
-            d,
-            Revision(1),
-            sig,
-            PreviewSignatureStage::SignedVerified,
-            now(NOW - 1),
-        ),
-        SafeErrorCode::ContractViolation,
+    let backwards = RecordPositionSignatureTask::new(&store).record(
+        d,
+        Revision(1),
+        sig,
+        PreviewSignatureStage::SignedVerified,
+        now(NOW - 1),
     );
-    assert_refused(
-        task.record_signature(
-            d,
-            Revision::INITIAL,
-            sig,
-            PreviewSignatureStage::SignedVerified,
-            now(NOW + 100),
-        ),
-        SafeErrorCode::WriteConflict,
+    assert_eq!(
+        backwards.terminal_state(),
+        record_position_signature_flow::State::IllegalTransition
     );
+    assert!(matches!(
+        backwards,
+        RecordPositionSignatureOutcome::IllegalTransition(_)
+    ));
+    assert_refused(backwards.process_result(), SafeErrorCode::ContractViolation);
+    let conflict = RecordPositionSignatureTask::new(&store).record(
+        d,
+        Revision::INITIAL,
+        sig,
+        PreviewSignatureStage::SignedVerified,
+        now(NOW + 100),
+    );
+    assert_eq!(
+        conflict.terminal_state(),
+        record_position_signature_flow::State::RevisionConflict
+    );
+    assert!(matches!(
+        conflict,
+        RecordPositionSignatureOutcome::RevisionConflict(_)
+    ));
+    assert_refused(conflict.process_result(), SafeErrorCode::WriteConflict);
     assert_eq!(fs::read(record_path(&temp.path, d)).unwrap(), claimed_bytes);
 
     // SignedVerified -> Frozen -> Submitted -> Confirmed, exact signature
     // equality and revision increments at every step.
-    let signed = match task.record_signature(
+    let signed_outcome = RecordPositionSignatureTask::new(&store).record(
         d,
         Revision(1),
         sig,
         PreviewSignatureStage::SignedVerified,
         now(NOW + 100),
-    ) {
-        ProcessResult::Completed(record) => record,
+    );
+    assert_eq!(
+        signed_outcome.terminal_state(),
+        record_position_signature_flow::State::Recorded
+    );
+    let signed = match signed_outcome {
+        RecordPositionSignatureOutcome::Recorded(record) => record,
         other => panic!("signature record failed: {other:?}"),
     };
     assert_eq!(signed.revision(), Revision(2));
@@ -530,46 +570,65 @@ fn preview_signature_and_outcome_transitions_are_validated_and_preserve_signatur
         PreviewState::SignedVerified { signature, signed_at }
             if *signature == sig && *signed_at == now(NOW + 100)
     ));
-    assert_not_completed(task.record_signature(
+    assert_not_completed(preview_record_signature(&store,
         d,
         Revision(2),
         sig,
         PreviewSignatureStage::SignedVerified,
         now(NOW + 150),
     ));
-    assert_not_completed(task.record_signature(
+    assert_not_completed(preview_record_signature(&store,
         d,
         Revision(2),
         sig,
         PreviewSignatureStage::Submitted,
         now(NOW + 150),
     ));
-    assert_not_completed(task.record_signature(
+    let mismatched_signature = RecordPositionSignatureTask::new(&store).record(
         d,
         Revision(2),
         other_sig,
         PreviewSignatureStage::Frozen,
         now(NOW + 150),
+    );
+    assert_eq!(
+        mismatched_signature.terminal_state(),
+        record_position_signature_flow::State::IllegalTransition
+    );
+    assert!(matches!(
+        mismatched_signature,
+        RecordPositionSignatureOutcome::IllegalTransition(_)
     ));
-    let frozen = match task.record_signature(
+    assert_not_completed(mismatched_signature.process_result());
+    let frozen_outcome = RecordPositionSignatureTask::new(&store).record(
         d,
         Revision(2),
         sig,
         PreviewSignatureStage::Frozen,
         now(NOW + 200),
-    ) {
-        ProcessResult::Completed(record) => record,
+    );
+    assert_eq!(
+        frozen_outcome.terminal_state(),
+        record_position_signature_flow::State::Recorded
+    );
+    let frozen = match frozen_outcome {
+        RecordPositionSignatureOutcome::Recorded(record) => record,
         other => panic!("frozen failed: {other:?}"),
     };
     assert_eq!(frozen.revision(), Revision(3));
-    let submitted = match task.record_signature(
+    let submitted_outcome = RecordPositionSignatureTask::new(&store).record(
         d,
         Revision(3),
         sig,
         PreviewSignatureStage::Submitted,
         now(NOW + 300),
-    ) {
-        ProcessResult::Completed(record) => record,
+    );
+    assert_eq!(
+        submitted_outcome.terminal_state(),
+        record_position_signature_flow::State::Recorded
+    );
+    let submitted = match submitted_outcome {
+        RecordPositionSignatureOutcome::Recorded(record) => record,
         other => panic!("submitted failed: {other:?}"),
     };
     assert_eq!(submitted.revision(), Revision(4));
@@ -592,13 +651,22 @@ fn preview_signature_and_outcome_transitions_are_validated_and_preserve_signatur
     // Terminal states reject every further mutation.
     let terminal_bytes = fs::read(record_path(&temp.path, d)).unwrap();
     assert_not_completed(task.outcome(d, Revision(5), PreviewOutcome::Unknown, now(NOW + 500)));
-    assert_not_completed(task.record_signature(
+    let terminal_record = RecordPositionSignatureTask::new(&store).record(
         d,
         Revision(5),
         sig,
         PreviewSignatureStage::Submitted,
         now(NOW + 500),
+    );
+    assert_eq!(
+        terminal_record.terminal_state(),
+        record_position_signature_flow::State::IllegalTransition
+    );
+    assert!(matches!(
+        terminal_record,
+        RecordPositionSignatureOutcome::IllegalTransition(_)
     ));
+    assert_not_completed(terminal_record.process_result());
     assert_eq!(
         fs::read(record_path(&temp.path, d)).unwrap(),
         terminal_bytes
@@ -641,7 +709,7 @@ fn preview_signature_and_outcome_transitions_are_validated_and_preserve_signatur
         ProcessResult::Completed(_)
     ));
     assert!(matches!(
-        task.record_signature(
+        preview_record_signature(&store,
             unknown_digest,
             Revision(1),
             sig,
@@ -651,7 +719,7 @@ fn preview_signature_and_outcome_transitions_are_validated_and_preserve_signatur
         ProcessResult::Completed(_)
     ));
     assert!(matches!(
-        task.record_signature(
+        preview_record_signature(&store,
             unknown_digest,
             Revision(2),
             sig,
@@ -750,7 +818,7 @@ fn preview_expiry_is_reclaimed_except_unknown_signature_is_retained() {
         ProcessResult::Completed(_)
     ));
     assert!(matches!(
-        task.record_signature(
+        preview_record_signature(&store,
             unknown_digest,
             Revision(1),
             sig,
@@ -760,7 +828,7 @@ fn preview_expiry_is_reclaimed_except_unknown_signature_is_retained() {
         ProcessResult::Completed(_)
     ));
     assert!(matches!(
-        task.record_signature(
+        preview_record_signature(&store,
             unknown_digest,
             Revision(2),
             sig,

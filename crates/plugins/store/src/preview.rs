@@ -475,16 +475,11 @@ impl<'a> ClaimPositionPreviewTask<'a> {
                 ));
             };
             let next_revision = next_revision(current.revision())?;
-            PreviewRecord::new(
-                current.digest(),
-                current.canonical_payload().to_vec(),
-                current.nonce().to_string(),
-                current.issued_at(),
-                current.expires_at(),
+            rebuild_record(
+                current,
                 next_revision,
                 PreviewState::Claimed { claimed_at: now },
             )
-            .map_err(|_| SafeError::new(SafeErrorCode::ContractViolation, PREVIEW_INVALID_RECORD))
         });
         match applied {
             Ok(claimed) => ClaimPositionPreviewOutcome::Claimed(claimed),
@@ -509,29 +504,105 @@ impl<'a> ClaimPositionPreviewTask<'a> {
     }
 }
 
-/// Host-exclusive preview record task: record a verified signature progress
-/// state and record the terminal outcome.
-pub struct PreviewStoreTask<'a> {
+uniclaviger_kernel::machine! {
+    /// RecordPositionSignature operation machine: CompareAppend -> Recorded /
+    /// RevisionConflict / IllegalTransition. One locked compare-append CAS
+    /// appends the next verified signature progress state at the Host-injected
+    /// time while preserving the record's immutable fields and signature
+    /// consistency. Every event maps to a declared terminal and there are no
+    /// open states.
+    pub record_position_signature_flow {
+        initial: CompareAppend;
+        states { CompareAppend }
+        terminal { Recorded, RevisionConflict, IllegalTransition }
+        events { Recorded, RevisionConflict, IllegalTransition }
+        open {}
+        transitions {
+            CompareAppend {
+                Recorded => Recorded,
+                RevisionConflict => RevisionConflict,
+                IllegalTransition => IllegalTransition,
+            }
+        }
+    }
+}
+
+/// Typed answer of the single RecordPositionSignature operation. `Recorded`
+/// carries the stored record; `RevisionConflict` and `IllegalTransition` carry
+/// the unchanged safe error classification for the revision CAS conflict and
+/// the remaining signature-progress refusal conditions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecordPositionSignatureOutcome {
+    Recorded(PreviewRecord),
+    RevisionConflict(SafeError),
+    IllegalTransition(SafeError),
+}
+
+impl RecordPositionSignatureOutcome {
+    pub fn terminal_state(&self) -> record_position_signature_flow::State {
+        match self {
+            Self::Recorded(_) => record_position_signature_flow::State::Recorded,
+            Self::RevisionConflict(_) => record_position_signature_flow::State::RevisionConflict,
+            Self::IllegalTransition(_) => record_position_signature_flow::State::IllegalTransition,
+        }
+    }
+
+    pub fn process_result(&self) -> ProcessResult<PreviewRecord> {
+        match self {
+            Self::Recorded(record) => ProcessResult::Completed(record.clone()),
+            Self::RevisionConflict(error) => ProcessResult::Refused(error.clone()),
+            Self::IllegalTransition(error) => classify_error(error.clone()),
+        }
+    }
+}
+
+/// The single RecordPositionSignature operation entry. A signature is first
+/// recorded only after the local verification step; later stages must
+/// preserve the same signature bytes and the record's immutable fields.
+pub struct RecordPositionSignatureTask<'a> {
     store: &'a LocalStore,
 }
 
-impl<'a> PreviewStoreTask<'a> {
+impl<'a> RecordPositionSignatureTask<'a> {
     pub fn new(store: &'a LocalStore) -> Self {
         Self { store }
     }
 
-    /// CAS-record a verified signature progress state. A signature is first
-    /// recorded only after the local verification step; later states must
-    /// preserve the same signature bytes.
-    pub fn record_signature(
+    /// Execute one RecordPositionSignature operation through its declared
+    /// state machine.
+    pub fn record(
         &self,
         digest: ConfirmationDigest,
         expected_revision: Revision,
         signature: SignatureBytes,
         stage: PreviewSignatureStage,
         now: Timestamp,
-    ) -> ProcessResult<PreviewRecord> {
-        self.apply_proposed(digest, expected_revision, now, |current| {
+    ) -> RecordPositionSignatureOutcome {
+        use record_position_signature_flow::{Event, State};
+        let outcome = self.record_outcome(digest, expected_revision, signature, stage, now);
+        let terminal = outcome.terminal_state();
+        let event = match terminal {
+            State::Recorded => Event::Recorded,
+            State::RevisionConflict => Event::RevisionConflict,
+            State::IllegalTransition => Event::IllegalTransition,
+            State::CompareAppend => unreachable!("record operation must terminate"),
+        };
+        let reached = State::CompareAppend
+            .step(event)
+            .expect("declared record cell");
+        debug_assert_eq!(reached, terminal);
+        outcome
+    }
+
+    fn record_outcome(
+        &self,
+        digest: ConfirmationDigest,
+        expected_revision: Revision,
+        signature: SignatureBytes,
+        stage: PreviewSignatureStage,
+        now: Timestamp,
+    ) -> RecordPositionSignatureOutcome {
+        let applied = apply_proposed_result(self.store, digest, expected_revision, now, |current| {
             let Some(current) = current else {
                 return Err(SafeError::new(
                     SafeErrorCode::SettingUnreadable,
@@ -553,17 +624,36 @@ impl<'a> PreviewStoreTask<'a> {
                     submitted_at: now,
                 },
             };
-            PreviewRecord::new(
-                current.digest(),
-                current.canonical_payload().to_vec(),
-                current.nonce().to_string(),
-                current.issued_at(),
-                current.expires_at(),
-                next_revision,
-                state,
-            )
-            .map_err(|_| SafeError::new(SafeErrorCode::ContractViolation, PREVIEW_INVALID_RECORD))
-        })
+            rebuild_record(current, next_revision, state)
+        });
+        match applied {
+            Ok(record) => RecordPositionSignatureOutcome::Recorded(record),
+            Err(ApplyError::Change(ChangeFault::Conflict)) => {
+                RecordPositionSignatureOutcome::RevisionConflict(ChangeFault::Conflict.error())
+            }
+            Err(ApplyError::Change(fault)) => {
+                RecordPositionSignatureOutcome::IllegalTransition(fault.error())
+            }
+            Err(ApplyError::Process(ProcessResult::Completed(_))) => {
+                unreachable!("process failure cannot be completed")
+            }
+            Err(ApplyError::Process(
+                ProcessResult::Refused(error)
+                | ProcessResult::Unavailable(error)
+                | ProcessResult::Failed(error),
+            )) => RecordPositionSignatureOutcome::IllegalTransition(error),
+        }
+    }
+}
+
+/// Host-exclusive preview record task: record the terminal outcome.
+pub struct PreviewStoreTask<'a> {
+    store: &'a LocalStore,
+}
+
+impl<'a> PreviewStoreTask<'a> {
+    pub fn new(store: &'a LocalStore) -> Self {
+        Self { store }
     }
 
     /// CAS-record a terminal outcome. Unknown and failed outcomes inherit the
@@ -608,16 +698,7 @@ impl<'a> PreviewStoreTask<'a> {
                     observed_at: now,
                 },
             };
-            PreviewRecord::new(
-                current.digest(),
-                current.canonical_payload().to_vec(),
-                current.nonce().to_string(),
-                current.issued_at(),
-                current.expires_at(),
-                next_revision,
-                state,
-            )
-            .map_err(|_| SafeError::new(SafeErrorCode::ContractViolation, PREVIEW_INVALID_RECORD))
+            rebuild_record(current, next_revision, state)
         })
     }
 
@@ -636,7 +717,6 @@ impl<'a> PreviewStoreTask<'a> {
             Err(error) => error.into_process_result(),
         }
     }
-
 }
 
 #[derive(Clone, Copy)]
@@ -754,6 +834,23 @@ fn next_revision(current: Revision) -> Result<Revision, SafeError> {
         ));
     }
     Ok(current.next())
+}
+
+fn rebuild_record(
+    current: &PreviewRecord,
+    next_revision: Revision,
+    state: PreviewState,
+) -> Result<PreviewRecord, SafeError> {
+    PreviewRecord::new(
+        current.digest(),
+        current.canonical_payload().to_vec(),
+        current.nonce().to_string(),
+        current.issued_at(),
+        current.expires_at(),
+        next_revision,
+        state,
+    )
+    .map_err(|_| SafeError::new(SafeErrorCode::ContractViolation, PREVIEW_INVALID_RECORD))
 }
 
 fn encode_preview_record(record: &PreviewRecord) -> Result<Vec<u8>, SafeError> {

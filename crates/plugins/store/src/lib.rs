@@ -163,7 +163,9 @@ pub use preview::{
     ClaimPositionPreviewOutcome, ClaimPositionPreviewTask, CreatePositionPreviewOutcome,
     CreatePositionPreviewTask, LoadPositionPreviewOutcome, LoadPositionPreviewReason,
     LoadPositionPreviewTask, PreviewOutcome, PreviewSignatureStage, PreviewStoreTask,
+    RecordPositionSignatureOutcome, RecordPositionSignatureTask,
     claim_position_preview_flow, create_position_preview_flow, load_position_preview_flow,
+    record_position_signature_flow,
 };
 pub use task::{
     CommitBindingOutcome, ReadBindingOutcome, StoreReadOutcome, StoreResultClass, StoreTaskOutcome,
