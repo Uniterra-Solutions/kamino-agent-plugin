@@ -19,10 +19,11 @@ use uniclaviger_data::shapes::{
 };
 use uniclaviger_data::write::{ConfirmationDigest, SignatureBytes};
 use uniclaviger_store::{
-    ClaimPositionPreviewOutcome, ClaimPositionPreviewTask, CreatePositionPreviewTask,
-    LoadPositionPreviewOutcome, LoadPositionPreviewReason, LoadPositionPreviewTask, LocalStore,
-    PreviewOutcome, PreviewSignatureStage, PreviewStoreTask, RecordPositionSignatureOutcome,
-    RecordPositionSignatureTask, StoreWriteTask, claim_position_preview_flow,
+    ClaimPositionPreviewOutcome, ClaimPositionPreviewTask, ClosePositionPreviewOutcome,
+    ClosePositionPreviewTask, CreatePositionPreviewTask, LoadPositionPreviewOutcome,
+    LoadPositionPreviewReason, LoadPositionPreviewTask, LocalStore, PreviewOutcome,
+    PreviewSignatureStage, RecordPositionSignatureOutcome, RecordPositionSignatureTask,
+    StoreWriteTask, claim_position_preview_flow, close_position_preview_flow,
     create_position_preview_flow, load_position_preview_flow, record_position_signature_flow,
 };
 
@@ -456,7 +457,7 @@ fn preview_claim_cas_conflict_expiry_and_claimed_restart_never_reclaim() {
 fn preview_signature_and_outcome_transitions_are_validated_and_preserve_signature() {
     let temp = TempDir::new("states");
     let store = temp.store();
-    let task = PreviewStoreTask::new(&store);
+    let task = ClosePositionPreviewTask::new(&store);
     let d = digest(0x41);
     let available = record(d, "nonce-states", Revision::INITIAL);
     assert_eq!(
@@ -483,7 +484,21 @@ fn preview_signature_and_outcome_transitions_are_validated_and_preserve_signatur
         RecordPositionSignatureOutcome::IllegalTransition(_)
     ));
     assert_not_completed(before_claim.process_result());
-    assert_not_completed(task.outcome(d, Revision::INITIAL, PreviewOutcome::Unknown, now(NOW)));
+    let before_claim_close = task.close(
+        d,
+        Revision::INITIAL,
+        PreviewOutcome::Unknown,
+        now(NOW),
+    );
+    assert_eq!(
+        before_claim_close.terminal_state(),
+        close_position_preview_flow::State::IllegalTransition
+    );
+    assert!(matches!(
+        before_claim_close,
+        ClosePositionPreviewOutcome::IllegalTransition(_)
+    ));
+    assert_not_completed(before_claim_close.process_result());
 
     let claimed = match preview_claim(&store, d, Revision::INITIAL, now(NOW)).process_result() {
         ProcessResult::Completed(record) => record,
@@ -507,12 +522,21 @@ fn preview_signature_and_outcome_transitions_are_validated_and_preserve_signatur
         PreviewSignatureStage::Submitted,
         now(NOW + 100),
     ));
-    assert_not_completed(task.outcome(
+    let confirmed_before_submit = task.close(
         d,
         Revision(1),
         PreviewOutcome::Confirmed { slot: Slot(9) },
         now(NOW + 100),
+    );
+    assert_eq!(
+        confirmed_before_submit.terminal_state(),
+        close_position_preview_flow::State::IllegalTransition
+    );
+    assert!(matches!(
+        confirmed_before_submit,
+        ClosePositionPreviewOutcome::IllegalTransition(_)
     ));
+    assert_not_completed(confirmed_before_submit.process_result());
     let backwards = RecordPositionSignatureTask::new(&store).record(
         d,
         Revision(1),
@@ -632,12 +656,17 @@ fn preview_signature_and_outcome_transitions_are_validated_and_preserve_signatur
         other => panic!("submitted failed: {other:?}"),
     };
     assert_eq!(submitted.revision(), Revision(4));
-    let confirmed = match task.outcome(
+    let confirmed_outcome = task.close(
         d,
         Revision(4),
         PreviewOutcome::Confirmed { slot: Slot(42) },
         now(NOW + 400),
-    ) {
+    );
+    assert_eq!(
+        confirmed_outcome.terminal_state(),
+        close_position_preview_flow::State::Closed
+    );
+    let confirmed = match confirmed_outcome.process_result() {
         ProcessResult::Completed(record) => record,
         other => panic!("confirmed failed: {other:?}"),
     };
@@ -650,7 +679,22 @@ fn preview_signature_and_outcome_transitions_are_validated_and_preserve_signatur
 
     // Terminal states reject every further mutation.
     let terminal_bytes = fs::read(record_path(&temp.path, d)).unwrap();
-    assert_not_completed(task.outcome(d, Revision(5), PreviewOutcome::Unknown, now(NOW + 500)));
+    let terminal_close = task.close(d, Revision(5), PreviewOutcome::Unknown, now(NOW + 500));
+    assert_eq!(
+        terminal_close.terminal_state(),
+        close_position_preview_flow::State::IllegalTransition
+    );
+    assert!(matches!(
+        terminal_close,
+        ClosePositionPreviewOutcome::IllegalTransition(_)
+    ));
+    assert_not_completed(terminal_close.process_result());
+    let conflict_close = task.close(d, Revision::INITIAL, PreviewOutcome::Unknown, now(NOW + 500));
+    assert_eq!(
+        conflict_close.terminal_state(),
+        close_position_preview_flow::State::RevisionConflict
+    );
+    assert_refused(conflict_close.process_result(), SafeErrorCode::WriteConflict);
     let terminal_record = RecordPositionSignatureTask::new(&store).record(
         d,
         Revision(5),
@@ -683,12 +727,15 @@ fn preview_signature_and_outcome_transitions_are_validated_and_preserve_signatur
         preview_claim(&store, failed_digest, Revision::INITIAL, now(NOW)).process_result(),
         ProcessResult::Completed(_)
     ));
-    let failed = match task.outcome(
-        failed_digest,
-        Revision(1),
-        PreviewOutcome::Failed,
-        now(NOW + 100),
-    ) {
+    let failed = match task
+        .close(
+            failed_digest,
+            Revision(1),
+            PreviewOutcome::Failed,
+            now(NOW + 100),
+        )
+        .process_result()
+    {
         ProcessResult::Completed(record) => record,
         other => panic!("failed outcome failed: {other:?}"),
     };
@@ -728,12 +775,15 @@ fn preview_signature_and_outcome_transitions_are_validated_and_preserve_signatur
         ),
         ProcessResult::Completed(_)
     ));
-    let unknown = match task.outcome(
-        unknown_digest,
-        Revision(3),
-        PreviewOutcome::Unknown,
-        now(NOW + 300),
-    ) {
+    let unknown = match task
+        .close(
+            unknown_digest,
+            Revision(3),
+            PreviewOutcome::Unknown,
+            now(NOW + 300),
+        )
+        .process_result()
+    {
         ProcessResult::Completed(record) => record,
         other => panic!("unknown outcome failed: {other:?}"),
     };
@@ -753,7 +803,7 @@ fn preview_signature_and_outcome_transitions_are_validated_and_preserve_signatur
 fn preview_expiry_is_reclaimed_except_unknown_signature_is_retained() {
     let temp = TempDir::new("expiry");
     let store = temp.store();
-    let task = PreviewStoreTask::new(&store);
+    let task = ClosePositionPreviewTask::new(&store);
 
     // Expired available preview: refused at exactly 300 seconds and reclaimed.
     let expired_digest = digest(0x51);
@@ -837,13 +887,18 @@ fn preview_expiry_is_reclaimed_except_unknown_signature_is_retained() {
         ),
         ProcessResult::Completed(_)
     ));
+    let retained_outcome = task.close(
+        unknown_digest,
+        Revision(3),
+        PreviewOutcome::Unknown,
+        now(NOW + 300),
+    );
+    assert_eq!(
+        retained_outcome.terminal_state(),
+        close_position_preview_flow::State::Closed
+    );
     assert!(matches!(
-        task.outcome(
-            unknown_digest,
-            Revision(3),
-            PreviewOutcome::Unknown,
-            now(NOW + 300),
-        ),
+        retained_outcome.process_result(),
         ProcessResult::Completed(_)
     ));
     let retained = match preview_load(&store, unknown_digest, now(EXPIRES + 60_000)) {

@@ -29,10 +29,10 @@ use uniclaviger_signer_client::{
 };
 use uniclaviger_solana_tx::{TransactionError, VerifyFrozenInput, VerifyFrozenTask};
 use uniclaviger_store::{
-    ClaimPositionPreviewOutcome, ClaimPositionPreviewTask, LoadPositionPreviewOutcome,
-    LoadPositionPreviewReason, LoadPositionPreviewTask, LocalStore, PreviewOutcome,
-    PreviewSignatureStage, PreviewStoreTask, RecordPositionSignatureOutcome,
-    RecordPositionSignatureTask,
+    ClaimPositionPreviewOutcome, ClaimPositionPreviewTask, ClosePositionPreviewOutcome,
+    ClosePositionPreviewTask, LoadPositionPreviewOutcome, LoadPositionPreviewReason,
+    LoadPositionPreviewTask, LocalStore, PreviewOutcome, PreviewSignatureStage,
+    RecordPositionSignatureOutcome, RecordPositionSignatureTask,
 };
 use uniclaviger_tx_submit::{
     Commitment, SendOutcome, SignatureStatus, SolanaRpcTransport, TxSubmitConfig, TxSubmitError,
@@ -213,9 +213,13 @@ fn record_outcome(state: &mut PositionExecutionState, store: &LocalStore, outcom
         return;
     };
     let now = state.last_time.unwrap_or_else(|| record.issued_at());
-    let result =
-        PreviewStoreTask::new(store).outcome(record.digest(), record.revision(), outcome, now);
-    if let ProcessResult::Completed(updated) = result {
+    let result = ClosePositionPreviewTask::new(store).close(
+        record.digest(),
+        record.revision(),
+        outcome,
+        now,
+    );
+    if let ClosePositionPreviewOutcome::Closed(updated) = result {
         state.record = Some(updated);
     }
 }

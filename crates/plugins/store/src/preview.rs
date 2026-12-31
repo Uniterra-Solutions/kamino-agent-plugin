@@ -646,27 +646,103 @@ impl<'a> RecordPositionSignatureTask<'a> {
     }
 }
 
-/// Host-exclusive preview record task: record the terminal outcome.
-pub struct PreviewStoreTask<'a> {
+uniclaviger_kernel::machine! {
+    /// ClosePositionPreview operation machine: CompareClose -> Closed /
+    /// RevisionConflict / IllegalTransition. One locked compare-close CAS
+    /// records a terminal outcome at the Host-injected time while preserving
+    /// the record's immutable fields, queryable signature and terminal-state
+    /// history. Every event maps to a declared terminal and there are no open
+    /// states.
+    pub close_position_preview_flow {
+        initial: CompareClose;
+        states { CompareClose }
+        terminal { Closed, RevisionConflict, IllegalTransition }
+        events { Closed, RevisionConflict, IllegalTransition }
+        open {}
+        transitions {
+            CompareClose {
+                Closed => Closed,
+                RevisionConflict => RevisionConflict,
+                IllegalTransition => IllegalTransition,
+            }
+        }
+    }
+}
+
+/// Typed answer of the single ClosePositionPreview operation. `Closed` carries
+/// the stored record; `RevisionConflict` and `IllegalTransition` carry the
+/// unchanged safe error classification for the revision CAS conflict and the
+/// remaining terminal-transition refusal conditions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClosePositionPreviewOutcome {
+    Closed(PreviewRecord),
+    RevisionConflict(SafeError),
+    IllegalTransition(SafeError),
+}
+
+impl ClosePositionPreviewOutcome {
+    pub fn terminal_state(&self) -> close_position_preview_flow::State {
+        match self {
+            Self::Closed(_) => close_position_preview_flow::State::Closed,
+            Self::RevisionConflict(_) => close_position_preview_flow::State::RevisionConflict,
+            Self::IllegalTransition(_) => close_position_preview_flow::State::IllegalTransition,
+        }
+    }
+
+    pub fn process_result(&self) -> ProcessResult<PreviewRecord> {
+        match self {
+            Self::Closed(record) => ProcessResult::Completed(record.clone()),
+            Self::RevisionConflict(error) => ProcessResult::Refused(error.clone()),
+            Self::IllegalTransition(error) => classify_error(error.clone()),
+        }
+    }
+}
+
+/// The single ClosePositionPreview operation entry. The Host injects the
+/// expected revision and timestamp; the store alone decides the closed,
+/// revision-conflict and illegal-transition outcomes under one lock and CAS.
+pub struct ClosePositionPreviewTask<'a> {
     store: &'a LocalStore,
 }
 
-impl<'a> PreviewStoreTask<'a> {
+impl<'a> ClosePositionPreviewTask<'a> {
     pub fn new(store: &'a LocalStore) -> Self {
         Self { store }
     }
 
-    /// CAS-record a terminal outcome. Unknown and failed outcomes inherit the
-    /// current queryable signature when one exists; confirmation requires a
-    /// previously submitted signature.
-    pub fn outcome(
+    /// Execute one ClosePositionPreview operation through its declared state
+    /// machine.
+    pub fn close(
         &self,
         digest: ConfirmationDigest,
         expected_revision: Revision,
         outcome: PreviewOutcome,
         now: Timestamp,
-    ) -> ProcessResult<PreviewRecord> {
-        self.apply_proposed(digest, expected_revision, now, |current| {
+    ) -> ClosePositionPreviewOutcome {
+        use close_position_preview_flow::{Event, State};
+        let closed = self.close_outcome(digest, expected_revision, outcome, now);
+        let terminal = closed.terminal_state();
+        let event = match terminal {
+            State::Closed => Event::Closed,
+            State::RevisionConflict => Event::RevisionConflict,
+            State::IllegalTransition => Event::IllegalTransition,
+            State::CompareClose => unreachable!("close operation must terminate"),
+        };
+        let reached = State::CompareClose
+            .step(event)
+            .expect("declared close cell");
+        debug_assert_eq!(reached, terminal);
+        closed
+    }
+
+    fn close_outcome(
+        &self,
+        digest: ConfirmationDigest,
+        expected_revision: Revision,
+        outcome: PreviewOutcome,
+        now: Timestamp,
+    ) -> ClosePositionPreviewOutcome {
+        let applied = apply_proposed_result(self.store, digest, expected_revision, now, |current| {
             let Some(current) = current else {
                 return Err(SafeError::new(
                     SafeErrorCode::SettingUnreadable,
@@ -699,22 +775,23 @@ impl<'a> PreviewStoreTask<'a> {
                 },
             };
             rebuild_record(current, next_revision, state)
-        })
-    }
-
-    fn apply_proposed<F>(
-        &self,
-        digest: ConfirmationDigest,
-        expected_revision: Revision,
-        now: Timestamp,
-        prepare: F,
-    ) -> ProcessResult<PreviewRecord>
-    where
-        F: FnOnce(Option<&PreviewRecord>) -> Result<PreviewRecord, SafeError>,
-    {
-        match apply_proposed_result(self.store, digest, expected_revision, now, prepare) {
-            Ok(record) => ProcessResult::Completed(record),
-            Err(error) => error.into_process_result(),
+        });
+        match applied {
+            Ok(record) => ClosePositionPreviewOutcome::Closed(record),
+            Err(ApplyError::Change(ChangeFault::Conflict)) => {
+                ClosePositionPreviewOutcome::RevisionConflict(ChangeFault::Conflict.error())
+            }
+            Err(ApplyError::Change(fault)) => {
+                ClosePositionPreviewOutcome::IllegalTransition(fault.error())
+            }
+            Err(ApplyError::Process(ProcessResult::Completed(_))) => {
+                unreachable!("process failure cannot be completed")
+            }
+            Err(ApplyError::Process(
+                ProcessResult::Refused(error)
+                | ProcessResult::Unavailable(error)
+                | ProcessResult::Failed(error),
+            )) => ClosePositionPreviewOutcome::IllegalTransition(error),
         }
     }
 }
@@ -755,15 +832,6 @@ impl ChangeFault {
 enum ApplyError {
     Process(ProcessResult<PreviewRecord>),
     Change(ChangeFault),
-}
-
-impl ApplyError {
-    fn into_process_result(self) -> ProcessResult<PreviewRecord> {
-        match self {
-            Self::Process(result) => result,
-            Self::Change(fault) => ProcessResult::Refused(fault.error()),
-        }
-    }
 }
 
 fn classify_error(error: SafeError) -> ProcessResult<PreviewRecord> {
