@@ -1107,29 +1107,36 @@ fn ttl_299999_valid_and_300000_or_backwards_rejected() {
         PositionTaskStep::NextTask(PositionTaskRequirement::PlanPosition)
     );
 
-    // Exactly 300000 ms is expired.
-    let mut expired = PositionTask::new(
-        request.clone(),
-        PositionExecutionAuthority::ExplicitlyAuthorized,
-    )
-    .unwrap();
-    expired.start().unwrap();
-    let step = expired
-        .load_original(record.clone(), fx.expired_now)
+    // Exactly 300000 ms is expired, and any later instant is expired too.
+    for expired_now in [
+        fx.expired_now,
+        Timestamp::from_millis(fx.expired_now.as_millis() + 1),
+        Timestamp::from_millis(fx.expired_now.as_millis() + 1_000),
+    ] {
+        let mut expired = PositionTask::new(
+            request.clone(),
+            PositionExecutionAuthority::ExplicitlyAuthorized,
+        )
         .unwrap();
-    match step {
-        PositionTaskStep::Terminal(report) => {
-            assert_eq!(report.status(), PositionStatus::NeedsPreview);
-            assert_eq!(
-                report.error(),
-                Some(PositionError::Write {
-                    code: WriteErrorCode::ConfirmationExpired
-                })
-            );
-            assert_eq!(report.submitted(), Some(false));
-            assert_eq!(report.signature(), None);
+        expired.start().unwrap();
+        let step = expired.load_original(record.clone(), expired_now).unwrap();
+        match step {
+            PositionTaskStep::Terminal(report) => {
+                assert_eq!(report.status(), PositionStatus::NeedsPreview);
+                assert_eq!(
+                    report.error(),
+                    Some(PositionError::Write {
+                        code: WriteErrorCode::ConfirmationExpired
+                    })
+                );
+                assert_eq!(report.submitted(), Some(false));
+                assert_eq!(report.signature(), None);
+                assert_eq!(report.confirmation_digest(), None);
+            }
+            other => panic!("expected terminal expiry, got {other:?}"),
         }
-        other => panic!("expected terminal expiry, got {other:?}"),
+        // Expired confirmation has zero later signature or broadcast effect.
+        no_effect_after_terminal(&mut expired, &fx.plan, &fx);
     }
 
     // A backwards clock is rejected before replanning.
@@ -1146,10 +1153,13 @@ fn ttl_299999_valid_and_300000_or_backwards_rejected() {
                     code: WriteErrorCode::ConfirmationExpired
                 })
             );
+            assert_eq!(report.submitted(), Some(false));
             assert_eq!(report.signature(), None);
+            assert_eq!(report.confirmation_digest(), None);
         }
         other => panic!("expected terminal regression, got {other:?}"),
     }
+    no_effect_after_terminal(&mut regressed, &fx.plan, &fx);
 }
 
 #[test]

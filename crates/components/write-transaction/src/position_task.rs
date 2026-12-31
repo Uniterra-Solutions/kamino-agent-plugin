@@ -18,11 +18,18 @@ use uniclaviger_data::write::{
 };
 
 use crate::position_digest::{
-    PositionConfirmationBinding, digest_from_payload, extract_liquidity_mint,
+    ConfirmationWindowError, ConfirmationWindowState, PositionConfirmationBinding,
+    PositionConfirmationWindow, digest_from_payload, extract_liquidity_mint,
     payload_matches_digest, sha256_message,
 };
 use crate::position_execution::valid_execution_self_transition;
 use crate::position_policy::{contract_violation, validate_plan};
+
+fn confirmation_expired() -> PositionError {
+    PositionError::Write {
+        code: WriteErrorCode::ConfirmationExpired,
+    }
+}
 
 pub use crate::position_execution::position_execution_flow;
 pub use crate::position_policy::{
@@ -266,6 +273,7 @@ pub struct PositionTask {
     receipt: Option<SimulationReceipt>,
     preview: Option<PositionPreview>,
     original_record: Option<PreviewRecord>,
+    confirmation_window: Option<PositionConfirmationWindow>,
     identity_checked: bool,
     signature: Option<SignatureBytes>,
     pre_sign_rebuilds: u32,
@@ -310,6 +318,7 @@ impl PositionTask {
             receipt: None,
             preview: None,
             original_record: None,
+            confirmation_window: None,
             identity_checked: false,
             signature: None,
             pre_sign_rebuilds: 0,
@@ -1069,11 +1078,8 @@ impl PositionTask {
                 mint_override: None,
             });
         }
-        let expires_at = issued_at
-            .as_millis()
-            .checked_add(PREVIEW_TTL_MILLIS)
-            .map(Timestamp::from_millis)
-            .ok_or_else(contract_violation)?;
+        let expires_at =
+            PositionConfirmationWindow::expiry_for(issued_at).ok_or_else(contract_violation)?;
         let preview = match PositionPreview::build(&plan, nonce, issued_at, expires_at) {
             Ok(preview) => preview,
             Err(error) => {
@@ -1283,9 +1289,10 @@ impl PositionTask {
         &self,
         record: &PreviewRecord,
         now: Timestamp,
-    ) -> Option<(PositionError, position_confirmation_flow::Event)> {
+    ) -> Result<PositionConfirmationWindow, (PositionError, position_confirmation_flow::Event)>
+    {
         if !matches!(record.state(), PreviewState::Available) {
-            return Some((
+            return Err((
                 PositionError::PreviewConsumed,
                 position_confirmation_flow::Event::OriginalInvalid,
             ));
@@ -1295,7 +1302,7 @@ impl PositionTask {
             PositionMode::Simulate => None,
         };
         if expected_digest != Some(record.digest()) {
-            return Some((
+            return Err((
                 PositionError::Write {
                     code: WriteErrorCode::ConfirmationDigestMismatch,
                 },
@@ -1303,54 +1310,54 @@ impl PositionTask {
             ));
         }
         if !payload_matches_digest(record.canonical_payload(), record.digest()) {
-            return Some((
+            return Err((
                 PositionError::Write {
                     code: WriteErrorCode::ConfirmationDigestMismatch,
                 },
                 position_confirmation_flow::Event::OriginalInvalid,
             ));
         }
-        if record.issued_at().as_millis() < 0 {
-            return Some((
-                PositionError::PreviewUnavailable,
-                position_confirmation_flow::Event::OriginalInvalid,
-            ));
-        }
-        let expected_expiry = record
-            .issued_at()
-            .as_millis()
-            .checked_add(PREVIEW_TTL_MILLIS);
-        if expected_expiry != Some(record.expires_at().as_millis()) {
-            return Some((
-                PositionError::Write {
-                    code: WriteErrorCode::ConfirmationExpired,
-                },
-                position_confirmation_flow::Event::OriginalExpired,
-            ));
-        }
-        if now.as_millis() < record.issued_at().as_millis() {
-            return Some((
-                PositionError::Write {
-                    code: WriteErrorCode::ConfirmationExpired,
-                },
-                position_confirmation_flow::Event::ClockRegressed,
-            ));
-        }
-        if now.as_millis() >= record.expires_at().as_millis() {
-            return Some((
-                PositionError::Write {
-                    code: WriteErrorCode::ConfirmationExpired,
-                },
-                position_confirmation_flow::Event::OriginalExpired,
-            ));
+        let window =
+            match PositionConfirmationWindow::validate(record.issued_at(), record.expires_at()) {
+                Ok(window) => window,
+                Err(ConfirmationWindowError::NegativeIssue) => {
+                    return Err((
+                        PositionError::PreviewUnavailable,
+                        position_confirmation_flow::Event::OriginalInvalid,
+                    ));
+                }
+                Err(
+                    ConfirmationWindowError::ExpiryOverflow
+                    | ConfirmationWindowError::ExpiryMismatch,
+                ) => {
+                    return Err((
+                        confirmation_expired(),
+                        position_confirmation_flow::Event::OriginalExpired,
+                    ));
+                }
+            };
+        match window.state_at(now) {
+            ConfirmationWindowState::ClockRegressed => {
+                return Err((
+                    confirmation_expired(),
+                    position_confirmation_flow::Event::ClockRegressed,
+                ));
+            }
+            ConfirmationWindowState::Expired => {
+                return Err((
+                    confirmation_expired(),
+                    position_confirmation_flow::Event::OriginalExpired,
+                ));
+            }
+            ConfirmationWindowState::Valid => {}
         }
         if extract_liquidity_mint(record.canonical_payload()).is_none() {
-            return Some((
+            return Err((
                 PositionError::PreviewUnavailable,
                 position_confirmation_flow::Event::OriginalInvalid,
             ));
         }
-        None
+        Ok(window)
     }
 
     /// Load the original preview record for an execute request and validate
@@ -1371,21 +1378,29 @@ impl PositionTask {
         self.advance_confirmation(position_confirmation_flow::Event::OriginalPresented, None)?;
         self.advance_execution(position_execution_flow::Event::OriginalLoaded, None)?;
         let mint = extract_liquidity_mint(record.canonical_payload());
-        if let Some((error, confirmation_event)) = self.original_record_error(&record, now) {
-            self.advance_execution(
-                position_execution_flow::Event::OriginalRejected,
-                Some(error),
-            )?;
-            self.advance_confirmation(confirmation_event, Some(error))?;
-            return match mint {
-                Some(mint) => {
-                    self.finish_failure(PositionStatus::NeedsPreview, error, Vec::new(), Some(mint))
-                }
-                // A damaged preview without an extractable mint cannot carry a
-                // fabricated plan identity; seal the unique early refusal with
-                // null wallet/mint reasons and no PlanPosition request.
-                None => self.finish_early(error, Vec::new()),
-            };
+        match self.original_record_error(&record, now) {
+            Err((error, confirmation_event)) => {
+                self.advance_execution(
+                    position_execution_flow::Event::OriginalRejected,
+                    Some(error),
+                )?;
+                self.advance_confirmation(confirmation_event, Some(error))?;
+                return match mint {
+                    Some(mint) => self.finish_failure(
+                        PositionStatus::NeedsPreview,
+                        error,
+                        Vec::new(),
+                        Some(mint),
+                    ),
+                    // A damaged preview without an extractable mint cannot carry a
+                    // fabricated plan identity; seal the unique early refusal with
+                    // null wallet/mint reasons and no PlanPosition request.
+                    None => self.finish_early(error, Vec::new()),
+                };
+            }
+            Ok(window) => {
+                self.confirmation_window = Some(window);
+            }
         }
         self.original_record = Some(record.clone());
         self.advance_execution(position_execution_flow::Event::OriginalValid, None)?;
@@ -1485,17 +1500,8 @@ impl PositionTask {
             )?;
             return self.finish_failure(PositionStatus::SimulationFailed, error, Vec::new(), None);
         }
-        let expected_expiry = record
-            .issued_at()
-            .as_millis()
-            .checked_add(PREVIEW_TTL_MILLIS);
-        if expected_expiry != Some(record.expires_at().as_millis())
-            || now.as_millis() < record.issued_at().as_millis()
-            || now.as_millis() >= record.expires_at().as_millis()
-        {
-            let error = PositionError::Write {
-                code: WriteErrorCode::ConfirmationExpired,
-            };
+        if self.clock_window_error(now).is_some() {
+            let error = confirmation_expired();
             self.last_error = Some(error);
             self.advance_execution(position_execution_flow::Event::LimitsRejected, Some(error))?;
             self.advance_confirmation(
@@ -1611,15 +1617,11 @@ impl PositionTask {
     }
 
     fn clock_window_error(&self, now: Timestamp) -> Option<PositionError> {
-        let record = self.original_record.as_ref()?;
-        if now.as_millis() < record.issued_at().as_millis()
-            || now.as_millis() >= record.expires_at().as_millis()
-        {
-            Some(PositionError::Write {
-                code: WriteErrorCode::ConfirmationExpired,
-            })
-        } else {
+        let window = self.confirmation_window?;
+        if window.state_at(now) == ConfirmationWindowState::Valid {
             None
+        } else {
+            Some(confirmation_expired())
         }
     }
 

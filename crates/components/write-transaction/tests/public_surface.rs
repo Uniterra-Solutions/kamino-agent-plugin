@@ -119,6 +119,41 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
         }
     }
 
+    // The execution-authorization window judgement (fixed 300000 ms TTL,
+    // now >= expiresAt expired, now < issuedAt clock regression) lives only in
+    // position_digest's private PositionConfirmationWindow and is consumed by
+    // the position task; policy and task carry no duplicate TTL or clock
+    // comparison.
+    let digest_source =
+        fs::read_to_string(root.join("src/position_digest.rs")).expect("read position_digest.rs");
+    let policy_source =
+        fs::read_to_string(root.join("src/position_policy.rs")).expect("read position_policy.rs");
+    let task_source =
+        fs::read_to_string(root.join("src/position_task.rs")).expect("read position_task.rs");
+    assert_eq!(digest_source.matches("PREVIEW_TTL_MILLIS").count(), 1);
+    assert_eq!(digest_source.matches("now.as_millis()").count(), 2);
+    assert!(digest_source.contains("struct PositionConfirmationWindow"));
+    assert!(digest_source.contains("fn state_at("));
+    for (label, source) in [
+        ("position_policy.rs", policy_source.as_str()),
+        ("position_task.rs", task_source.as_str()),
+    ] {
+        assert!(
+            !source.contains("PREVIEW_TTL_MILLIS"),
+            "{label} must not duplicate the fixed confirmation TTL"
+        );
+        assert!(
+            !source.contains("preview_ttl_millis"),
+            "{label} must not duplicate the fixed confirmation TTL policy check"
+        );
+        assert!(
+            !source.contains("now.as_millis()"),
+            "{label} must not duplicate the confirmation window clock comparison"
+        );
+    }
+    assert!(task_source.contains("PositionConfirmationWindow::validate("));
+    assert!(task_source.contains("PositionConfirmationWindow::expiry_for("));
+
     // Component depends only on kernel, data, task-contract and non-layer
     // support crates (sha2); no plugin, host or sibling component impl crate.
     let cargo = fs::read_to_string(root.join("Cargo.toml")).expect("read Cargo.toml");
