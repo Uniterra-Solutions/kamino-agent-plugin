@@ -698,9 +698,17 @@ fn bridge_output_and_persisted_data_never_contain_secrets_and_event_key_is_ephem
         MessageDigest::from_bytes(digest_bytes),
     )
     .unwrap();
-    let verified = uniclaviger_solana_cctp::SolanaCctpTask::new()
-        .verify_frozen_signed_bytes(&envelope, &[payer_wallet.clone(), event_wallet.clone()])
-        .expect("owner and event signatures verify frozen bytes");
+    let verified = match uniclaviger_solana_cctp::VerifyFrozenTask::new().run(
+        uniclaviger_solana_cctp::VerifyFrozenInput {
+            envelope: &envelope,
+            expected_signers: &[payer_wallet.clone(), event_wallet.clone()],
+        },
+    ) {
+        uniclaviger_solana_cctp::VerifyFrozenOutcome::Verified(verified) => verified,
+        uniclaviger_solana_cctp::VerifyFrozenOutcome::Rejected(error) => {
+            panic!("frozen bytes rejected: {error:?}")
+        }
+    };
     assert_eq!(verified.signatures().len(), 2);
     let event_secret = h.signer.last_event_secret_hex().unwrap();
 

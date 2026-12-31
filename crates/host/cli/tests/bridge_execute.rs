@@ -667,9 +667,17 @@ fn solana_source_burn_execute_uses_main_slot_and_event_account_two_signatures() 
         message_digest,
     )
     .unwrap();
-    let verified = uniclaviger_solana_cctp::SolanaCctpTask::new()
-        .verify_frozen_signed_bytes(&envelope, &[payer_wallet.clone(), event_wallet.clone()])
-        .expect("both owner and event signatures verify over frozen bytes");
+    let verified = match uniclaviger_solana_cctp::VerifyFrozenTask::new().run(
+        uniclaviger_solana_cctp::VerifyFrozenInput {
+            envelope: &envelope,
+            expected_signers: &[payer_wallet.clone(), event_wallet.clone()],
+        },
+    ) {
+        uniclaviger_solana_cctp::VerifyFrozenOutcome::Verified(verified) => verified,
+        uniclaviger_solana_cctp::VerifyFrozenOutcome::Rejected(error) => {
+            panic!("frozen bytes rejected: {error:?}")
+        }
+    };
     assert_eq!(verified.signatures().len(), 2);
 
     // Record carries only public key, event signature and message digest; it
