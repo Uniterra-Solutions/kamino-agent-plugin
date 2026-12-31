@@ -17,8 +17,8 @@ use uniclaviger_evm::{
     EvmHttpRequest, EvmHttpResponse, EvmProfile, EvmProgress, EvmResultClass, EvmRpcTransport,
     EvmTask, EvmTransaction, EvmTransportError, EvmU256, FrozenEvmTransaction,
     ReadAllowanceTask, ReadFeeQuoteTask, ReadNonceTask, ValidateCallInput, ValidateCallOutcome,
-    ValidateCallTask, VerifyAndFreezeInput, VerifyAndFreezeTask, keccak256, keccak256_hex,
-    resolve_endpoint,
+    ValidateCallTask, VerifyAndFreezeInput, VerifyAndFreezeTask, VerifySignatureInput,
+    VerifySignatureOutcome, VerifySignatureTask, keccak256, keccak256_hex, resolve_endpoint,
 };
 
 const SELECTOR_APPROVE: [u8; 4] = [0x09, 0x5e, 0xa7, 0xb3];
@@ -630,6 +630,105 @@ fn validity_checks_reject_arbitrary_calls_and_infinite_or_wrong_asset_approvals(
             &raw_signed_tx(42_161, usdc_bytes, &approve_to_usdc, &signature)
         ),
         Err(EvmError::ProfileMismatch)
+    );
+}
+
+#[test]
+fn local_signature_verification_checks_digest_key_and_role_address() {
+    let public_key: [u8; 64] = decode_hex(
+        "0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\
+         483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
+    )
+    .try_into()
+    .unwrap();
+    let digest = [0x11u8; 32];
+    let signature: [u8; 65] = decode_hex(
+        "0x72588cf4bc7fb52a68d5c81b83643a96a881acfd9359d268bf675c0173b46920\
+         730ad9d25d7b8b4ca89f8b9017aac8546b0286d7da6c402f9aac175aba283ea71b",
+    )
+    .try_into()
+    .unwrap();
+    let hash = keccak256(&public_key);
+    let address =
+        EvmAddress::from_bytes(hash[12..32].try_into().unwrap()).unwrap();
+    let outcome = VerifySignatureTask::new().run(VerifySignatureInput {
+        expected_public_key: &public_key,
+        expected_address: &address,
+        digest,
+        signature: &signature,
+    });
+    assert_eq!(outcome, VerifySignatureOutcome::Verified);
+    assert_eq!(outcome.terminal_state(), uniclaviger_evm::verify_signature_flow::State::Verified);
+    assert_eq!(outcome.into_result(), Ok(()));
+
+    let mut wrong_digest = digest;
+    wrong_digest[0] ^= 0xff;
+    assert_eq!(
+        VerifySignatureTask::new()
+            .run(VerifySignatureInput {
+                expected_public_key: &public_key,
+                expected_address: &address,
+                digest: wrong_digest,
+                signature: &signature,
+            })
+            .into_result(),
+        Err(EvmError::InvalidSignature)
+    );
+
+    let wrong_address = EvmAddress::parse("0x1111111111111111111111111111111111111111").unwrap();
+    assert_eq!(
+        VerifySignatureTask::new()
+            .run(VerifySignatureInput {
+                expected_public_key: &public_key,
+                expected_address: &wrong_address,
+                digest,
+                signature: &signature,
+            })
+            .into_result(),
+        Err(EvmError::InvalidSignature)
+    );
+
+    let mut wrong_public_key = public_key;
+    wrong_public_key[0] ^= 0xff;
+    assert_eq!(
+        VerifySignatureTask::new()
+            .run(VerifySignatureInput {
+                expected_public_key: &wrong_public_key,
+                expected_address: &address,
+                digest,
+                signature: &signature,
+            })
+            .into_result(),
+        Err(EvmError::InvalidSignature)
+    );
+
+    let mut high_s = signature;
+    high_s[32..64]
+        .copy_from_slice(&decode_hex("0x8cf5262da28474b35760746fe85537aa4fac560ed4dc600c25264732160e029a"));
+    assert_eq!(
+        VerifySignatureTask::new()
+            .run(VerifySignatureInput {
+                expected_public_key: &public_key,
+                expected_address: &address,
+                digest,
+                signature: &high_s,
+            })
+            .into_result(),
+        Err(EvmError::InvalidSignature)
+    );
+
+    let mut wrong_v = signature;
+    wrong_v[64] = 26;
+    assert_eq!(
+        VerifySignatureTask::new()
+            .run(VerifySignatureInput {
+                expected_public_key: &public_key,
+                expected_address: &address,
+                digest,
+                signature: &wrong_v,
+            })
+            .into_result(),
+        Err(EvmError::InvalidSignature)
     );
 }
 

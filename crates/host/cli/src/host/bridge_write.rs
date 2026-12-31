@@ -21,7 +21,7 @@ use uniclaviger_data::shapes::{
     MintId, RequestId, Revision, SafeErrorCode, Slot, Timestamp, WalletAddress,
 };
 use uniclaviger_data::signer::{
-    EvmAddress as SignerEvmAddress, EvmPublicKey, SIGNER_PROTOCOL_VERSION_V2, SignMessageRequestV2,
+    EvmAddress as SignerEvmAddress, SIGNER_PROTOCOL_VERSION_V2, SignMessageRequestV2,
     SignerAllocateEventAccountRequest, SignerChain, SignerEventAccountAllocation,
     SignerEventAccountCapability, SignerRetireEventAccountRequest,
     SignerSignEventAccountRequest, SignerSignature, SignerSlotIdentity, SignerSlotPublicIdentity,
@@ -33,7 +33,8 @@ use uniclaviger_evm::{
     BuildReceiveTask, DecideApprovalInput, DecideApprovalOutcome, DecideApprovalTask,
     EncodeTransactionInput, EncodeTransactionTask, EvmError, EvmProfile, EvmResultClass,
     EvmTransaction, ExtractBurnInput, ExtractBurnTask, ValidateAssetInput, ValidateAssetTask,
-    ValidateSpenderInput, ValidateSpenderTask,
+    ValidateSpenderInput, ValidateSpenderTask, VerifyAndFreezeInput, VerifyAndFreezeTask,
+    VerifySignatureInput, VerifySignatureTask,
 };
 use uniclaviger_solana_cctp::{
     BurnPlanRequest, CctpPlan, CctpSignerSignature, CompiledCctpTransaction, ObservedSolanaAccount,
@@ -62,7 +63,7 @@ use super::{
     bridge_evm_diagnostics, bridge_simulation_diagnostics_from_tx_error,
     bridge_simulation_diagnostics_from_write_error, bridge_submit_solana_diagnostics, evm_error,
     from_safe_result, parts_from_record, seal_report, solana_event_message_matches_template,
-    tx_error, verify_evm_signature,
+    tx_error,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1613,10 +1614,10 @@ fn local_verify_and_artifact(
     match plan {
         StepPlan::Evm {
             chain,
+            profile,
             transaction,
             unsigned_bytes,
             signing_digest: digest_bytes,
-            ..
         } => {
             let expected_identity = identity.public_identity();
             let (public_key, address) = match expected_identity {
@@ -1692,9 +1693,17 @@ fn local_verify_and_artifact(
                     )));
                 }
             };
-            if verify_evm_signature(public_key, &expected_address, digest_bytes, &signature)
-                .is_err()
-            {
+            let public_key_bytes = public_key.bytes();
+            let signature_bytes = signature.bytes();
+            let verified = VerifySignatureTask::new()
+                .run(VerifySignatureInput {
+                    expected_public_key: &public_key_bytes,
+                    expected_address: &expected_address,
+                    digest: digest_bytes.bytes(),
+                    signature: &signature_bytes,
+                })
+                .into_result();
+            if verified.is_err() {
                 return Ok(Err(bridge_error(
                     BridgeErrorCode::InvalidSignature,
                     BridgeStage::Sign,
@@ -1702,7 +1711,6 @@ fn local_verify_and_artifact(
                     "local EVM signature verification failed; zero broadcast",
                 )));
             }
-            let signature_bytes = signature.bytes();
             let encoded = EncodeTransactionTask::new()
                 .run(EncodeTransactionInput::Signed {
                     transaction,
@@ -1710,11 +1718,16 @@ fn local_verify_and_artifact(
                 })
                 .into_result()
                 .map_err(|error| evm_error(error, BridgeStage::Sign))?;
-            let signed_bytes = encoded.bytes().to_vec();
-            let hash = encoded
-                .transaction_hash()
-                .ok_or(EvmError::InvalidSignature)
+            let encoded_bytes = encoded.bytes().to_vec();
+            let frozen = VerifyAndFreezeTask::new()
+                .run(VerifyAndFreezeInput {
+                    profile: *profile,
+                    bytes: &encoded_bytes,
+                })
+                .into_result()
                 .map_err(|error| evm_error(error, BridgeStage::Sign))?;
+            let signed_bytes = frozen.bytes().to_vec();
+            let hash = frozen.transaction_hash();
             let tx_identity = BridgeTransactionIdentity::evm(*chain, hash)
                 .map_err(|_| unsupported_stage(BridgeStage::Sign))?;
             let bridge_signature = BridgeSignature::new(*chain, signature.bytes().to_vec())
