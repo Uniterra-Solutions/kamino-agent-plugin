@@ -31,7 +31,8 @@ use uniclaviger_rpc::{
     ScanAccountsResultClass, ScanAccountsTask,
 };
 use uniclaviger_solana_tx::{
-    AssembleRequest, CompileRequest, LookupTable, TransactionAssembler, TransactionCompiler,
+    AssembleRequest, CompilePositionInput, CompilePositionTask, CompileRequest, LookupTable,
+    TransactionAssembler,
 };
 use uniclaviger_store::{LocalStore, StoreReadTask, StoreWriteTask};
 use uniclaviger_tx_submit::{
@@ -1059,16 +1060,17 @@ fn runtime_signed_v0_transaction_cross_checks_compiler_and_inspector() {
         false,
     )
     .unwrap();
-    let compile = TransactionCompiler::new().compile(&CompileRequest {
-        plan,
-        fee_payer: payer.clone(),
-        recent_blockhash: FIXED_BLOCKHASH.to_string(),
-        lookup_tables: vec![LookupTable {
-            key: table_key,
-            addresses: vec![lookup_address.clone()],
-        }],
-    });
-    let message = compile.into_result().expect("compiled v0 message");
+    let compile =
+        CompilePositionTask::new().compile(&CompilePositionInput::Transaction(CompileRequest {
+            plan,
+            fee_payer: payer.clone(),
+            recent_blockhash: FIXED_BLOCKHASH.to_string(),
+            lookup_tables: vec![LookupTable {
+                key: table_key,
+                addresses: vec![lookup_address.clone()],
+            }],
+        }));
+    let message = compile.into_message_result().expect("compiled v0 message");
     let signature = runtime.sign(message.bytes());
     let assemble = TransactionAssembler::new().assemble(&AssembleRequest {
         unsigned_message: message.clone(),

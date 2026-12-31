@@ -7,9 +7,6 @@
 
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
-use uniclaviger_component_task_contract::contracts::{
-    CompilePositionPlanTask, CompileTransactionTask, TaskContract, TaskKind,
-};
 use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::position::{PositionExecution, PositionPlan};
 use uniclaviger_data::shapes::{AccountId, SafeError, SafeErrorCode};
@@ -26,9 +23,12 @@ use crate::position::compile_position_plan;
 use crate::sign::{assemble_position_signed, assemble_signed};
 
 machine! {
-    /// Transaction compilation task: accepted -> validate -> compile keys ->
-    /// encode message -> terminal.
-    pub compile_flow {
+    /// CompilePosition operation: validate the full envelope, compile legacy,
+    /// v0 or address-lookup-table messages through the fixed program allowlist,
+    /// enforce the unique payer/signer rules, encode and apply the 1,232-byte
+    /// signed transaction bound -> terminal. Every other cell is an explicit
+    /// reject returning `None`.
+    pub compile_position_flow {
         initial: Accepted;
         states { Accepted, Validating, Compiling, Encoding, Finalizing }
         terminal { Compiled, Rejected, TooLarge }
@@ -36,7 +36,7 @@ machine! {
             Accept, ValidateOk, CompileOk, EncodeOk, Reject, TooLarge,
             ReachCompiled, ReachRejected, ReachTooLarge
         }
-        open { Accepted, Validating, Compiling, Encoding, Finalizing }
+        open {}
         transitions {
             Accepted {
                 Accept => Validating,
@@ -60,6 +60,27 @@ machine! {
                 ReachCompiled => Compiled,
                 ReachRejected => Rejected,
                 ReachTooLarge => TooLarge,
+            }
+        }
+        reject {
+            Accepted {
+                ValidateOk, CompileOk, EncodeOk, Reject, TooLarge,
+                ReachCompiled, ReachRejected, ReachTooLarge
+            }
+            Validating {
+                Accept, CompileOk, EncodeOk, ReachCompiled, ReachRejected,
+                ReachTooLarge
+            }
+            Compiling {
+                Accept, ValidateOk, EncodeOk, ReachCompiled, ReachRejected,
+                ReachTooLarge
+            }
+            Encoding {
+                Accept, ValidateOk, CompileOk, ReachCompiled, ReachRejected,
+                ReachTooLarge
+            }
+            Finalizing {
+                Accept, ValidateOk, CompileOk, EncodeOk, Reject, TooLarge
             }
         }
     }
@@ -245,7 +266,16 @@ pub struct CompileRequest {
     pub lookup_tables: Vec<LookupTable>,
 }
 
-/// Compile task result classes.
+/// CompilePosition input contract: either the full legacy/v0/ALT
+/// `TransactionPlan` compile envelope or one v2 `PositionPlan` with its fresh
+/// recent blockhash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CompilePositionInput {
+    Transaction(CompileRequest),
+    Position(PositionPlan, String),
+}
+
+/// CompilePosition task result classes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CompileResultClass {
     Compiled,
@@ -254,36 +284,37 @@ pub enum CompileResultClass {
 }
 
 impl CompileResultClass {
-    pub fn terminal_state(self) -> compile_flow::State {
+    pub fn terminal_state(self) -> compile_position_flow::State {
         match self {
-            Self::Compiled => compile_flow::State::Compiled,
-            Self::Rejected => compile_flow::State::Rejected,
-            Self::TooLarge => compile_flow::State::TooLarge,
+            Self::Compiled => compile_position_flow::State::Compiled,
+            Self::Rejected => compile_position_flow::State::Rejected,
+            Self::TooLarge => compile_position_flow::State::TooLarge,
         }
     }
 
-    pub fn from_terminal(state: compile_flow::State) -> Option<Self> {
+    pub fn from_terminal(state: compile_position_flow::State) -> Option<Self> {
         match state {
-            compile_flow::State::Compiled => Some(Self::Compiled),
-            compile_flow::State::Rejected => Some(Self::Rejected),
-            compile_flow::State::TooLarge => Some(Self::TooLarge),
+            compile_position_flow::State::Compiled => Some(Self::Compiled),
+            compile_position_flow::State::Rejected => Some(Self::Rejected),
+            compile_position_flow::State::TooLarge => Some(Self::TooLarge),
             _ => None,
         }
     }
 }
 
-/// Outcome of one transaction compilation task invocation.
+/// Outcome of one CompilePosition operation invocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CompileOutcome {
-    pub terminal: compile_flow::State,
+pub struct CompilePositionOutcome {
+    pub terminal: compile_position_flow::State,
     pub result_class: CompileResultClass,
     pub message: Option<UnsignedMessage>,
     pub message_digest: Option<MessageDigest>,
+    pub execution: Option<PositionExecution>,
     pub error: Option<TransactionError>,
 }
 
-impl CompileOutcome {
-    pub fn into_result(self) -> Result<UnsignedMessage, TransactionError> {
+impl CompilePositionOutcome {
+    pub fn into_message_result(self) -> Result<UnsignedMessage, TransactionError> {
         match (self.message, self.error) {
             (Some(message), _) => Ok(message),
             (None, Some(error)) => Err(error),
@@ -291,7 +322,15 @@ impl CompileOutcome {
         }
     }
 
-    pub fn into_process_result(self) -> ProcessResult<UnsignedMessage> {
+    pub fn into_position_result(self) -> Result<PositionExecution, TransactionError> {
+        match (self.execution, self.error) {
+            (Some(execution), _) => Ok(execution),
+            (None, Some(error)) => Err(error),
+            (None, None) => Err(TransactionError::MalformedMessage),
+        }
+    }
+
+    pub fn into_message_process_result(self) -> ProcessResult<UnsignedMessage> {
         match (self.message, self.error) {
             (Some(message), _) => ProcessResult::Completed(message),
             (None, Some(error)) => ProcessResult::Failed(error.to_safe_error()),
@@ -300,34 +339,54 @@ impl CompileOutcome {
             }
         }
     }
+
+    pub fn into_position_process_result(self) -> ProcessResult<PositionExecution> {
+        match (self.execution, self.error) {
+            (Some(execution), _) => ProcessResult::Completed(execution),
+            (None, Some(error)) => ProcessResult::Failed(error.to_safe_error()),
+            (None, None) => {
+                ProcessResult::Failed(TransactionError::MalformedMessage.to_safe_error())
+            }
+        }
+    }
 }
 
-/// Pure transaction compiler task handle.
+/// The single public CompilePosition operation handle: one closed machine
+/// compiles either a full legacy/v0/ALT transaction envelope or one v2
+/// position plan with the fixed payer/signer, program allowset and 1,232-byte
+/// limit.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct TransactionCompiler;
+pub struct CompilePositionTask;
 
-impl TransactionCompiler {
+impl CompilePositionTask {
     pub fn new() -> Self {
         Self
     }
 
-    /// The T1 task-contract kind implemented by this compiler.
-    pub fn task_kind(&self) -> TaskKind {
-        <CompileTransactionTask as TaskContract>::KIND
+    pub fn compile(&self, input: &CompilePositionInput) -> CompilePositionOutcome {
+        match input {
+            CompilePositionInput::Transaction(request) => self.compile_transaction(request),
+            CompilePositionInput::Position(plan, recent_blockhash) => {
+                self.compile_position_plan(plan, recent_blockhash)
+            }
+        }
     }
 
-    pub fn compile(&self, request: &CompileRequest) -> CompileOutcome {
-        let mut state = step_compile(compile_flow::State::Accepted, compile_flow::Event::Accept);
+    fn compile_transaction(&self, request: &CompileRequest) -> CompilePositionOutcome {
+        let mut state = step_compile(
+            compile_position_flow::State::Accepted,
+            compile_position_flow::Event::Accept,
+        );
         let prepared = match validate_request(request) {
             Ok(prepared) => {
-                state = step_compile(state, compile_flow::Event::ValidateOk);
+                state = step_compile(state, compile_position_flow::Event::ValidateOk);
                 prepared
             }
             Err(error) => return compile_error(state, error),
         };
         let raw = match compile_prepared(&prepared) {
             Ok(raw) => {
-                state = step_compile(state, compile_flow::Event::CompileOk);
+                state = step_compile(state, compile_position_flow::Event::CompileOk);
                 raw
             }
             Err(error) => return compile_error(state, error),
@@ -344,126 +403,76 @@ impl TransactionCompiler {
             Err(_) => return compile_error(state, TransactionError::TransactionTooLarge),
         };
         let digest = message_digest(message.bytes());
-        state = step_compile(state, compile_flow::Event::EncodeOk);
-        state = step_compile(state, compile_flow::Event::ReachCompiled);
+        state = step_compile(state, compile_position_flow::Event::EncodeOk);
+        state = step_compile(state, compile_position_flow::Event::ReachCompiled);
         debug_assert_eq!(state, CompileResultClass::Compiled.terminal_state());
-        CompileOutcome {
+        CompilePositionOutcome {
             terminal: state,
             result_class: CompileResultClass::Compiled,
             message: Some(message),
             message_digest: Some(digest),
+            execution: None,
             error: None,
         }
     }
-}
 
-/// Outcome of one v2 position-plan compilation task invocation.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PositionCompileOutcome {
-    pub terminal: compile_flow::State,
-    pub result_class: CompileResultClass,
-    pub execution: Option<PositionExecution>,
-    pub error: Option<TransactionError>,
-}
-
-impl PositionCompileOutcome {
-    pub fn into_result(self) -> Result<PositionExecution, TransactionError> {
-        match (self.execution, self.error) {
-            (Some(execution), _) => Ok(execution),
-            (None, Some(error)) => Err(error),
-            (None, None) => Err(TransactionError::MalformedMessage),
-        }
-    }
-
-    pub fn into_process_result(self) -> ProcessResult<PositionExecution> {
-        match (self.execution, self.error) {
-            (Some(execution), _) => ProcessResult::Completed(execution),
-            (None, Some(error)) => ProcessResult::Failed(error.to_safe_error()),
-            (None, None) => {
-                ProcessResult::Failed(TransactionError::MalformedMessage.to_safe_error())
-            }
-        }
-    }
-}
-
-/// Pure v2 position planner compiler: one `PositionPlan` plus a fresh
-/// blockhash becomes a checked v0 unsigned message, its digest and an
-/// unsigned `PositionExecution`.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct PositionTransactionCompiler;
-
-impl PositionTransactionCompiler {
-    pub fn new() -> Self {
-        Self
-    }
-
-    /// The T03 task-contract kind implemented by this compiler.
-    pub fn task_kind(&self) -> TaskKind {
-        <CompilePositionPlanTask as TaskContract>::KIND
-    }
-
-    pub fn compile(&self, plan: &PositionPlan, recent_blockhash: &str) -> PositionCompileOutcome {
-        let mut state = step_compile(compile_flow::State::Accepted, compile_flow::Event::Accept);
-        let execution =
-            match compile_position_plan(plan, recent_blockhash).and_then(|(message, digest)| {
-                PositionExecution::new(message, digest, None, None)
-                    .map_err(|_| TransactionError::MalformedMessage)
-            }) {
-                Ok(execution) => execution,
-                Err(error) => return position_compile_error(state, error),
-            };
-        state = step_compile(state, compile_flow::Event::ValidateOk);
-        state = step_compile(state, compile_flow::Event::CompileOk);
-        state = step_compile(state, compile_flow::Event::EncodeOk);
-        state = step_compile(state, compile_flow::Event::ReachCompiled);
+    fn compile_position_plan(
+        &self,
+        plan: &PositionPlan,
+        recent_blockhash: &str,
+    ) -> CompilePositionOutcome {
+        let mut state = step_compile(
+            compile_position_flow::State::Accepted,
+            compile_position_flow::Event::Accept,
+        );
+        let (message, digest) = match compile_position_plan(plan, recent_blockhash) {
+            Ok(compiled) => compiled,
+            Err(error) => return compile_error(state, error),
+        };
+        let execution = match PositionExecution::new(message.clone(), digest, None, None) {
+            Ok(execution) => execution,
+            Err(_) => return compile_error(state, TransactionError::MalformedMessage),
+        };
+        state = step_compile(state, compile_position_flow::Event::ValidateOk);
+        state = step_compile(state, compile_position_flow::Event::CompileOk);
+        state = step_compile(state, compile_position_flow::Event::EncodeOk);
+        state = step_compile(state, compile_position_flow::Event::ReachCompiled);
         debug_assert_eq!(state, CompileResultClass::Compiled.terminal_state());
-        PositionCompileOutcome {
+        CompilePositionOutcome {
             terminal: state,
             result_class: CompileResultClass::Compiled,
+            message: Some(message),
+            message_digest: Some(digest),
             execution: Some(execution),
             error: None,
         }
     }
-
-    /// Task-contract shaped entry point for the declared `(PositionPlan, String)`
-    /// input and `ProcessResult<PositionExecution>` output.
-    pub fn compile_task(&self, input: (PositionPlan, String)) -> ProcessResult<PositionExecution> {
-        let (plan, recent_blockhash) = input;
-        self.compile(&plan, &recent_blockhash).into_process_result()
-    }
 }
 
-fn position_compile_error(
-    state: compile_flow::State,
-    error: TransactionError,
-) -> PositionCompileOutcome {
-    let outcome = compile_error(state, error);
-    PositionCompileOutcome {
-        terminal: outcome.terminal,
-        result_class: outcome.result_class,
-        execution: None,
-        error: outcome.error,
-    }
-}
-
-fn step_compile(state: compile_flow::State, event: compile_flow::Event) -> compile_flow::State {
+fn step_compile(
+    state: compile_position_flow::State,
+    event: compile_position_flow::Event,
+) -> compile_position_flow::State {
     state
         .step(event)
-        .unwrap_or_else(|| panic!("compile_flow has no cell from {state:?} on {event:?}"))
+        .unwrap_or_else(|| panic!("compile_position_flow has no cell from {state:?} on {event:?}"))
 }
 
-fn compile_error(state: compile_flow::State, error: TransactionError) -> CompileOutcome {
+fn compile_error(
+    state: compile_position_flow::State,
+    error: TransactionError,
+) -> CompilePositionOutcome {
     let too_large = error.is_too_large();
     let event = if too_large {
-        compile_flow::Event::TooLarge
+        compile_position_flow::Event::TooLarge
     } else {
-        compile_flow::Event::Reject
+        compile_position_flow::Event::Reject
     };
     let mut state = step_compile(state, event);
     let reach = if too_large {
-        compile_flow::Event::ReachTooLarge
+        compile_position_flow::Event::ReachTooLarge
     } else {
-        compile_flow::Event::ReachRejected
+        compile_position_flow::Event::ReachRejected
     };
     state = step_compile(state, reach);
     let result_class = if too_large {
@@ -472,11 +481,12 @@ fn compile_error(state: compile_flow::State, error: TransactionError) -> Compile
         CompileResultClass::Rejected
     };
     debug_assert_eq!(state, result_class.terminal_state());
-    CompileOutcome {
+    CompilePositionOutcome {
         terminal: state,
         result_class,
         message: None,
         message_digest: None,
+        execution: None,
         error: Some(error),
     }
 }

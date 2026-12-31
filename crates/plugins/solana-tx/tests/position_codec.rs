@@ -9,9 +9,6 @@ use base64::Engine as _;
 use ed25519_dalek::{Signer, SigningKey};
 use sha2::{Digest, Sha256};
 use solana_pubkey::Pubkey;
-use uniclaviger_component_task_contract::contracts::{
-    CompilePositionPlanTask, TaskContract, TaskKind,
-};
 use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::position::*;
 use uniclaviger_data::shapes::{AccountId, ExactDecimal, MintId, Network, Scope, WalletAddress};
@@ -326,10 +323,36 @@ fn rejects_wrong_or_unknown_program_and_kind_program_mismatch() {
             vec![1],
         )],
     );
-    let outcome = PositionTransactionCompiler::new().compile(&plan, FIXED_BLOCKHASH);
+    let outcome = CompilePositionTask::new().compile(&CompilePositionInput::Position(
+        plan.clone(),
+        FIXED_BLOCKHASH.to_string(),
+    ));
     assert_eq!(outcome.result_class, CompileResultClass::Rejected);
     assert_eq!(outcome.error, Some(TransactionError::UnknownProgram));
     assert!(outcome.execution.is_none());
+
+    // Bridge programs never enter the KLend-only compile allowlist.
+    for bridge_program in [
+        "CCTPV2vPZJS2u2BBsUoscuikbYjnpFmbFsvVuJdgUMQe",
+        "CCTPV2Sm4AdWt5296sk4P66VBZ7bEhcARwFaaS9YPbeC",
+    ] {
+        let plan = build_plan(
+            wallet.clone(),
+            action,
+            vec![instruction(
+                InstructionKind::RepayV2,
+                bridge_program,
+                vec![meta(wallet_account.clone(), true, true)],
+                vec![1],
+            )],
+        );
+        let outcome = CompilePositionTask::new().compile(&CompilePositionInput::Position(
+            plan,
+            FIXED_BLOCKHASH.to_string(),
+        ));
+        assert_eq!(outcome.result_class, CompileResultClass::Rejected);
+        assert_eq!(outcome.error, Some(TransactionError::UnknownProgram));
+    }
 
     let plan = build_plan(
         wallet.clone(),
@@ -341,7 +364,10 @@ fn rejects_wrong_or_unknown_program_and_kind_program_mismatch() {
             vec![1],
         )],
     );
-    let outcome = PositionTransactionCompiler::new().compile(&plan, FIXED_BLOCKHASH);
+    let outcome = CompilePositionTask::new().compile(&CompilePositionInput::Position(
+        plan.clone(),
+        FIXED_BLOCKHASH.to_string(),
+    ));
     assert_eq!(outcome.error, Some(TransactionError::ProgramIdMismatch));
 
     // Helper kinds are also bound to their fixed program.
@@ -363,7 +389,10 @@ fn rejects_wrong_or_unknown_program_and_kind_program_mismatch() {
             ),
         ],
     );
-    let outcome = PositionTransactionCompiler::new().compile(&plan, FIXED_BLOCKHASH);
+    let outcome = CompilePositionTask::new().compile(&CompilePositionInput::Position(
+        plan.clone(),
+        FIXED_BLOCKHASH.to_string(),
+    ));
     assert_eq!(outcome.error, Some(TransactionError::ProgramIdMismatch));
 }
 
@@ -388,7 +417,10 @@ fn rejects_extra_missing_readonly_or_program_payer_signers() {
             vec![1],
         )],
     );
-    let outcome = PositionTransactionCompiler::new().compile(&plan, FIXED_BLOCKHASH);
+    let outcome = CompilePositionTask::new().compile(&CompilePositionInput::Position(
+        plan.clone(),
+        FIXED_BLOCKHASH.to_string(),
+    ));
     assert_eq!(outcome.result_class, CompileResultClass::Rejected);
     assert_eq!(
         outcome.error,
@@ -408,8 +440,11 @@ fn rejects_extra_missing_readonly_or_program_payer_signers() {
         )],
     );
     assert_eq!(
-        PositionTransactionCompiler::new()
-            .compile(&plan, FIXED_BLOCKHASH)
+        CompilePositionTask::new()
+            .compile(&CompilePositionInput::Position(
+                plan.clone(),
+                FIXED_BLOCKHASH.to_string()
+            ))
             .error,
         Some(TransactionError::MissingSigner)
     );
@@ -426,8 +461,11 @@ fn rejects_extra_missing_readonly_or_program_payer_signers() {
         )],
     );
     assert_eq!(
-        PositionTransactionCompiler::new()
-            .compile(&plan, FIXED_BLOCKHASH)
+        CompilePositionTask::new()
+            .compile(&CompilePositionInput::Position(
+                plan.clone(),
+                FIXED_BLOCKHASH.to_string()
+            ))
             .error,
         Some(TransactionError::FeePayerNotSigner)
     );
@@ -452,8 +490,11 @@ fn rejects_extra_missing_readonly_or_program_payer_signers() {
         ],
     );
     assert_eq!(
-        PositionTransactionCompiler::new()
-            .compile(&plan, FIXED_BLOCKHASH)
+        CompilePositionTask::new()
+            .compile(&CompilePositionInput::Position(
+                plan.clone(),
+                FIXED_BLOCKHASH.to_string()
+            ))
             .error,
         Some(TransactionError::DuplicateAccountConflict)
     );
@@ -473,8 +514,11 @@ fn rejects_extra_missing_readonly_or_program_payer_signers() {
         )],
     );
     assert_eq!(
-        PositionTransactionCompiler::new()
-            .compile(&plan, FIXED_BLOCKHASH)
+        CompilePositionTask::new()
+            .compile(&CompilePositionInput::Position(
+                plan.clone(),
+                FIXED_BLOCKHASH.to_string()
+            ))
             .error,
         Some(TransactionError::DuplicateAccountConflict)
     );
@@ -493,8 +537,11 @@ fn rejects_extra_missing_readonly_or_program_payer_signers() {
         )],
     );
     assert_eq!(
-        PositionTransactionCompiler::new()
-            .compile(&plan, FIXED_BLOCKHASH)
+        CompilePositionTask::new()
+            .compile(&CompilePositionInput::Position(
+                plan.clone(),
+                FIXED_BLOCKHASH.to_string()
+            ))
             .error,
         Some(TransactionError::FeePayerIsProgram)
     );
@@ -503,22 +550,32 @@ fn rejects_extra_missing_readonly_or_program_payer_signers() {
 #[test]
 fn rejects_invalid_blockhash_and_malformed_encodings() {
     let plan = plan_for_action(PositionAction::repay(40).unwrap());
-    let outcome = PositionTransactionCompiler::new().compile(&plan, "not-a-blockhash");
+    let outcome = CompilePositionTask::new().compile(&CompilePositionInput::Position(
+        plan.clone(),
+        "not-a-blockhash".to_string(),
+    ));
     assert_eq!(outcome.result_class, CompileResultClass::Rejected);
     assert_eq!(outcome.error, Some(TransactionError::InvalidBlockhash));
 
-    let outcome = PositionTransactionCompiler::new()
-        .compile(&plan, " EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
+    let outcome = CompilePositionTask::new().compile(&CompilePositionInput::Position(
+        plan.clone(),
+        " EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v".to_string(),
+    ));
     assert_eq!(outcome.error, Some(TransactionError::InvalidBlockhash));
 
-    let task = PositionTransactionCompiler::new();
+    let task = CompilePositionTask::new();
+    assert!(compile_position_flow::SPEC.open.is_empty());
     assert_eq!(
-        task.task_kind(),
-        <CompilePositionPlanTask as TaskContract>::KIND
+        compile_position_flow::State::Accepted.step(compile_position_flow::Event::Reject),
+        None
     );
-    assert_eq!(task.task_kind(), TaskKind::CompilePositionPlan);
 
-    let completed = task.compile_task((plan.clone(), FIXED_BLOCKHASH.to_string()));
+    let completed = task
+        .compile(&CompilePositionInput::Position(
+            plan.clone(),
+            FIXED_BLOCKHASH.to_string(),
+        ))
+        .into_position_process_result();
     match completed {
         ProcessResult::Completed(execution) => {
             assert!(execution.message().bytes().starts_with(&[0x80]));
@@ -527,7 +584,12 @@ fn rejects_invalid_blockhash_and_malformed_encodings() {
         }
         other => panic!("unexpected process result: {other:?}"),
     }
-    let failed = task.compile_task((plan, "bad-blockhash".to_string()));
+    let failed = task
+        .compile(&CompilePositionInput::Position(
+            plan,
+            "bad-blockhash".to_string(),
+        ))
+        .into_position_process_result();
     assert!(matches!(failed, ProcessResult::Failed(_)));
 }
 
@@ -549,14 +611,17 @@ fn compile_accepts_exactly_1232_bytes_and_rejects_1233_bytes() {
     };
 
     let exact_plan = make_plan(1059);
-    let exact = PositionTransactionCompiler::new().compile(&exact_plan, ZERO_BLOCKHASH);
+    let exact = CompilePositionTask::new().compile(&CompilePositionInput::Position(
+        exact_plan.clone(),
+        ZERO_BLOCKHASH.to_string(),
+    ));
     assert_eq!(
         exact.result_class,
         CompileResultClass::Compiled,
         "{:?}",
         exact.error
     );
-    let execution = exact.into_result().unwrap();
+    let execution = exact.into_position_result().unwrap();
     let message = execution.message();
     assert_eq!(message.len(), 1167);
     assert_eq!(1 + 64 + message.bytes().len(), 1232);
@@ -571,7 +636,10 @@ fn compile_accepts_exactly_1232_bytes_and_rejects_1233_bytes() {
         .as_slice()
     );
 
-    let too_large = PositionTransactionCompiler::new().compile(&make_plan(1060), ZERO_BLOCKHASH);
+    let too_large = CompilePositionTask::new().compile(&CompilePositionInput::Position(
+        make_plan(1060),
+        ZERO_BLOCKHASH.to_string(),
+    ));
     assert_eq!(too_large.result_class, CompileResultClass::TooLarge);
     assert_eq!(too_large.error, Some(TransactionError::TransactionTooLarge));
     assert!(too_large.execution.is_none());
@@ -609,9 +677,12 @@ fn rejects_wrong_signature_wrong_key_wrong_bytes_and_malformed_messages() {
             vec![1, 2, 3],
         )],
     );
-    let execution = PositionTransactionCompiler::new()
-        .compile(&plan, FIXED_BLOCKHASH)
-        .into_result()
+    let execution = CompilePositionTask::new()
+        .compile(&CompilePositionInput::Position(
+            plan.clone(),
+            FIXED_BLOCKHASH.to_string(),
+        ))
+        .into_position_result()
         .unwrap();
     let message = execution.message().clone();
     let signature = signing_key.sign(message.bytes());
@@ -636,9 +707,12 @@ fn rejects_wrong_signature_wrong_key_wrong_bytes_and_malformed_messages() {
     assert!(wrong_key.signed_transaction.is_none());
 
     // The same signature over changed valid bytes is rejected.
-    let other_message = PositionTransactionCompiler::new()
-        .compile(&plan, ZERO_BLOCKHASH)
-        .into_result()
+    let other_message = CompilePositionTask::new()
+        .compile(&CompilePositionInput::Position(
+            plan.clone(),
+            ZERO_BLOCKHASH.to_string(),
+        ))
+        .into_position_result()
         .unwrap()
         .message()
         .clone();
@@ -718,15 +792,18 @@ fn compiles_all_four_actions_to_v0_and_decode_matches_plan() {
     let decoder = TransactionDecoder::new();
     for action in cases {
         let plan = plan_for_action(action);
-        let outcome = PositionTransactionCompiler::new().compile(&plan, FIXED_BLOCKHASH);
+        let outcome = CompilePositionTask::new().compile(&CompilePositionInput::Position(
+            plan.clone(),
+            FIXED_BLOCKHASH.to_string(),
+        ));
         assert_eq!(
             outcome.terminal,
-            compile_flow::State::Compiled,
+            compile_position_flow::State::Compiled,
             "{:?}",
             outcome.error
         );
         assert_eq!(outcome.result_class, CompileResultClass::Compiled);
-        let execution = outcome.into_result().unwrap();
+        let execution = outcome.into_position_result().unwrap();
         let message = execution.message();
         let digest = execution.message_digest();
         assert_eq!(message.bytes()[0], 0x80);
@@ -804,9 +881,12 @@ fn assemble_position_verifies_and_freezes_exact_v0_message() {
             ),
         ],
     );
-    let execution = PositionTransactionCompiler::new()
-        .compile(&plan, FIXED_BLOCKHASH)
-        .into_result()
+    let execution = CompilePositionTask::new()
+        .compile(&CompilePositionInput::Position(
+            plan.clone(),
+            FIXED_BLOCKHASH.to_string(),
+        ))
+        .into_position_result()
         .unwrap();
     let message = execution.message().clone();
     let digest = execution.message_digest();
@@ -867,9 +947,12 @@ fn assemble_position_accepts_1232_bytes_and_rejects_1233_bytes() {
             vec![0u8; 1059],
         )],
     );
-    let execution = PositionTransactionCompiler::new()
-        .compile(&plan, ZERO_BLOCKHASH)
-        .into_result()
+    let execution = CompilePositionTask::new()
+        .compile(&CompilePositionInput::Position(
+            plan.clone(),
+            ZERO_BLOCKHASH.to_string(),
+        ))
+        .into_position_result()
         .unwrap();
     let message = execution.message().clone();
     assert_eq!(message.len(), 1167);
@@ -942,8 +1025,11 @@ fn t36_scope_refresh_six_metas_roundtrip_with_readonly_feed() {
             ),
         ],
     );
-    let outcome = PositionTransactionCompiler::new().compile(&plan, FIXED_BLOCKHASH);
-    let execution = outcome.into_result().unwrap();
+    let outcome = CompilePositionTask::new().compile(&CompilePositionInput::Position(
+        plan.clone(),
+        FIXED_BLOCKHASH.to_string(),
+    ));
+    let execution = outcome.into_position_result().unwrap();
     let message = execution.message();
     let decoded = TransactionDecoder::new()
         .decode_message(&DecodeRequest {
@@ -967,9 +1053,12 @@ fn t36_scope_refresh_six_metas_roundtrip_with_readonly_feed() {
     assert!(decoded.loaded_readonly.is_empty());
     // Recompile through the checked plan identity: same instructions and
     // message digest on a second compile (deterministic frozen message).
-    let again = PositionTransactionCompiler::new()
-        .compile(&plan, FIXED_BLOCKHASH)
-        .into_result()
+    let again = CompilePositionTask::new()
+        .compile(&CompilePositionInput::Position(
+            plan.clone(),
+            FIXED_BLOCKHASH.to_string(),
+        ))
+        .into_position_result()
         .unwrap();
     assert_eq!(again.message_digest(), execution.message_digest());
     assert_eq!(again.message().bytes(), message.bytes());
@@ -1159,7 +1248,7 @@ fn t44_static_flags(decoded: &DecodedMessage) -> Vec<(AccountId, bool, bool)> {
 #[test]
 fn t44_v2_farm_slots_roundtrip_through_v0_codec() {
     let decoder = TransactionDecoder::new();
-    let compiler = PositionTransactionCompiler::new();
+    let compiler = CompilePositionTask::new();
     for action in [
         PositionAction::deposit(100).unwrap(),
         PositionAction::withdraw_collateral(50).unwrap(),
@@ -1176,9 +1265,12 @@ fn t44_v2_farm_slots_roundtrip_through_v0_codec() {
             vec![false]
         } {
             let plan = t44_farm_plan(action, farm_configured);
-            let outcome = compiler.compile(&plan, FIXED_BLOCKHASH);
+            let outcome = compiler.compile(&CompilePositionInput::Position(
+                plan.clone(),
+                FIXED_BLOCKHASH.to_string(),
+            ));
             assert_eq!(outcome.result_class, CompileResultClass::Compiled);
-            let execution = outcome.into_result().unwrap();
+            let execution = outcome.into_position_result().unwrap();
             let decoded = decoder
                 .decode_message(&DecodeRequest {
                     bytes: execution.message().bytes().to_vec(),
@@ -1308,9 +1400,12 @@ fn t44_v2_farm_slots_roundtrip_through_v0_codec() {
     };
     let mut exact_len = None;
     for data_len in 0..800usize {
-        let outcome = compiler.compile(&make_plan(data_len), ZERO_BLOCKHASH);
+        let outcome = compiler.compile(&CompilePositionInput::Position(
+            make_plan(data_len),
+            ZERO_BLOCKHASH.to_string(),
+        ));
         if outcome.result_class == CompileResultClass::Compiled {
-            let execution = outcome.into_result().unwrap();
+            let execution = outcome.into_position_result().unwrap();
             if 1 + 64 + execution.message().bytes().len() == 1232 {
                 exact_len = Some(data_len);
                 break;
@@ -1318,12 +1413,18 @@ fn t44_v2_farm_slots_roundtrip_through_v0_codec() {
         }
     }
     let exact_len = exact_len.expect("exact 1232-byte farm plan boundary");
-    let exact = compiler.compile(&make_plan(exact_len), ZERO_BLOCKHASH);
+    let exact = compiler.compile(&CompilePositionInput::Position(
+        make_plan(exact_len),
+        ZERO_BLOCKHASH.to_string(),
+    ));
     assert_eq!(exact.result_class, CompileResultClass::Compiled);
-    let exact_execution = exact.into_result().unwrap();
+    let exact_execution = exact.into_position_result().unwrap();
     let exact_message = exact_execution.message();
     assert_eq!(1 + 64 + exact_message.bytes().len(), 1232);
-    let too_large = compiler.compile(&make_plan(exact_len + 1), ZERO_BLOCKHASH);
+    let too_large = compiler.compile(&CompilePositionInput::Position(
+        make_plan(exact_len + 1),
+        ZERO_BLOCKHASH.to_string(),
+    ));
     assert_eq!(too_large.result_class, CompileResultClass::TooLarge);
     assert_eq!(too_large.error, Some(TransactionError::TransactionTooLarge));
     let mut envelope = vec![1u8];

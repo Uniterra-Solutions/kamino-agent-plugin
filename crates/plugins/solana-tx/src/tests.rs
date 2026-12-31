@@ -86,8 +86,8 @@ fn simple_plan() -> TransactionPlan {
     )
 }
 
-fn compile(request: &CompileRequest) -> CompileOutcome {
-    TransactionCompiler::new().compile(request)
+fn compile(request: &CompileRequest) -> CompilePositionOutcome {
+    CompilePositionTask::new().compile(&CompilePositionInput::Transaction(request.clone()))
 }
 
 fn compile_ok(
@@ -168,7 +168,7 @@ fn canonical_legacy_message_ordering_and_digest() {
         lookup_tables: Vec::new(),
     };
     let outcome = compile(&request);
-    assert_eq!(outcome.terminal, compile_flow::State::Compiled);
+    assert_eq!(outcome.terminal, compile_position_flow::State::Compiled);
     assert_eq!(outcome.result_class, CompileResultClass::Compiled);
     assert!(outcome.error.is_none());
     let message = outcome.message.unwrap();
@@ -944,32 +944,32 @@ fn signature_assembly_verifies_ed25519_against_confirmed_fee_payer() {
 
 #[test]
 fn task_machines_are_valid_and_result_classes_roundtrip() {
-    validate_machine(&compile_flow::SPEC).unwrap();
+    validate_machine(&compile_position_flow::SPEC).unwrap();
     validate_machine(&assemble_flow::SPEC).unwrap();
     validate_machine(&decode_flow::SPEC).unwrap();
 
     assert_eq!(
-        compile_flow::State::Accepted.step(compile_flow::Event::Accept),
-        Some(compile_flow::State::Validating)
+        compile_position_flow::State::Accepted.step(compile_position_flow::Event::Accept),
+        Some(compile_position_flow::State::Validating)
     );
     assert_eq!(
-        compile_flow::State::Validating.step(compile_flow::Event::ValidateOk),
-        Some(compile_flow::State::Compiling)
+        compile_position_flow::State::Validating.step(compile_position_flow::Event::ValidateOk),
+        Some(compile_position_flow::State::Compiling)
     );
     assert_eq!(
-        compile_flow::State::Compiling.step(compile_flow::Event::CompileOk),
-        Some(compile_flow::State::Encoding)
+        compile_position_flow::State::Compiling.step(compile_position_flow::Event::CompileOk),
+        Some(compile_position_flow::State::Encoding)
     );
     assert_eq!(
-        compile_flow::State::Encoding.step(compile_flow::Event::EncodeOk),
-        Some(compile_flow::State::Finalizing)
+        compile_position_flow::State::Encoding.step(compile_position_flow::Event::EncodeOk),
+        Some(compile_position_flow::State::Finalizing)
     );
     assert_eq!(
-        compile_flow::State::Finalizing.step(compile_flow::Event::ReachCompiled),
-        Some(compile_flow::State::Compiled)
+        compile_position_flow::State::Finalizing.step(compile_position_flow::Event::ReachCompiled),
+        Some(compile_position_flow::State::Compiled)
     );
 
-    for state in compile_flow::State::ALL {
+    for state in compile_position_flow::State::ALL {
         if let Some(class) = CompileResultClass::from_terminal(*state) {
             assert_eq!(class.terminal_state(), *state);
         }
@@ -984,9 +984,10 @@ fn task_machines_are_valid_and_result_classes_roundtrip() {
             assert_eq!(class.terminal_state(), *state);
         }
     }
+    assert!(compile_position_flow::SPEC.open.is_empty());
     assert_eq!(
-        TransactionCompiler::new().task_kind(),
-        uniclaviger_component_task_contract::contracts::TaskKind::CompileTransaction
+        compile_position_flow::State::Accepted.step(compile_position_flow::Event::Reject),
+        None
     );
 
     let compiled = compile(&CompileRequest {
@@ -995,7 +996,7 @@ fn task_machines_are_valid_and_result_classes_roundtrip() {
         recent_blockhash: blockhash(),
         lookup_tables: Vec::new(),
     });
-    let process = compiled.into_process_result();
+    let process = compiled.into_message_process_result();
     assert!(matches!(
         process,
         uniclaviger_data::contracts::ProcessResult::Completed(_)
@@ -1024,7 +1025,7 @@ fn task_machines_are_valid_and_result_classes_roundtrip() {
         lookup_tables: Vec::new(),
     });
     assert!(matches!(
-        failed.into_process_result(),
+        failed.into_message_process_result(),
         uniclaviger_data::contracts::ProcessResult::Failed(_)
     ));
 }

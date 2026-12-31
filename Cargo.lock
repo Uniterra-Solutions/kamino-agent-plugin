@@ -1214,7 +1214,6 @@ dependencies = [
  "sha2",
  "solana-message",
  "solana-pubkey",
- "uniclaviger-component-task-contract",
  "uniclaviger-data",
  "uniclaviger-kernel",
 ]

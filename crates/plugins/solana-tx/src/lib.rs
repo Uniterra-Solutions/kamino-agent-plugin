@@ -1,8 +1,9 @@
-//! Solana transaction compiler plugin: canonical legacy/v0 message
-//! compilation, address lookup table resolution/decompression, the 1,232-byte
-//! signed transaction size check, SHA-256 message digests, decoding and local
-//! Ed25519 signature assembly/verification, including the v2 position-plan v0
-//! compile and single-signer verification path.
+//! Solana transaction compiler plugin: canonical legacy/v0/ALT message
+//! compilation through the single CompilePosition operation, address lookup
+//! table resolution/decompression, the 1,232-byte signed transaction size
+//! check, SHA-256 message digests, decoding and local Ed25519 signature
+//! assembly/verification, including the v2 position-plan v0 compile and
+//! single-signer verification path.
 //!
 //! All codec, key-ordering, lookup-table and signature helpers are crate
 //! private. External callers use the task machines and declared boundary types
@@ -25,8 +26,8 @@
 //! ```
 //!
 //! ```compile_fail
-//! use uniclaviger_solana_tx::task::TransactionCompiler;
-//! let _ = TransactionCompiler { hidden: () };
+//! use uniclaviger_solana_tx::task::CompilePositionTask;
+//! let _ = CompilePositionTask { hidden: () };
 //! ```
 //!
 //! ```compile_fail
@@ -46,9 +47,9 @@ mod tests;
 pub mod task;
 
 pub use task::{
-    AssembleOutcome, AssembleRequest, AssembleResultClass, CompileOutcome, CompileRequest,
-    CompileResultClass, DecodeOutcome, DecodeRequest, DecodeResultClass, DecodedInstruction,
-    DecodedLookupTable, DecodedMessage, DecodedTransaction, LookupTable, MessageVersion,
-    PositionCompileOutcome, PositionTransactionCompiler, TransactionAssembler, TransactionCompiler,
-    TransactionDecoder, TransactionError, assemble_flow, compile_flow, decode_flow,
+    AssembleOutcome, AssembleRequest, AssembleResultClass, CompilePositionInput,
+    CompilePositionOutcome, CompilePositionTask, CompileRequest, CompileResultClass, DecodeOutcome,
+    DecodeRequest, DecodeResultClass, DecodedInstruction, DecodedLookupTable, DecodedMessage,
+    DecodedTransaction, LookupTable, MessageVersion, TransactionAssembler, TransactionDecoder,
+    TransactionError, assemble_flow, compile_position_flow, decode_flow,
 };
