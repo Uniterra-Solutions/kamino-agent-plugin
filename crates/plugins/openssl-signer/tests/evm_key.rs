@@ -19,8 +19,30 @@ use uniclaviger_data::signer::{EvmAddress, EvmPublicKey, EvmSignature};
 use uniclaviger_data::write::{MessageDigest, SignerPublicKey, WriteErrorCode};
 use uniclaviger_openssl_signer::{
     InspectKeyTask, KeyFileSnapshot, MIN_OPENSSL_NUMBER, PassphraseBytes, ProbeInput, ProbeTask,
-    evm_address_from_public_key, sign_evm_digest, unlock_evm_key, unlock_key, verify_evm_digest,
+    UnlockPrimaryTask, UnlockSecondaryTask, UnlockedEvmKey, UnlockedKey,
+    evm_address_from_public_key, sign_evm_digest, verify_evm_digest,
 };
+
+fn unlock_primary(
+    path: &Path,
+    expected_public_key: &SignerPublicKey,
+    passphrase: &mut PassphraseBytes,
+) -> Result<UnlockedKey, WriteErrorCode> {
+    UnlockPrimaryTask::new()
+        .unlock(path, expected_public_key, passphrase)
+        .into_result()
+}
+
+fn unlock_secondary(
+    path: &Path,
+    expected_public_key: &EvmPublicKey,
+    expected_address: &EvmAddress,
+    passphrase: &mut PassphraseBytes,
+) -> Result<UnlockedEvmKey, WriteErrorCode> {
+    UnlockSecondaryTask::new()
+        .unlock(path, expected_public_key, expected_address, passphrase)
+        .into_result()
+}
 
 fn inspect_snapshot(path: &Path) -> Result<KeyFileSnapshot, WriteErrorCode> {
     InspectKeyTask::new().inspect(path).into_result()
@@ -229,7 +251,7 @@ fn known_public_vector_address_and_signature_verify() {
     let pem = encrypted_pem(&key, b"vector passphrase");
     let path = write_file(dir.path(), "evm.pem", &pem, 0o600);
     let mut pass = PassphraseBytes::from_bytes(b"vector passphrase").unwrap();
-    let unlocked = unlock_evm_key(&path, &public_key, &address, &mut pass).unwrap();
+    let unlocked = unlock_secondary(&path, &public_key, &address, &mut pass).unwrap();
     assert!(pass.is_empty());
     assert_eq!(unlocked.public_key(), &public_key);
     assert_eq!(unlocked.address(), &address);
@@ -240,7 +262,7 @@ fn known_public_vector_address_and_signature_verify() {
 
     let mut wrong_address_pass = PassphraseBytes::from_bytes(b"vector passphrase").unwrap();
     assert_eq!(
-        unlock_evm_key(&path, &public_key, &other_address, &mut wrong_address_pass).err(),
+        unlock_secondary(&path, &public_key, &other_address, &mut wrong_address_pass).err(),
         Some(WriteErrorCode::SignerIdentityMismatch)
     );
     assert!(wrong_address_pass.is_empty());
@@ -254,7 +276,7 @@ fn correct_passphrase_unlocks_evm_signs_verifies_and_zeroizes() {
     let path = write_file(dir.path(), "evm.pem", &key.pem, 0o600);
 
     let mut pass = PassphraseBytes::from_bytes(passphrase).unwrap();
-    let unlocked = unlock_evm_key(&path, &key.public_key, &key.address, &mut pass).unwrap();
+    let unlocked = unlock_secondary(&path, &key.public_key, &key.address, &mut pass).unwrap();
     assert!(pass.is_empty());
     assert_eq!(pass.len(), 0);
     assert_eq!(unlocked.public_key(), &key.public_key);
@@ -305,14 +327,14 @@ fn correct_passphrase_unlocks_evm_signs_verifies_and_zeroizes() {
     // Wrong expected public key or address at unlock stays locked and zeroizes.
     let mut wrong_key_pass = PassphraseBytes::from_bytes(passphrase).unwrap();
     assert_eq!(
-        unlock_evm_key(&path, &other.public_key, &key.address, &mut wrong_key_pass).err(),
+        unlock_secondary(&path, &other.public_key, &key.address, &mut wrong_key_pass).err(),
         Some(WriteErrorCode::SignerIdentityMismatch)
     );
     assert!(wrong_key_pass.is_empty());
 
     let mut wrong_addr_pass = PassphraseBytes::from_bytes(passphrase).unwrap();
     assert_eq!(
-        unlock_evm_key(&path, &key.public_key, &other.address, &mut wrong_addr_pass).err(),
+        unlock_secondary(&path, &key.public_key, &other.address, &mut wrong_addr_pass).err(),
         Some(WriteErrorCode::SignerIdentityMismatch)
     );
     assert!(wrong_addr_pass.is_empty());
@@ -331,7 +353,7 @@ fn plaintext_unencrypted_and_wrong_type_keys_rejected() {
     let plain_path = write_file(dir.path(), "plain.pem", &plain_pem, 0o600);
     let mut pass = PassphraseBytes::from_bytes(b"any").unwrap();
     assert_eq!(
-        unlock_evm_key(&plain_path, &key.public_key, &key.address, &mut pass).err(),
+        unlock_secondary(&plain_path, &key.public_key, &key.address, &mut pass).err(),
         Some(WriteErrorCode::KeyUnreadable)
     );
     assert!(pass.is_empty());
@@ -345,7 +367,7 @@ fn plaintext_unencrypted_and_wrong_type_keys_rejected() {
     let ed_path = write_file(dir.path(), "ed25519.pem", &ed_pem, 0o600);
     let mut pass = PassphraseBytes::from_bytes(passphrase).unwrap();
     assert_eq!(
-        unlock_evm_key(&ed_path, &key.public_key, &key.address, &mut pass).err(),
+        unlock_secondary(&ed_path, &key.public_key, &key.address, &mut pass).err(),
         Some(WriteErrorCode::KeyUnreadable)
     );
     assert!(pass.is_empty());
@@ -353,7 +375,7 @@ fn plaintext_unencrypted_and_wrong_type_keys_rejected() {
     // The legacy Ed25519 unlock path rejects the secp256k1 key file.
     let mut pass = PassphraseBytes::from_bytes(passphrase).unwrap();
     assert_eq!(
-        unlock_key(&evm_path, &SignerPublicKey::from_bytes(ed_raw), &mut pass).err(),
+        unlock_primary(&evm_path, &SignerPublicKey::from_bytes(ed_raw), &mut pass).err(),
         Some(WriteErrorCode::KeyUnreadable)
     );
     assert!(pass.is_empty());
@@ -365,7 +387,7 @@ fn plaintext_unencrypted_and_wrong_type_keys_rejected() {
     let p256_path = write_file(dir.path(), "p256.pem", &p256_pem, 0o600);
     let mut pass = PassphraseBytes::from_bytes(passphrase).unwrap();
     assert_eq!(
-        unlock_evm_key(&p256_path, &key.public_key, &key.address, &mut pass).err(),
+        unlock_secondary(&p256_path, &key.public_key, &key.address, &mut pass).err(),
         Some(WriteErrorCode::KeyUnreadable)
     );
     assert!(pass.is_empty());
@@ -378,7 +400,7 @@ fn plaintext_unencrypted_and_wrong_type_keys_rejected() {
     let x_path = write_file(dir.path(), "x25519.pem", &x_pem, 0o600);
     let mut pass = PassphraseBytes::from_bytes(passphrase).unwrap();
     assert_eq!(
-        unlock_evm_key(&x_path, &key.public_key, &key.address, &mut pass).err(),
+        unlock_secondary(&x_path, &key.public_key, &key.address, &mut pass).err(),
         Some(WriteErrorCode::KeyUnreadable)
     );
     assert!(pass.is_empty());
@@ -386,7 +408,7 @@ fn plaintext_unencrypted_and_wrong_type_keys_rejected() {
     // Wrong passphrase, malformed PEM, multiple blocks and truncated files.
     let mut wrong = PassphraseBytes::from_bytes(b"wrong passphrase").unwrap();
     assert_eq!(
-        unlock_evm_key(&evm_path, &key.public_key, &key.address, &mut wrong).err(),
+        unlock_secondary(&evm_path, &key.public_key, &key.address, &mut wrong).err(),
         Some(WriteErrorCode::WrongPassphrase)
     );
     assert!(wrong.is_empty());
@@ -396,7 +418,7 @@ fn plaintext_unencrypted_and_wrong_type_keys_rejected() {
     let doubled_path = write_file(dir.path(), "double.pem", &doubled, 0o600);
     let mut pass = PassphraseBytes::from_bytes(passphrase).unwrap();
     assert_eq!(
-        unlock_evm_key(&doubled_path, &key.public_key, &key.address, &mut pass).err(),
+        unlock_secondary(&doubled_path, &key.public_key, &key.address, &mut pass).err(),
         Some(WriteErrorCode::KeyUnreadable)
     );
     assert!(pass.is_empty());
@@ -406,7 +428,7 @@ fn plaintext_unencrypted_and_wrong_type_keys_rejected() {
     let truncated_path = write_file(dir.path(), "truncated.pem", &truncated, 0o600);
     let mut pass = PassphraseBytes::from_bytes(passphrase).unwrap();
     assert_eq!(
-        unlock_evm_key(&truncated_path, &key.public_key, &key.address, &mut pass).err(),
+        unlock_secondary(&truncated_path, &key.public_key, &key.address, &mut pass).err(),
         Some(WriteErrorCode::KeyUnreadable)
     );
     assert!(pass.is_empty());
@@ -415,7 +437,7 @@ fn plaintext_unencrypted_and_wrong_type_keys_rejected() {
     let garbage_path = write_file(dir.path(), "garbage.pem", b"not a pem file", 0o600);
     let mut pass = PassphraseBytes::from_bytes(passphrase).unwrap();
     assert_eq!(
-        unlock_evm_key(&garbage_path, &key.public_key, &key.address, &mut pass).err(),
+        unlock_secondary(&garbage_path, &key.public_key, &key.address, &mut pass).err(),
         Some(WriteErrorCode::KeyUnreadable)
     );
     assert!(pass.is_empty());
@@ -432,7 +454,7 @@ fn permissions_symlinks_owner_parent_size_and_snapshots() {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
     let mut pass = PassphraseBytes::from_bytes(passphrase).unwrap();
     assert_eq!(
-        unlock_evm_key(&path, &key.public_key, &key.address, &mut pass).err(),
+        unlock_secondary(&path, &key.public_key, &key.address, &mut pass).err(),
         Some(WriteErrorCode::KeyPermissionRejected)
     );
     assert!(pass.is_empty());
@@ -447,7 +469,7 @@ fn permissions_symlinks_owner_parent_size_and_snapshots() {
     std::os::unix::fs::symlink(&path, &link).unwrap();
     let mut pass = PassphraseBytes::from_bytes(passphrase).unwrap();
     assert_eq!(
-        unlock_evm_key(&link, &key.public_key, &key.address, &mut pass).err(),
+        unlock_secondary(&link, &key.public_key, &key.address, &mut pass).err(),
         Some(WriteErrorCode::KeyPermissionRejected)
     );
     assert!(pass.is_empty());
@@ -461,7 +483,7 @@ fn permissions_symlinks_owner_parent_size_and_snapshots() {
     let loose_key = write_file(&loose_dir, "evm.pem", &key.pem, 0o600);
     let mut pass = PassphraseBytes::from_bytes(passphrase).unwrap();
     assert_eq!(
-        unlock_evm_key(&loose_key, &key.public_key, &key.address, &mut pass).err(),
+        unlock_secondary(&loose_key, &key.public_key, &key.address, &mut pass).err(),
         Some(WriteErrorCode::KeyPermissionRejected)
     );
     assert!(pass.is_empty());
@@ -469,14 +491,14 @@ fn permissions_symlinks_owner_parent_size_and_snapshots() {
     // Directory passed as key path and missing file are rejected.
     let mut pass = PassphraseBytes::from_bytes(passphrase).unwrap();
     assert_eq!(
-        unlock_evm_key(dir.path(), &key.public_key, &key.address, &mut pass).err(),
+        unlock_secondary(dir.path(), &key.public_key, &key.address, &mut pass).err(),
         Some(WriteErrorCode::KeyPermissionRejected)
     );
     assert!(pass.is_empty());
     let missing = dir.path().join("missing.pem");
     let mut pass = PassphraseBytes::from_bytes(passphrase).unwrap();
     assert_eq!(
-        unlock_evm_key(&missing, &key.public_key, &key.address, &mut pass).err(),
+        unlock_secondary(&missing, &key.public_key, &key.address, &mut pass).err(),
         Some(WriteErrorCode::KeyUnreadable)
     );
     assert!(pass.is_empty());
@@ -485,7 +507,7 @@ fn permissions_symlinks_owner_parent_size_and_snapshots() {
     let empty_path = write_file(dir.path(), "empty.pem", b"", 0o600);
     let mut pass = PassphraseBytes::from_bytes(passphrase).unwrap();
     assert_eq!(
-        unlock_evm_key(&empty_path, &key.public_key, &key.address, &mut pass).err(),
+        unlock_secondary(&empty_path, &key.public_key, &key.address, &mut pass).err(),
         Some(WriteErrorCode::KeyUnreadable)
     );
     assert!(pass.is_empty());
@@ -493,14 +515,14 @@ fn permissions_symlinks_owner_parent_size_and_snapshots() {
     let oversized_path = write_file(dir.path(), "big.pem", &oversized, 0o600);
     let mut pass = PassphraseBytes::from_bytes(passphrase).unwrap();
     assert_eq!(
-        unlock_evm_key(&oversized_path, &key.public_key, &key.address, &mut pass).err(),
+        unlock_secondary(&oversized_path, &key.public_key, &key.address, &mut pass).err(),
         Some(WriteErrorCode::KeyUnreadable)
     );
     assert!(pass.is_empty());
 
     // Snapshot changes detect permission, inode, size and mtime changes.
     let mut pass = PassphraseBytes::from_bytes(passphrase).unwrap();
-    let unlocked = unlock_evm_key(&path, &key.public_key, &key.address, &mut pass).unwrap();
+    let unlocked = unlock_secondary(&path, &key.public_key, &key.address, &mut pass).unwrap();
     let baseline = unlocked.snapshot().clone();
     assert_eq!(inspect_snapshot(&path).unwrap(), baseline);
 

@@ -15,9 +15,19 @@ use uniclaviger_data::write::{SignatureBytes, SignerPublicKey, WriteErrorCode};
 use uniclaviger_kernel::validate_machine;
 use uniclaviger_openssl_signer::{
     HardenTask, InspectKeyTask, KeyFileSnapshot, MIN_OPENSSL_NUMBER, PassphraseBytes, ProbeInput,
-    ProbeTask, harden_flow, inspect_key_flow, probe_flow, sign_message, unlock_key,
-    verify_message,
+    ProbeTask, UnlockPrimaryTask, harden_flow, inspect_key_flow, probe_flow,
+    unlock_primary_flow, unlock_secondary_flow, sign_message, verify_message,
 };
+
+fn unlock_primary(
+    path: &Path,
+    expected_public_key: &SignerPublicKey,
+    passphrase: &mut PassphraseBytes,
+) -> Result<uniclaviger_openssl_signer::UnlockedKey, WriteErrorCode> {
+    UnlockPrimaryTask::new()
+        .unlock(path, expected_public_key, passphrase)
+        .into_result()
+}
 
 fn inspect_snapshot(path: &Path) -> Result<KeyFileSnapshot, WriteErrorCode> {
     InspectKeyTask::new().inspect(path).into_result()
@@ -98,7 +108,7 @@ fn correct_passphrase_unlocks_signs_and_zeroizes_passphrase() {
     let path = write_file(dir.path(), "key.pem", &key.pem, 0o600);
 
     let mut pass = PassphraseBytes::from_bytes(passphrase).unwrap();
-    let unlocked = unlock_key(&path, &key.public_key, &mut pass).unwrap();
+    let unlocked = unlock_primary(&path, &key.public_key, &mut pass).unwrap();
     assert!(pass.is_empty());
     assert_eq!(pass.len(), 0);
     assert_eq!(unlocked.public_key(), &key.public_key);
@@ -146,7 +156,7 @@ fn wrong_passphrase_and_malformed_pem_fail_closed() {
 
     let mut wrong = PassphraseBytes::from_bytes(b"wrong passphrase").unwrap();
     assert_eq!(
-        unlock_key(&path, &key.public_key, &mut wrong).err(),
+        unlock_primary(&path, &key.public_key, &mut wrong).err(),
         Some(WriteErrorCode::WrongPassphrase)
     );
     assert!(wrong.is_empty());
@@ -157,7 +167,7 @@ fn wrong_passphrase_and_malformed_pem_fail_closed() {
     let plain_path = write_file(dir.path(), "plain.pem", &plain_pem, 0o600);
     let mut pass = PassphraseBytes::from_bytes(b"any").unwrap();
     assert_eq!(
-        unlock_key(&plain_path, &key.public_key, &mut pass).err(),
+        unlock_primary(&plain_path, &key.public_key, &mut pass).err(),
         Some(WriteErrorCode::KeyUnreadable)
     );
     assert!(pass.is_empty());
@@ -172,7 +182,7 @@ fn wrong_passphrase_and_malformed_pem_fail_closed() {
     let x_path = write_file(dir.path(), "x25519.pem", &x_pem, 0o600);
     let mut pass = PassphraseBytes::from_bytes(passphrase).unwrap();
     assert_eq!(
-        unlock_key(&x_path, &x_pub, &mut pass).err(),
+        unlock_primary(&x_path, &x_pub, &mut pass).err(),
         Some(WriteErrorCode::KeyUnreadable)
     );
 
@@ -182,7 +192,7 @@ fn wrong_passphrase_and_malformed_pem_fail_closed() {
     let doubled_path = write_file(dir.path(), "double.pem", &doubled, 0o600);
     let mut pass = PassphraseBytes::from_bytes(passphrase).unwrap();
     assert_eq!(
-        unlock_key(&doubled_path, &key.public_key, &mut pass).err(),
+        unlock_primary(&doubled_path, &key.public_key, &mut pass).err(),
         Some(WriteErrorCode::KeyUnreadable)
     );
 
@@ -205,7 +215,7 @@ fn wrong_passphrase_and_malformed_pem_fail_closed() {
     for corrupt in &corrupt_paths {
         let mut pass = PassphraseBytes::from_bytes(passphrase).unwrap();
         assert_eq!(
-            unlock_key(corrupt, &key.public_key, &mut pass).err(),
+            unlock_primary(corrupt, &key.public_key, &mut pass).err(),
             Some(WriteErrorCode::KeyUnreadable)
         );
         assert!(pass.is_empty());
@@ -220,12 +230,12 @@ fn wrong_expected_public_key_keeps_key_locked() {
     let path = write_file(dir.path(), "key.pem", &key.pem, 0o600);
     let mut pass = PassphraseBytes::from_bytes(b"passphrase one").unwrap();
     assert_eq!(
-        unlock_key(&path, &other.public_key, &mut pass).err(),
+        unlock_primary(&path, &other.public_key, &mut pass).err(),
         Some(WriteErrorCode::SignerIdentityMismatch)
     );
     assert!(pass.is_empty());
     // Public key mismatch must not yield a signing key even if retried.
-    assert!(unlock_key(&path, &other.public_key, &mut pass).is_err());
+    assert!(unlock_primary(&path, &other.public_key, &mut pass).is_err());
 }
 
 #[test]
@@ -238,7 +248,7 @@ fn file_permissions_symlink_and_missing_files_are_rejected() {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
     let mut pass = PassphraseBytes::from_bytes(b"passphrase").unwrap();
     assert_eq!(
-        unlock_key(&path, &key.public_key, &mut pass).err(),
+        unlock_primary(&path, &key.public_key, &mut pass).err(),
         Some(WriteErrorCode::KeyPermissionRejected)
     );
     assert_eq!(
@@ -252,7 +262,7 @@ fn file_permissions_symlink_and_missing_files_are_rejected() {
     std::os::unix::fs::symlink(&path, &link).unwrap();
     let mut pass = PassphraseBytes::from_bytes(b"passphrase").unwrap();
     assert_eq!(
-        unlock_key(&link, &key.public_key, &mut pass).err(),
+        unlock_primary(&link, &key.public_key, &mut pass).err(),
         Some(WriteErrorCode::KeyPermissionRejected)
     );
 
@@ -265,14 +275,14 @@ fn file_permissions_symlink_and_missing_files_are_rejected() {
     let loose_key = write_file(&loose_dir, "key.pem", &key.pem, 0o600);
     let mut pass = PassphraseBytes::from_bytes(b"passphrase").unwrap();
     assert_eq!(
-        unlock_key(&loose_key, &key.public_key, &mut pass).err(),
+        unlock_primary(&loose_key, &key.public_key, &mut pass).err(),
         Some(WriteErrorCode::KeyPermissionRejected)
     );
 
     // Directory passed as key path is rejected.
     let mut pass = PassphraseBytes::from_bytes(b"passphrase").unwrap();
     assert_eq!(
-        unlock_key(dir.path(), &key.public_key, &mut pass).err(),
+        unlock_primary(dir.path(), &key.public_key, &mut pass).err(),
         Some(WriteErrorCode::KeyPermissionRejected)
     );
 
@@ -280,7 +290,7 @@ fn file_permissions_symlink_and_missing_files_are_rejected() {
     let missing = dir.path().join("missing.pem");
     let mut pass = PassphraseBytes::from_bytes(b"passphrase").unwrap();
     assert_eq!(
-        unlock_key(&missing, &key.public_key, &mut pass).err(),
+        unlock_primary(&missing, &key.public_key, &mut pass).err(),
         Some(WriteErrorCode::KeyUnreadable)
     );
 }
@@ -344,6 +354,10 @@ fn openssl_probe_and_provider_pre_reserve_fail_closed() {
     assert!(harden_flow::SPEC.open.is_empty());
     assert_eq!(validate_machine(&inspect_key_flow::SPEC), Ok(()));
     assert!(inspect_key_flow::SPEC.open.is_empty());
+    assert_eq!(validate_machine(&unlock_primary_flow::SPEC), Ok(()));
+    assert!(unlock_primary_flow::SPEC.open.is_empty());
+    assert_eq!(validate_machine(&unlock_secondary_flow::SPEC), Ok(()));
+    assert!(unlock_secondary_flow::SPEC.open.is_empty());
 
     HardenTask::new().harden().into_result().unwrap();
 

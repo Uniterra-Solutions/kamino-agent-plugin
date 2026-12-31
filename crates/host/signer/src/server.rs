@@ -20,7 +20,10 @@ use uniclaviger_data::signer::{
     SignerResponseV2, SignerSlotIdentity, SignerState,
 };
 use uniclaviger_data::write::{SignerSocketPath, WriteErrorCode};
-use uniclaviger_openssl_signer::{ControlResponse, HardenTask, PassphraseBytes};
+use uniclaviger_openssl_signer::{
+    ControlResponse, HardenTask, PassphraseBytes, RequestUnlockInput, RequestUnlockOutcome,
+    RequestUnlockTask, UnlockChannel,
+};
 use uniclaviger_signer_client::{
     DecodeRequestOutcome, DecodeRequestTask, DecodeRequestV2Outcome, DecodeRequestV2Task,
     EncodeReplyOutcome, EncodeReplyTask, EncodeReplyV2Outcome, EncodeReplyV2Task, Frame, SignReply,
@@ -30,10 +33,12 @@ use zeroize::Zeroizing;
 
 pub use uniclaviger_signer_client::{SIGN_FRAME_VERSION, SIGN_FRAME_VERSION_V2};
 
-use crate::engine::{LockReason, SignerEngine, SignerHostConfig};
+use crate::engine::{
+    LockReason, SignerEngine, SignerHostConfig, UnlockInput, UnlockOutcome, UnlockTask,
+};
 use crate::host_internal::{
     PollSet, bind_private_socket, effective_uid, ensure_private_dir, install_signal_handlers,
-    peer_uid, read_passphrase_from_fd, read_passphrase_from_tty, remove_socket, signal_received,
+    peer_uid, remove_socket, signal_received,
 };
 
 /// Control-socket request/response kinds use a distinct namespace so a control
@@ -383,7 +388,20 @@ fn handle_control_connection_v1(
                 }
             };
             // The frame body was held in a Zeroizing buffer and is cleared on drop.
-            engine.unlock(passphrase, now_ms)
+            match UnlockTask::new().unlock(
+                engine,
+                UnlockInput {
+                    slot: SignerKeySlot::SolanaEd25519,
+                    passphrase,
+                    now_ms,
+                },
+            ) {
+                UnlockOutcome::Unlocked(_) => ControlResponse::Unlocked,
+                UnlockOutcome::Rejected(code) => ControlResponse::Error(code),
+                UnlockOutcome::Unavailable => {
+                    ControlResponse::Error(WriteErrorCode::ContractViolation)
+                }
+            }
         }
         CONTROL_KIND_LOCK => {
             if !body.is_empty() {
@@ -474,31 +492,29 @@ fn handle_control_connection_v2(
                     return;
                 }
             };
-            match engine.unlock_slot(slot, passphrase, now_ms) {
-                Ok(ControlResponse::Unlocked) => match engine.slot_identity(slot) {
-                    Ok(identity) => {
-                        let _ = write_control_identity_v2(
-                            &mut stream,
-                            CONTROL_KIND_UNLOCKED,
-                            &identity,
-                        );
-                    }
-                    Err(error) => {
-                        let _ =
-                            write_control_error_v2(&mut stream, SlotControlError::Protocol(error));
-                    }
+            match UnlockTask::new().unlock(
+                engine,
+                UnlockInput {
+                    slot,
+                    passphrase,
+                    now_ms,
                 },
-                Ok(ControlResponse::Error(code)) => {
-                    let _ = write_control_error_v2(&mut stream, SlotControlError::Write(code));
-                }
-                Ok(ControlResponse::Locked | ControlResponse::Status { .. }) => {
-                    let _ = write_control_error_v2(
+            ) {
+                UnlockOutcome::Unlocked(identity) => {
+                    let _ = write_control_identity_v2(
                         &mut stream,
-                        SlotControlError::Write(WriteErrorCode::ContractViolation),
+                        CONTROL_KIND_UNLOCKED,
+                        &identity,
                     );
                 }
-                Err(error) => {
-                    let _ = write_control_error_v2(&mut stream, SlotControlError::Protocol(error));
+                UnlockOutcome::Rejected(code) => {
+                    let _ = write_control_error_v2(&mut stream, SlotControlError::Write(code));
+                }
+                UnlockOutcome::Unavailable => {
+                    let _ = write_control_error_v2(
+                        &mut stream,
+                        SlotControlError::Protocol(SignerProtocolError::UnsupportedCapability),
+                    );
                 }
             }
         }
@@ -1127,34 +1143,85 @@ fn decode_control_response(
     }
 }
 
-/// Send one legacy v1 `Unlock` frame to the control socket (Solana slot only).
-/// Passphrase entry is either an inherited numeric fd or `/dev/tty` with echo
-/// disabled; the passphrase is never accepted as a CLI argument, environment
-/// variable or file argument.
-pub fn unlock_command(
-    control_socket: &SignerSocketPath,
-    passphrase_fd: Option<i32>,
-) -> Result<ControlResponse, WriteErrorCode> {
-    let mut raw = match passphrase_fd {
-        Some(fd) => read_passphrase_from_fd(fd)?,
-        None => read_passphrase_from_tty()?,
-    };
-    let passphrase = PassphraseBytes::from_bytes(&raw).map_err(|_| WriteErrorCode::UnlockFailed)?;
-    raw.clear();
-    drop(raw);
-    let response = send_unlock(control_socket, passphrase)?;
-    Ok(response)
+/// Typed result of the single CLI `unlock` control-request entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnlockCommandOutcome {
+    Unlocked {
+        slot: SignerKeySlot,
+        identity: Option<SignerSlotIdentity>,
+    },
+    Error(SlotControlError),
 }
 
-fn send_unlock(
+/// Send one `Unlock` control request through the protected-input operation.
+/// Passphrase entry is either an inherited numeric fd or `/dev/tty` with echo
+/// disabled; omitted `--slot` keeps legacy v1 single-slot control, explicit
+/// slot selects the v2 slot-tagged frame. The passphrase is never accepted as
+/// a CLI argument, environment variable or file argument.
+pub fn unlock_command(
     control_socket: &SignerSocketPath,
-    passphrase: PassphraseBytes,
-) -> Result<ControlResponse, WriteErrorCode> {
-    let result = control_roundtrip(control_socket, CONTROL_KIND_UNLOCK, passphrase.as_bytes());
-    // PassphraseBytes Drop zeroizes the buffer immediately after the send.
-    drop(passphrase);
-    let (kind, body) = result?;
-    decode_control_response(kind, &body)
+    slot: Option<SignerKeySlot>,
+    passphrase_fd: Option<i32>,
+) -> Result<UnlockCommandOutcome, WriteErrorCode> {
+    let channel = match slot {
+        None => UnlockChannel::Legacy,
+        Some(slot) => UnlockChannel::ExplicitSlot(slot),
+    };
+    let request = match RequestUnlockTask::new().request_unlock(RequestUnlockInput {
+        channel,
+        passphrase_fd,
+    }) {
+        RequestUnlockOutcome::Request(request) => request,
+        RequestUnlockOutcome::Rejected(code) => return Err(code),
+    };
+    let (channel, passphrase) = request.into_parts();
+    match channel {
+        UnlockChannel::Legacy => {
+            let result =
+                control_roundtrip(control_socket, CONTROL_KIND_UNLOCK, passphrase.as_bytes());
+            // PassphraseBytes Drop zeroizes the buffer immediately after the send.
+            drop(passphrase);
+            let (kind, body) = result?;
+            match decode_control_response(kind, &body)? {
+                ControlResponse::Unlocked => Ok(UnlockCommandOutcome::Unlocked {
+                    slot: SignerKeySlot::SolanaEd25519,
+                    identity: None,
+                }),
+                ControlResponse::Error(code) => {
+                    Ok(UnlockCommandOutcome::Error(SlotControlError::Write(code)))
+                }
+                ControlResponse::Locked | ControlResponse::Status { .. } => {
+                    Err(WriteErrorCode::ContractViolation)
+                }
+            }
+        }
+        UnlockChannel::ExplicitSlot(slot) => {
+            let mut body = Zeroizing::new(Vec::with_capacity(1 + passphrase.len()));
+            body.push(slot_tag(slot));
+            body.extend_from_slice(passphrase.as_bytes());
+            let result = control_roundtrip_v2(control_socket, CONTROL_KIND_UNLOCK, &body);
+            drop(passphrase);
+            drop(body);
+            match result? {
+                V2ControlReply::Error(error) => Ok(UnlockCommandOutcome::Error(error)),
+                V2ControlReply::Reply(kind, response_body) => {
+                    if kind != CONTROL_KIND_UNLOCKED {
+                        return Err(WriteErrorCode::ContractViolation);
+                    }
+                    let identity = decode_slot_identity(&response_body)?;
+                    if identity.slot() != slot
+                        || identity.unlock_state() != SignerState::Unlocked
+                    {
+                        return Err(WriteErrorCode::ContractViolation);
+                    }
+                    Ok(UnlockCommandOutcome::Unlocked {
+                        slot,
+                        identity: Some(identity),
+                    })
+                }
+            }
+        }
+    }
 }
 
 /// Send one legacy v1 `Lock` frame to the control socket (Solana slot only).
@@ -1211,42 +1278,6 @@ fn control_roundtrip_v2(
 
 fn decode_slot_identity(body: &Zeroizing<Vec<u8>>) -> Result<SignerSlotIdentity, WriteErrorCode> {
     serde_json::from_slice(body).map_err(|_| WriteErrorCode::ContractViolation)
-}
-
-/// Send one v2 slot-tagged `Unlock` frame for the explicit `slot`. A missing
-/// slot fails with `UnsupportedCapability`; unlocking one slot never grants
-/// the other slot's capability.
-pub fn unlock_slot_command(
-    control_socket: &SignerSocketPath,
-    slot: SignerKeySlot,
-    passphrase_fd: Option<i32>,
-) -> Result<SlotControlResponse, WriteErrorCode> {
-    let mut raw = match passphrase_fd {
-        Some(fd) => read_passphrase_from_fd(fd)?,
-        None => read_passphrase_from_tty()?,
-    };
-    let passphrase = PassphraseBytes::from_bytes(&raw).map_err(|_| WriteErrorCode::UnlockFailed)?;
-    raw.clear();
-    drop(raw);
-    let mut body = Zeroizing::new(Vec::with_capacity(1 + passphrase.len()));
-    body.push(slot_tag(slot));
-    body.extend_from_slice(passphrase.as_bytes());
-    let result = control_roundtrip_v2(control_socket, CONTROL_KIND_UNLOCK, &body);
-    drop(passphrase);
-    drop(body);
-    match result? {
-        V2ControlReply::Error(error) => Ok(SlotControlResponse::Error(error)),
-        V2ControlReply::Reply(kind, response_body) => {
-            if kind != CONTROL_KIND_UNLOCKED {
-                return Err(WriteErrorCode::ContractViolation);
-            }
-            let identity = decode_slot_identity(&response_body)?;
-            if identity.slot() != slot || identity.unlock_state() != SignerState::Unlocked {
-                return Err(WriteErrorCode::ContractViolation);
-            }
-            Ok(SlotControlResponse::Unlocked(identity))
-        }
-    }
 }
 
 /// Send one v2 slot-tagged `Lock` frame for the explicit `slot`.

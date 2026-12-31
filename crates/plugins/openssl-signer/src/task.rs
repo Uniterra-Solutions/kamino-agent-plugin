@@ -9,9 +9,10 @@ use uniclaviger_kernel::machine;
 
 use crate::control::PassphraseBytes;
 use crate::key_store::{
-    EphemeralEventKey, KeyFileSnapshot, UnlockedEvmKey, UnlockedKey, generate_ephemeral_event_key,
-    inspect_key_file, probe_secp256k1, random_event_account_handle, unlock_evm_key_file,
-    unlock_key_file, verify_evm_digest_bytes, verify_message_bytes,
+    EphemeralEventKey, KeyFileSnapshot, UnlockedEvmKey, UnlockedKey, decrypt_ed25519_key,
+    decrypt_evm_key, generate_ephemeral_event_key, inspect_key_file, install_unlocked_evm_key,
+    install_unlocked_key, probe_secp256k1, random_event_account_handle, read_key_file,
+    verify_evm_digest_bytes, verify_message_bytes,
 };
 
 machine! {
@@ -82,6 +83,306 @@ machine! {
             Requested { Inspected, Rejected }
             Inspecting { Start }
         }
+    }
+}
+
+machine! {
+    /// UnlockPrimary operation: unlock the encrypted Ed25519/Solana key slot
+    /// through key-file inspection, decryption and identity verification.
+    /// Every other cell is an explicit reject returning `None`.
+    pub unlock_primary_flow {
+        initial: Requested;
+        states { Requested, Reading, Decrypting, VerifyingIdentity, Installing }
+        terminal { Unlocked, Rejected }
+        events {
+            Start, Read, ReadRejected, Decrypted, DecryptRejected,
+            IdentityMatched, IdentityRejected, Installed
+        }
+        open {}
+        transitions {
+            Requested { Start => Reading }
+            Reading {
+                Read => Decrypting,
+                ReadRejected => Rejected,
+            }
+            Decrypting {
+                Decrypted => VerifyingIdentity,
+                DecryptRejected => Rejected,
+            }
+            VerifyingIdentity {
+                IdentityMatched => Installing,
+                IdentityRejected => Rejected,
+            }
+            Installing { Installed => Unlocked }
+        }
+        reject {
+            Requested {
+                Read, ReadRejected, Decrypted, DecryptRejected,
+                IdentityMatched, IdentityRejected, Installed,
+            }
+            Reading {
+                Start, Decrypted, DecryptRejected,
+                IdentityMatched, IdentityRejected, Installed,
+            }
+            Decrypting {
+                Start, Read, ReadRejected,
+                IdentityMatched, IdentityRejected, Installed,
+            }
+            VerifyingIdentity {
+                Start, Read, ReadRejected,
+                Decrypted, DecryptRejected, Installed,
+            }
+            Installing {
+                Start, Read, ReadRejected, Decrypted, DecryptRejected,
+                IdentityMatched, IdentityRejected,
+            }
+        }
+    }
+}
+
+machine! {
+    /// UnlockSecondary operation: unlock the encrypted secp256k1/EVM key slot
+    /// through key-file inspection, decryption and identity verification.
+    /// Every other cell is an explicit reject returning `None`.
+    pub unlock_secondary_flow {
+        initial: Requested;
+        states { Requested, Reading, Decrypting, VerifyingIdentity, Installing }
+        terminal { Unlocked, Rejected }
+        events {
+            Start, Read, ReadRejected, Decrypted, DecryptRejected,
+            IdentityMatched, IdentityRejected, Installed
+        }
+        open {}
+        transitions {
+            Requested { Start => Reading }
+            Reading {
+                Read => Decrypting,
+                ReadRejected => Rejected,
+            }
+            Decrypting {
+                Decrypted => VerifyingIdentity,
+                DecryptRejected => Rejected,
+            }
+            VerifyingIdentity {
+                IdentityMatched => Installing,
+                IdentityRejected => Rejected,
+            }
+            Installing { Installed => Unlocked }
+        }
+        reject {
+            Requested {
+                Read, ReadRejected, Decrypted, DecryptRejected,
+                IdentityMatched, IdentityRejected, Installed,
+            }
+            Reading {
+                Start, Decrypted, DecryptRejected,
+                IdentityMatched, IdentityRejected, Installed,
+            }
+            Decrypting {
+                Start, Read, ReadRejected,
+                IdentityMatched, IdentityRejected, Installed,
+            }
+            VerifyingIdentity {
+                Start, Read, ReadRejected,
+                Decrypted, DecryptRejected, Installed,
+            }
+            Installing {
+                Start, Read, ReadRejected, Decrypted, DecryptRejected,
+                IdentityMatched, IdentityRejected,
+            }
+        }
+    }
+}
+
+/// Typed answer of the single `UnlockPrimary` operation.
+pub enum UnlockPrimaryOutcome {
+    Unlocked(UnlockedKey),
+    Rejected(WriteErrorCode),
+}
+
+impl UnlockPrimaryOutcome {
+    pub fn terminal_state(&self) -> unlock_primary_flow::State {
+        match self {
+            Self::Unlocked(_) => unlock_primary_flow::State::Unlocked,
+            Self::Rejected(_) => unlock_primary_flow::State::Rejected,
+        }
+    }
+
+    pub fn into_result(self) -> Result<UnlockedKey, WriteErrorCode> {
+        match self {
+            Self::Unlocked(key) => Ok(key),
+            Self::Rejected(code) => Err(code),
+        }
+    }
+}
+
+/// The single public `UnlockPrimary` operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct UnlockPrimaryTask;
+
+impl UnlockPrimaryTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn unlock(
+        &self,
+        path: &Path,
+        expected_public_key: &SignerPublicKey,
+        passphrase: &mut PassphraseBytes,
+    ) -> UnlockPrimaryOutcome {
+        let mut state = unlock_primary_flow::State::Requested;
+        state = state
+            .step(unlock_primary_flow::Event::Start)
+            .expect("unlock_primary_flow accepts Start from Requested");
+        let (pem, snapshot) = match read_key_file(path) {
+            Ok(value) => {
+                state = state
+                    .step(unlock_primary_flow::Event::Read)
+                    .expect("unlock_primary_flow accepts Read from Reading");
+                value
+            }
+            Err(code) => {
+                passphrase.zeroize_now();
+                let terminal = state
+                    .step(unlock_primary_flow::Event::ReadRejected)
+                    .expect("unlock_primary_flow declares ReadRejected");
+                debug_assert_eq!(terminal, unlock_primary_flow::State::Rejected);
+                return UnlockPrimaryOutcome::Rejected(code);
+            }
+        };
+        let decrypted = decrypt_ed25519_key(&pem, passphrase.as_bytes());
+        // The passphrase is zeroized on every path immediately after OpenSSL decryption.
+        passphrase.zeroize_now();
+        let (key, public_key) = match decrypted {
+            Ok(value) => {
+                state = state
+                    .step(unlock_primary_flow::Event::Decrypted)
+                    .expect("unlock_primary_flow accepts Decrypted from Decrypting");
+                value
+            }
+            Err(code) => {
+                let terminal = state
+                    .step(unlock_primary_flow::Event::DecryptRejected)
+                    .expect("unlock_primary_flow declares DecryptRejected");
+                debug_assert_eq!(terminal, unlock_primary_flow::State::Rejected);
+                return UnlockPrimaryOutcome::Rejected(code);
+            }
+        };
+        if public_key != *expected_public_key {
+            // Drop the decrypted key immediately and stay locked.
+            drop(key);
+            let terminal = state
+                .step(unlock_primary_flow::Event::IdentityRejected)
+                .expect("unlock_primary_flow declares IdentityRejected");
+            debug_assert_eq!(terminal, unlock_primary_flow::State::Rejected);
+            return UnlockPrimaryOutcome::Rejected(WriteErrorCode::SignerIdentityMismatch);
+        }
+        state = state
+            .step(unlock_primary_flow::Event::IdentityMatched)
+            .expect("unlock_primary_flow accepts IdentityMatched");
+        let unlocked = install_unlocked_key(key, public_key, snapshot);
+        let terminal = state
+            .step(unlock_primary_flow::Event::Installed)
+            .expect("unlock_primary_flow declares Installed");
+        debug_assert_eq!(terminal, unlock_primary_flow::State::Unlocked);
+        UnlockPrimaryOutcome::Unlocked(unlocked)
+    }
+}
+
+/// Typed answer of the single `UnlockSecondary` operation.
+pub enum UnlockSecondaryOutcome {
+    Unlocked(UnlockedEvmKey),
+    Rejected(WriteErrorCode),
+}
+
+impl UnlockSecondaryOutcome {
+    pub fn terminal_state(&self) -> unlock_secondary_flow::State {
+        match self {
+            Self::Unlocked(_) => unlock_secondary_flow::State::Unlocked,
+            Self::Rejected(_) => unlock_secondary_flow::State::Rejected,
+        }
+    }
+
+    pub fn into_result(self) -> Result<UnlockedEvmKey, WriteErrorCode> {
+        match self {
+            Self::Unlocked(key) => Ok(key),
+            Self::Rejected(code) => Err(code),
+        }
+    }
+}
+
+/// The single public `UnlockSecondary` operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct UnlockSecondaryTask;
+
+impl UnlockSecondaryTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn unlock(
+        &self,
+        path: &Path,
+        expected_public_key: &EvmPublicKey,
+        expected_address: &EvmAddress,
+        passphrase: &mut PassphraseBytes,
+    ) -> UnlockSecondaryOutcome {
+        let mut state = unlock_secondary_flow::State::Requested;
+        state = state
+            .step(unlock_secondary_flow::Event::Start)
+            .expect("unlock_secondary_flow accepts Start from Requested");
+        let (pem, snapshot) = match read_key_file(path) {
+            Ok(value) => {
+                state = state
+                    .step(unlock_secondary_flow::Event::Read)
+                    .expect("unlock_secondary_flow accepts Read from Reading");
+                value
+            }
+            Err(code) => {
+                passphrase.zeroize_now();
+                let terminal = state
+                    .step(unlock_secondary_flow::Event::ReadRejected)
+                    .expect("unlock_secondary_flow declares ReadRejected");
+                debug_assert_eq!(terminal, unlock_secondary_flow::State::Rejected);
+                return UnlockSecondaryOutcome::Rejected(code);
+            }
+        };
+        let decrypted = decrypt_evm_key(&pem, passphrase.as_bytes());
+        // The passphrase is zeroized on every path immediately after OpenSSL decryption.
+        passphrase.zeroize_now();
+        let (key, public_key, address) = match decrypted {
+            Ok(value) => {
+                state = state
+                    .step(unlock_secondary_flow::Event::Decrypted)
+                    .expect("unlock_secondary_flow accepts Decrypted from Decrypting");
+                value
+            }
+            Err(code) => {
+                let terminal = state
+                    .step(unlock_secondary_flow::Event::DecryptRejected)
+                    .expect("unlock_secondary_flow declares DecryptRejected");
+                debug_assert_eq!(terminal, unlock_secondary_flow::State::Rejected);
+                return UnlockSecondaryOutcome::Rejected(code);
+            }
+        };
+        if public_key != *expected_public_key || address != *expected_address {
+            drop(key);
+            let terminal = state
+                .step(unlock_secondary_flow::Event::IdentityRejected)
+                .expect("unlock_secondary_flow declares IdentityRejected");
+            debug_assert_eq!(terminal, unlock_secondary_flow::State::Rejected);
+            return UnlockSecondaryOutcome::Rejected(WriteErrorCode::SignerIdentityMismatch);
+        }
+        state = state
+            .step(unlock_secondary_flow::Event::IdentityMatched)
+            .expect("unlock_secondary_flow accepts IdentityMatched");
+        let unlocked = install_unlocked_evm_key(key, public_key, address, snapshot);
+        let terminal = state
+            .step(unlock_secondary_flow::Event::Installed)
+            .expect("unlock_secondary_flow declares Installed");
+        debug_assert_eq!(terminal, unlock_secondary_flow::State::Unlocked);
+        UnlockSecondaryOutcome::Unlocked(unlocked)
     }
 }
 
@@ -410,17 +711,6 @@ fn harden_process_actual() -> Result<(), WriteErrorCode> {
     Err(WriteErrorCode::SignerUnavailable)
 }
 
-pub(crate) fn unlock_key_task(
-    path: &Path,
-    expected_public_key: &SignerPublicKey,
-    passphrase: &mut PassphraseBytes,
-) -> Result<UnlockedKey, WriteErrorCode> {
-    let result = unlock_key_file(path, expected_public_key, passphrase.as_bytes());
-    // The passphrase is zeroized on every path immediately after OpenSSL decryption.
-    passphrase.zeroize_now();
-    result
-}
-
 pub(crate) fn sign_message_task(
     key: &UnlockedKey,
     message: &[u8],
@@ -434,23 +724,6 @@ pub(crate) fn verify_message_task(
     signature: &SignatureBytes,
 ) -> Result<(), WriteErrorCode> {
     verify_message_bytes(public_key, message, signature)
-}
-
-pub(crate) fn unlock_evm_key_task(
-    path: &Path,
-    expected_public_key: &EvmPublicKey,
-    expected_address: &EvmAddress,
-    passphrase: &mut PassphraseBytes,
-) -> Result<UnlockedEvmKey, WriteErrorCode> {
-    let result = unlock_evm_key_file(
-        path,
-        expected_public_key,
-        expected_address,
-        passphrase.as_bytes(),
-    );
-    // The passphrase is zeroized on every path immediately after OpenSSL decryption.
-    passphrase.zeroize_now();
-    result
 }
 
 pub(crate) fn sign_evm_digest_task(

@@ -304,24 +304,25 @@ impl fmt::Debug for UnlockedKey {
     }
 }
 
-pub(crate) fn unlock_key_file(
-    path: &Path,
-    expected_public_key: &SignerPublicKey,
+pub(crate) fn decrypt_ed25519_key(
+    pem: &[u8],
     passphrase: &[u8],
-) -> Result<UnlockedKey, WriteErrorCode> {
-    let (pem, snapshot) = read_key_file(path)?;
-    let key = decrypt_private_key(&pem, passphrase)?;
+) -> Result<(PKey<Private>, SignerPublicKey), WriteErrorCode> {
+    let key = decrypt_private_key(pem, passphrase)?;
     let public_key = derive_public_key(&key)?;
-    if public_key != *expected_public_key {
-        // Drop the decrypted key immediately and stay locked.
-        drop(key);
-        return Err(WriteErrorCode::SignerIdentityMismatch);
-    }
-    Ok(UnlockedKey {
+    Ok((key, public_key))
+}
+
+pub(crate) fn install_unlocked_key(
+    key: PKey<Private>,
+    public_key: SignerPublicKey,
+    snapshot: KeyFileSnapshot,
+) -> UnlockedKey {
+    UnlockedKey {
         key,
         public_key,
         snapshot,
-    })
+    }
 }
 
 /// Verify one Ed25519 signature over the complete message bytes.
@@ -905,14 +906,11 @@ impl fmt::Debug for UnlockedEvmKey {
     }
 }
 
-pub(crate) fn unlock_evm_key_file(
-    path: &Path,
-    expected_public_key: &EvmPublicKey,
-    expected_address: &EvmAddress,
+pub(crate) fn decrypt_evm_key(
+    pem: &[u8],
     passphrase: &[u8],
-) -> Result<UnlockedEvmKey, WriteErrorCode> {
-    let (pem, snapshot) = read_key_file(path)?;
-    let pkey = decrypt_private_key(&pem, passphrase)?;
+) -> Result<(EcKey<Private>, EvmPublicKey, EvmAddress), WriteErrorCode> {
+    let pkey = decrypt_private_key(pem, passphrase)?;
     if pkey.id() != Id::EC {
         drop(pkey);
         return Err(WriteErrorCode::KeyUnreadable);
@@ -920,16 +918,21 @@ pub(crate) fn unlock_evm_key_file(
     let ec_key: EcKey<Private> = pkey.ec_key().map_err(|_| WriteErrorCode::KeyUnreadable)?;
     drop(pkey);
     let (public_key, address) = derive_evm_identity(&ec_key)?;
-    if public_key != *expected_public_key || address != *expected_address {
-        drop(ec_key);
-        return Err(WriteErrorCode::SignerIdentityMismatch);
-    }
-    Ok(UnlockedEvmKey {
-        key: ec_key,
+    Ok((ec_key, public_key, address))
+}
+
+pub(crate) fn install_unlocked_evm_key(
+    key: EcKey<Private>,
+    public_key: EvmPublicKey,
+    address: EvmAddress,
+    snapshot: KeyFileSnapshot,
+) -> UnlockedEvmKey {
+    UnlockedEvmKey {
+        key,
         public_key,
         address,
         snapshot,
-    })
+    }
 }
 
 pub(crate) fn verify_evm_digest_bytes(

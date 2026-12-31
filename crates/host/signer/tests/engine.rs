@@ -14,7 +14,8 @@ use uniclaviger_data::signer::{
 };
 use uniclaviger_data::write::{MessageDigest, WriteErrorCode};
 use uniclaviger_host_signer::{
-    LockReason, SignerEngine, SignerHostConfig, serve_flow, signer_unlock_flow,
+    LockReason, SignerEngine, SignerHostConfig, UnlockInput, UnlockOutcome, UnlockTask, serve_flow,
+    signer_unlock_flow, unlock_flow,
 };
 use uniclaviger_kernel::validate_machine;
 use uniclaviger_openssl_signer::{PassphraseBytes, verify_evm_digest, verify_message};
@@ -39,6 +40,51 @@ fn request(message: &[u8]) -> SignMessageRequest {
 
 fn pass(value: &[u8]) -> PassphraseBytes {
     PassphraseBytes::from_bytes(value).unwrap()
+}
+
+fn unlock_legacy(
+    engine: &mut SignerEngine,
+    passphrase: PassphraseBytes,
+    now_ms: u64,
+) -> uniclaviger_openssl_signer::ControlResponse {
+    match UnlockTask::new().unlock(
+        engine,
+        UnlockInput {
+            slot: SignerKeySlot::SolanaEd25519,
+            passphrase,
+            now_ms,
+        },
+    ) {
+        UnlockOutcome::Unlocked(_) => uniclaviger_openssl_signer::ControlResponse::Unlocked,
+        UnlockOutcome::Rejected(code) => {
+            uniclaviger_openssl_signer::ControlResponse::Error(code)
+        }
+        UnlockOutcome::Unavailable => panic!("legacy Solana slot is always available"),
+    }
+}
+
+fn unlock_for_slot(
+    engine: &mut SignerEngine,
+    slot: SignerKeySlot,
+    passphrase: PassphraseBytes,
+    now_ms: u64,
+) -> Result<uniclaviger_openssl_signer::ControlResponse, SignerProtocolError> {
+    match UnlockTask::new().unlock(
+        engine,
+        UnlockInput {
+            slot,
+            passphrase,
+            now_ms,
+        },
+    ) {
+        UnlockOutcome::Unlocked(_) => {
+            Ok(uniclaviger_openssl_signer::ControlResponse::Unlocked)
+        }
+        UnlockOutcome::Rejected(code) => {
+            Ok(uniclaviger_openssl_signer::ControlResponse::Error(code))
+        }
+        UnlockOutcome::Unavailable => Err(SignerProtocolError::UnsupportedCapability),
+    }
 }
 
 #[test]
@@ -93,6 +139,40 @@ fn unlock_machine_declares_every_cell() {
         serve_flow::State::ReleasingFailed.step(serve_flow::Event::ReleasedAll),
         Some(serve_flow::State::Failed)
     );
+    assert_eq!(validate_machine(&unlock_flow::SPEC), Ok(()));
+    assert!(unlock_flow::SPEC.open.is_empty());
+    assert_eq!(
+        unlock_flow::State::Requested.step(unlock_flow::Event::Start),
+        Some(unlock_flow::State::VerifyingKey)
+    );
+    assert_eq!(
+        unlock_flow::State::Requested.step(unlock_flow::Event::CooldownEffective),
+        Some(unlock_flow::State::Rejected)
+    );
+    assert_eq!(
+        unlock_flow::State::Requested.step(unlock_flow::Event::SlotUnavailable),
+        Some(unlock_flow::State::Unavailable)
+    );
+    assert_eq!(
+        unlock_flow::State::Requested.step(unlock_flow::Event::KeyVerified),
+        None
+    );
+    assert_eq!(
+        unlock_flow::State::VerifyingKey.step(unlock_flow::Event::KeyVerified),
+        Some(unlock_flow::State::Installing)
+    );
+    assert_eq!(
+        unlock_flow::State::VerifyingKey.step(unlock_flow::Event::KeyRejected),
+        Some(unlock_flow::State::Rejected)
+    );
+    assert_eq!(
+        unlock_flow::State::Installing.step(unlock_flow::Event::Installed),
+        Some(unlock_flow::State::Unlocked)
+    );
+    assert_eq!(
+        unlock_flow::State::Unlocked.step(unlock_flow::Event::Installed),
+        None
+    );
 }
 
 #[test]
@@ -119,7 +199,7 @@ fn unlock_sign_idle_timeout_and_explicit_lock() {
 
     // Wrong passphrase keeps the signer locked and counts the failure.
     assert_eq!(
-        engine.unlock(pass(b"wrong"), 10),
+        unlock_legacy(&mut engine, pass(b"wrong"), 10),
         uniclaviger_openssl_signer::ControlResponse::Error(WriteErrorCode::WrongPassphrase)
     );
     assert!(engine.is_locked());
@@ -128,7 +208,7 @@ fn unlock_sign_idle_timeout_and_explicit_lock() {
 
     // Correct unlock at t=10s; idle deadline starts at unlock.
     assert_eq!(
-        engine.unlock(pass(passphrase), 10_000),
+        unlock_legacy(&mut engine, pass(passphrase), 10_000),
         uniclaviger_openssl_signer::ControlResponse::Unlocked
     );
     assert_eq!(engine.state(), signer_unlock_flow::State::Unlocked);
@@ -186,7 +266,7 @@ fn unlock_sign_idle_timeout_and_explicit_lock() {
 
     // Unlock without a successful sign times out from unlock time.
     assert_eq!(
-        engine.unlock(pass(passphrase), 500_000),
+        unlock_legacy(&mut engine, pass(passphrase), 500_000),
         uniclaviger_openssl_signer::ControlResponse::Unlocked
     );
     assert_eq!(engine.idle_deadline_ms(), Some(800_000));
@@ -195,7 +275,7 @@ fn unlock_sign_idle_timeout_and_explicit_lock() {
 
     // Explicit lock clears cache immediately.
     assert_eq!(
-        engine.unlock(pass(passphrase), 900_000),
+        unlock_legacy(&mut engine, pass(passphrase), 900_000),
         uniclaviger_openssl_signer::ControlResponse::Unlocked
     );
     assert_eq!(
@@ -234,7 +314,7 @@ fn failed_unlock_count_cooldown_and_no_reunlock_bypass() {
     for attempt in 0u32..3 {
         let now = u64::from(attempt) * 1_000;
         assert_eq!(
-            engine.unlock(pass(b"wrong"), now),
+            unlock_legacy(&mut engine, pass(b"wrong"), now),
             uniclaviger_openssl_signer::ControlResponse::Error(WriteErrorCode::WrongPassphrase)
         );
         assert_eq!(engine.failed_unlock_attempts(), attempt + 1);
@@ -242,13 +322,13 @@ fn failed_unlock_count_cooldown_and_no_reunlock_bypass() {
     assert_eq!(engine.cooldown_until_ms(), Some(32_000));
     // Even the correct passphrase is rejected during cooldown without decrypting.
     assert_eq!(
-        engine.unlock(pass(passphrase), 31_999),
+        unlock_legacy(&mut engine, pass(passphrase), 31_999),
         uniclaviger_openssl_signer::ControlResponse::Error(WriteErrorCode::TooManyUnlockAttempts)
     );
     assert!(engine.is_locked());
     // After cooldown expires a correct unlock succeeds and resets counters.
     assert_eq!(
-        engine.unlock(pass(passphrase), 32_000),
+        unlock_legacy(&mut engine, pass(passphrase), 32_000),
         uniclaviger_openssl_signer::ControlResponse::Unlocked
     );
     assert_eq!(engine.failed_unlock_attempts(), 0);
@@ -257,7 +337,7 @@ fn failed_unlock_count_cooldown_and_no_reunlock_bypass() {
     let unlocked_at = engine.unlocked_at_ms();
     // Unlock while already unlocked has no key-replacement or timer-reset side effect.
     assert_eq!(
-        engine.unlock(pass(b"anything-else"), 40_000),
+        unlock_legacy(&mut engine, pass(b"anything-else"), 40_000),
         uniclaviger_openssl_signer::ControlResponse::Unlocked
     );
     assert_eq!(engine.idle_deadline_ms(), deadline);
@@ -279,7 +359,7 @@ fn key_file_change_and_public_key_mismatch_lock_the_cache() {
     let cfg = config(dir.path(), &key_path, key.public_key.clone(), 300);
     let mut engine = SignerEngine::new(cfg, 0).unwrap();
     assert_eq!(
-        engine.unlock(pass(original), 0),
+        unlock_legacy(&mut engine, pass(original), 0),
         uniclaviger_openssl_signer::ControlResponse::Unlocked
     );
 
@@ -292,11 +372,11 @@ fn key_file_change_and_public_key_mismatch_lock_the_cache() {
         SignerResponse::Error(WriteErrorCode::SignerLocked)
     );
     assert_eq!(
-        engine.unlock(pass(original), 3_000),
+        unlock_legacy(&mut engine, pass(original), 3_000),
         uniclaviger_openssl_signer::ControlResponse::Error(WriteErrorCode::WrongPassphrase)
     );
     assert_eq!(
-        engine.unlock(pass(rotated), 4_000),
+        unlock_legacy(&mut engine, pass(rotated), 4_000),
         uniclaviger_openssl_signer::ControlResponse::Unlocked
     );
 
@@ -310,7 +390,7 @@ fn key_file_change_and_public_key_mismatch_lock_the_cache() {
     let mismatch_cfg = config(dir.path(), &key_path, other.public_key.clone(), 300);
     let mut mismatch_engine = SignerEngine::new(mismatch_cfg, 0).unwrap();
     assert_eq!(
-        mismatch_engine.unlock(pass(rotated), 0),
+        unlock_legacy(&mut mismatch_engine, pass(rotated), 0),
         uniclaviger_openssl_signer::ControlResponse::Error(WriteErrorCode::SignerIdentityMismatch)
     );
     assert!(mismatch_engine.is_locked());
@@ -486,7 +566,7 @@ fn dual_slot_separation_unlock_signing_binding_and_audit() {
         SignerResponseV2::Error(SignerProtocolError::SignerLocked)
     );
     assert_eq!(
-        engine.unlock(pass(sol_pass), 10_000),
+        unlock_legacy(&mut engine, pass(sol_pass), 10_000),
         uniclaviger_openssl_signer::ControlResponse::Unlocked
     );
     assert_eq!(
@@ -496,7 +576,7 @@ fn dual_slot_separation_unlock_signing_binding_and_audit() {
 
     // Wrong EVM passphrase only increments the EVM failure counter.
     assert_eq!(
-        engine.unlock_slot(SignerKeySlot::EvmEcdsa, pass(b"wrong evm pass"), 30_000),
+        unlock_for_slot(&mut engine, SignerKeySlot::EvmEcdsa, pass(b"wrong evm pass"), 30_000),
         Ok(uniclaviger_openssl_signer::ControlResponse::Error(
             WriteErrorCode::WrongPassphrase
         ))
@@ -510,7 +590,7 @@ fn dual_slot_separation_unlock_signing_binding_and_audit() {
         Some(0)
     );
     assert_eq!(
-        engine.unlock_slot(SignerKeySlot::EvmEcdsa, pass(evm_pass), 40_000),
+        unlock_for_slot(&mut engine, SignerKeySlot::EvmEcdsa, pass(evm_pass), 40_000),
         Ok(uniclaviger_openssl_signer::ControlResponse::Unlocked)
     );
 
@@ -721,7 +801,7 @@ fn dual_slot_independent_timeout_keychange_cooldown_and_missing_slot() {
     // Two wrong EVM passphrases trigger only the EVM cooldown.
     for now in [0u64, 1_000] {
         assert_eq!(
-            engine.unlock_slot(SignerKeySlot::EvmEcdsa, pass(b"wrong"), now),
+            unlock_for_slot(&mut engine, SignerKeySlot::EvmEcdsa, pass(b"wrong"), now),
             Ok(uniclaviger_openssl_signer::ControlResponse::Error(
                 WriteErrorCode::WrongPassphrase
             ))
@@ -736,7 +816,7 @@ fn dual_slot_independent_timeout_keychange_cooldown_and_missing_slot() {
         Some(31_000)
     );
     assert_eq!(
-        engine.unlock(pass(sol_pass), 1_000),
+        unlock_legacy(&mut engine, pass(sol_pass), 1_000),
         uniclaviger_openssl_signer::ControlResponse::Unlocked
     );
     assert_eq!(
@@ -749,7 +829,7 @@ fn dual_slot_independent_timeout_keychange_cooldown_and_missing_slot() {
     );
     // Even the correct EVM passphrase is refused during EVM cooldown.
     assert_eq!(
-        engine.unlock_slot(SignerKeySlot::EvmEcdsa, pass(evm_pass), 2_000),
+        unlock_for_slot(&mut engine, SignerKeySlot::EvmEcdsa, pass(evm_pass), 2_000),
         Ok(uniclaviger_openssl_signer::ControlResponse::Error(
             WriteErrorCode::TooManyUnlockAttempts
         ))
@@ -762,7 +842,7 @@ fn dual_slot_independent_timeout_keychange_cooldown_and_missing_slot() {
         SignerState::Unlocked
     );
     assert_eq!(
-        engine.unlock_slot(SignerKeySlot::EvmEcdsa, pass(evm_pass), 31_000),
+        unlock_for_slot(&mut engine, SignerKeySlot::EvmEcdsa, pass(evm_pass), 31_000),
         Ok(uniclaviger_openssl_signer::ControlResponse::Unlocked)
     );
     assert_eq!(
@@ -797,7 +877,7 @@ fn dual_slot_independent_timeout_keychange_cooldown_and_missing_slot() {
             && event.detail() == "key_file_changed"
     }));
     assert_eq!(
-        engine.unlock_slot(SignerKeySlot::EvmEcdsa, pass(rotated_evm_pass), 32_000),
+        unlock_for_slot(&mut engine, SignerKeySlot::EvmEcdsa, pass(rotated_evm_pass), 32_000),
         Ok(uniclaviger_openssl_signer::ControlResponse::Unlocked)
     );
     assert_eq!(
@@ -867,7 +947,7 @@ fn dual_slot_independent_timeout_keychange_cooldown_and_missing_slot() {
         Err(SignerProtocolError::UnsupportedCapability)
     );
     assert_eq!(
-        legacy_engine.unlock_slot(SignerKeySlot::EvmEcdsa, pass(b"anything"), 0),
+        unlock_for_slot(&mut legacy_engine, SignerKeySlot::EvmEcdsa, pass(b"anything"), 0),
         Err(SignerProtocolError::UnsupportedCapability)
     );
     assert!(legacy_engine.is_locked());
@@ -883,7 +963,7 @@ fn dual_slot_independent_timeout_keychange_cooldown_and_missing_slot() {
         SignerResponseV2::Error(SignerProtocolError::UnsupportedCapability)
     );
     assert_eq!(
-        legacy_engine.unlock_slot(SignerKeySlot::SolanaEd25519, pass(sol_pass), 10_000),
+        unlock_for_slot(&mut legacy_engine, SignerKeySlot::SolanaEd25519, pass(sol_pass), 10_000),
         Ok(uniclaviger_openssl_signer::ControlResponse::Unlocked)
     );
     assert_eq!(
@@ -950,6 +1030,11 @@ fn signer_runtime_now_has_a_single_monotonic_entry() {
     assert!(server.contains("struct SignerServeSession {"));
     assert!(server.contains("struct ServiceResourceStack {"));
     assert!(!server.contains("struct SocketCleanup"));
+    assert!(server.contains("pub fn unlock_command("));
+    assert!(!server.contains("pub fn unlock_slot_command("));
+    assert!(!server.contains("fn unlock_slot_command("));
+    assert!(!server.contains("engine.unlock("));
+    assert!(!server.contains("read_passphrase_from_fd"));
     let engine = files
         .iter()
         .find(|(name, _)| name == "engine.rs")
@@ -957,6 +1042,40 @@ fn signer_runtime_now_has_a_single_monotonic_entry() {
         .expect("engine source present");
     assert!(!engine.contains("Instant::"));
     assert!(!engine.contains("SystemTime"));
+    assert!(engine.contains("pub unlock_flow {"));
+    assert!(engine.contains("pub struct UnlockTask;"));
+    assert!(!engine.contains("pub fn unlock(&mut self"));
+    assert!(!engine.contains("pub fn unlock_slot("));
+    let host_internal = files
+        .iter()
+        .find(|(name, _)| name == "host_internal.rs")
+        .map(|(_, text)| text)
+        .expect("host_internal source present");
+    assert!(!host_internal.contains("read_passphrase_from_fd"));
+    assert!(!host_internal.contains("read_passphrase_from_tty"));
+    let workspace_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let openssl_src = workspace_root.join("crates/plugins/openssl-signer/src");
+    let openssl_lib = std::fs::read_to_string(openssl_src.join("lib.rs")).unwrap();
+    assert!(!openssl_lib.contains("pub fn unlock_key("));
+    assert!(!openssl_lib.contains("pub fn unlock_evm_key("));
+    let openssl_task = std::fs::read_to_string(openssl_src.join("task.rs")).unwrap();
+    assert!(openssl_task.contains("pub unlock_primary_flow {"));
+    assert!(openssl_task.contains("pub unlock_secondary_flow {"));
+    assert!(openssl_task.contains("pub struct UnlockPrimaryTask;"));
+    assert!(openssl_task.contains("pub struct UnlockSecondaryTask;"));
+    assert!(!openssl_task.contains("unlock_key_task"));
+    assert!(!openssl_task.contains("unlock_evm_key_task"));
+    let openssl_control = std::fs::read_to_string(openssl_src.join("control.rs")).unwrap();
+    assert!(openssl_control.contains("pub request_unlock_flow {"));
+    assert!(openssl_control.contains("pub struct RequestUnlockTask;"));
+    assert!(openssl_control.contains("fn read_passphrase_from_fd("));
+    assert!(openssl_control.contains("fn read_passphrase_from_tty("));
 }
 
 #[test]
