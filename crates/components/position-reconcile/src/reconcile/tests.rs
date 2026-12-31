@@ -10,7 +10,7 @@ use super::{
 };
 use serde_json::Value;
 use uniclaviger_data::contracts::{
-    FieldRequirement, FieldRequirementStatus, ProcessResult, ReconciledPositions,
+    AttributedDataset, FieldRequirement, FieldRequirementStatus, ProcessResult, ReconciledPositions,
 };
 use uniclaviger_data::positions::{FieldCatalog, FieldContract, SourceMap};
 use uniclaviger_data::shapes::*;
@@ -73,6 +73,11 @@ fn reconcile(dataset: &Dataset) -> ReconciledPositions {
 fn reconcile_task(dataset: Dataset) -> ProcessResult<ReconciledPositions> {
     let (catalog, map) = fixtures_catalogs();
     super::reconcile_task(dataset, catalog, map)
+}
+
+fn attribute_dataset(dataset: &Dataset) -> AttributedDataset {
+    let (catalog, map) = fixtures_catalogs();
+    super::ReconcileTask::attribute_dataset(dataset.clone(), &catalog, &map)
 }
 
 fn validate_field_catalog() -> Vec<Issue> {
@@ -2395,15 +2400,15 @@ fn pending_fields_do_not_false_conflict_and_same_name_different_mint_stays_separ
         "same name/symbol different mint lines stay separate"
     );
 
-    let attributed = super::attribute_query_dataset(&dataset, &field_catalog());
+    let attributed = attribute_dataset(&dataset);
     assert!(
         attributed.conflicts.is_empty(),
-        "query projection pending/different-line facts never false-conflict"
+        "single attribution semantics: pending/different-line facts never false-conflict"
     );
 }
 
 #[test]
-fn query_projection_normalizes_keys_and_preserves_query_ordering_and_foreign_issues() {
+fn query_projection_normalizes_keys_and_uses_full_reconcile_ordering_and_issues() {
     let wallet_a = address(WALLET_A);
     let wallet_b = address(WALLET_B);
     let target = target_for(&wallet_a, Network::MainnetBeta);
@@ -2492,23 +2497,47 @@ fn query_projection_normalizes_keys_and_preserves_query_ordering_and_foreign_iss
         },
     ];
 
-    let attributed = super::attribute_query_dataset(&dataset, &field_catalog());
-    assert_eq!(attributed.issues.len(), 2);
-    assert_eq!(attributed.issues[0].code, IssueCode::PriceUnavailable);
+    let attributed = attribute_dataset(&dataset);
+    let price_issue = attributed
+        .issues
+        .iter()
+        .find(|issue| issue.code == IssueCode::PriceUnavailable)
+        .expect("incoming rekeyed issue is preserved");
     assert_eq!(
-        attributed.issues[0].affected,
+        price_issue.affected,
         vec![
             AffectedItem::Position(multiply.clone()),
             AffectedItem::Field(FieldId::new("multiply.net_value")),
         ],
-        "query projection keeps incoming issue order and canonicalizes position keys"
+        "single semantics canonicalizes position keys instead of keeping incoming issue order"
     );
-    assert_eq!(attributed.issues[1].code, IssueCode::ContractViolation);
-    assert_eq!(attributed.foreign_issues.len(), 1);
-    assert_eq!(attributed.foreign_issues[0].code, IssueCode::OwnerMismatch);
-    assert_eq!(
-        attributed.foreign_issues[0].affected,
-        vec![AffectedItem::Position(foreign)]
+    assert!(
+        attributed
+            .issues
+            .iter()
+            .any(|issue| issue.code == IssueCode::ContractViolation),
+        "global incoming issue is preserved"
+    );
+    assert!(
+        attributed
+            .issues
+            .iter()
+            .any(|issue| issue.code == IssueCode::ConflictingObservation),
+        "full reconcile maps the merged conflict into a gap issue"
+    );
+    assert!(
+        !attributed
+            .issues
+            .iter()
+            .any(|issue| issue.code == IssueCode::OwnerMismatch),
+        "foreign observations are silently filtered without OwnerMismatch issues"
+    );
+    assert!(
+        attributed.issues.windows(2).all(|pair| {
+            serde_json::to_string(&pair[0]).unwrap_or_default()
+                <= serde_json::to_string(&pair[1]).unwrap_or_default()
+        }),
+        "issues follow the single sorted/deduplicated reconcile ordering"
     );
 
     assert!(
@@ -2518,22 +2547,29 @@ fn query_projection_normalizes_keys_and_preserves_query_ordering_and_foreign_iss
             .all(|observation| observation.key != lending),
         "cross-kind obligation keys canonicalize to the highest kind"
     );
+    assert!(
+        attributed
+            .observations
+            .iter()
+            .all(|observation| observation.key != foreign),
+        "foreign observations are silently filtered by the single semantics"
+    );
     assert_eq!(
         attributed
             .observations
             .iter()
-            .map(|observation| helper_query_observation_sort_key(observation))
+            .map(|observation| serde_json::to_string(observation).unwrap_or_default())
             .collect::<Vec<_>>(),
         {
             let mut keys: Vec<_> = attributed
                 .observations
                 .iter()
-                .map(helper_query_observation_sort_key)
+                .map(|observation| serde_json::to_string(observation).unwrap_or_default())
                 .collect();
             keys.sort();
             keys
         },
-        "query projection returns input observations in the query ordering"
+        "observations are ordered by the full-object observation sort key"
     );
     assert!(
         attributed
@@ -2546,33 +2582,26 @@ fn query_projection_normalizes_keys_and_preserves_query_ordering_and_foreign_iss
     );
     assert_eq!(
         attributed.conflicts.len(),
-        2,
-        "the incoming conflict and the detected conflict for the same disagreeing values are both preserved"
+        1,
+        "the duplicate incoming conflict and the detected conflict for the same canonical pair merge into one"
     );
-    let detected = attributed
-        .conflicts
+    let merged_conflict = &attributed.conflicts[0];
+    assert_eq!(merged_conflict.key, multiply);
+    assert_eq!(
+        merged_conflict.field,
+        FieldId::new("borrowing.deposit_quantity")
+    );
+    assert_eq!(merged_conflict.first.key, multiply);
+    assert_eq!(merged_conflict.second.key, multiply);
+    let origins: Vec<SourceOrigin> = [&merged_conflict.first, &merged_conflict.second]
         .iter()
-        .find(|conflict| {
-            conflict
-                .reason
-                .contains("disagree for the same key and line/field")
-        })
-        .expect("query projection detects the disagreeing merged observations");
-    assert_eq!(detected.key, multiply);
-    assert_eq!(detected.first.key, multiply);
-    assert_eq!(detected.second.key, multiply);
-    assert_eq!(detected.first.source.origin, SourceOrigin::KlendProgram);
-    assert_eq!(detected.second.source.origin, SourceOrigin::PortfolioApi);
-    assert!(detected.reason.contains("klend_program:klend:a"));
-    assert!(detected.reason.contains("portfolio_api:portfolio:b"));
-    let incoming = attributed
-        .conflicts
-        .iter()
-        .find(|conflict| conflict.reason == "sources disagree")
-        .expect("incoming conflict is preserved");
-    assert_eq!(incoming.key, multiply);
-    assert_eq!(incoming.first.key, multiply);
-    assert_eq!(incoming.second.key, multiply);
+        .map(|observation| observation.source.origin)
+        .collect();
+    assert!(
+        origins.contains(&SourceOrigin::KlendProgram)
+            && origins.contains(&SourceOrigin::PortfolioApi),
+        "both conflicting observations and sources stay preserved"
+    );
 }
 
 #[test]
@@ -2638,7 +2667,7 @@ fn query_projection_merges_equal_observations_with_stable_sources_and_order() {
         klend.clone(),
         different_value.clone(),
     ];
-    let attributed = super::attribute_query_dataset(&dataset, &field_catalog());
+    let attributed = attribute_dataset(&dataset);
     assert_eq!(
         attributed.observations.len(),
         3,
@@ -2663,19 +2692,19 @@ fn query_projection_merges_equal_observations_with_stable_sources_and_order() {
     let sort_keys: Vec<_> = attributed
         .observations
         .iter()
-        .map(helper_query_observation_sort_key)
+        .map(|observation| serde_json::to_string(observation).unwrap_or_default())
         .collect();
     let mut sorted = sort_keys.clone();
     sorted.sort();
     assert_eq!(
         sort_keys, sorted,
-        "merge result keeps the named query observation ordering"
+        "merge result keeps the single full-object observation ordering"
     );
 
     let mut reversed = dataset;
     reversed.observations.reverse();
     assert_eq!(
-        super::attribute_query_dataset(&reversed, &field_catalog()),
+        attribute_dataset(&reversed),
         attributed,
         "same-value merge is independent of input order"
     );
@@ -2703,43 +2732,15 @@ fn query_projection_merges_equal_observations_with_stable_sources_and_order() {
     assert_eq!(
         conflict.first.source.origin,
         SourceOrigin::KlendProgram,
-        "conflict pair order follows the named query observation ordering"
+        "conflict pair order follows the canonical full-object ordering"
     );
     assert_eq!(conflict.second.source.origin, SourceOrigin::MetricsApi);
     assert!(conflict.reason.contains("klend_program:klend:a"));
     assert!(conflict.reason.contains("metrics_api:metrics:c"));
 }
 
-fn helper_query_observation_sort_key(
-    observation: &Observation,
-) -> (String, String, String, String, String, i64) {
-    (
-        observation.field.0.clone(),
-        observation
-            .line
-            .as_ref()
-            .map(|line| line.direction.as_str().to_string())
-            .unwrap_or_default(),
-        observation
-            .line
-            .as_ref()
-            .map(|line| line.mint.0.clone())
-            .unwrap_or_default(),
-        observation
-            .line
-            .as_ref()
-            .and_then(|line| line.reserve.as_ref())
-            .map(|reserve| reserve.0.clone())
-            .unwrap_or_default(),
-        observation.source.locator.clone(),
-        observation.observed_at.as_millis(),
-    )
-}
-
 #[test]
-fn query_projection_answers_field_and_group_applicability_separately_from_gaps() {
-    use uniclaviger_data::contracts::FieldApplicabilityStatus;
-
+fn single_semantics_answers_field_and_group_applicability_with_catalog_gaps() {
     let wallet_a = address(WALLET_A);
     let target = target_for(&wallet_a, Network::MainnetBeta);
     let lending = obligation_key(&wallet_a, EquityKind::Lending, "market-1", "obligation-1");
@@ -2828,43 +2829,24 @@ fn query_projection_answers_field_and_group_applicability_separately_from_gaps()
         retryable: true,
     }];
 
-    let attributed = super::attribute_query_dataset(&dataset, &field_catalog());
-    assert_eq!(
-        attributed.issues.len(),
-        1,
-        "catalog applicability facts must not be folded into query gap issues: {:?}",
-        attributed.issues
-    );
+    let attributed = attribute_dataset(&dataset);
+    let codes: Vec<IssueCode> = attributed.issues.iter().map(|issue| issue.code).collect();
     assert!(
-        !attributed
-            .issues
-            .iter()
-            .any(|issue| issue.code == IssueCode::UnmappedField
-                || issue.code == IssueCode::PendingVerification)
+        codes.contains(&IssueCode::StaleData)
+            && codes.contains(&IssueCode::UnmappedField)
+            && codes.contains(&IssueCode::PendingVerification)
+            && codes.contains(&IssueCode::UnknownProduct),
+        "catalog/issue problems are part of the single reconcile issue set: {codes:?}"
     );
-
-    let status_for = |field: &str| {
-        attributed
-            .field_applicability
-            .observation_fields
-            .iter()
-            .find(|fact| fact.field.as_str() == field)
-            .map(|fact| fact.status.clone())
-            .expect("observation field applicability fact")
-    };
-    assert_eq!(
-        status_for("borrowing.deposit_quantity"),
-        FieldApplicabilityStatus::Mapped
-    );
-    match status_for("earn.total_earned") {
-        FieldApplicabilityStatus::Pending { reason } => {
-            assert!(!reason.trim().is_empty())
-        }
-        other => panic!("pending catalog field must answer Pending, got {other:?}"),
-    }
-    assert_eq!(
-        status_for("borrowing.unmapped_column"),
-        FieldApplicabilityStatus::Unmapped
+    let unknown_issue = attributed
+        .issues
+        .iter()
+        .find(|issue| issue.code == IssueCode::UnknownProduct)
+        .expect("unknown product issue");
+    assert!(
+        unknown_issue.reason.contains("unrecognized product equity"),
+        "query consumes the full reconcile UnknownProduct wording: {}",
+        unknown_issue.reason
     );
 
     let positions = &attributed.field_applicability.positions;
@@ -2884,7 +2866,6 @@ fn query_projection_answers_field_and_group_applicability_separately_from_gaps()
             .contains(&FieldId::new("borrowing.unmapped_column"))
     );
     assert_eq!(lending_fact.accounts, vec![AccountId::new("obligation-1")]);
-    assert!(!lending_fact.unknown_product);
 
     let ticket_fact = positions
         .iter()
@@ -2893,15 +2874,13 @@ fn query_projection_answers_field_and_group_applicability_separately_from_gaps()
     assert_eq!(ticket_fact.group, PageGroup::WithdrawTickets);
     assert_eq!(
         ticket_fact.accounts,
-        vec![AccountId::new("ticket-1")],
-        "query projection keeps the query-specific withdraw-ticket account applicability"
+        vec![
+            AccountId::new("ticket-1"),
+            AccountId::new("reserve-1"),
+            AccountId::new("vault-1"),
+        ],
+        "single semantics matches withdraw ticket accounts against ticket, reserve and vault"
     );
-    let unknown_fact = positions
-        .iter()
-        .find(|fact| fact.key == unknown)
-        .expect("unknown product applicability");
-    assert_eq!(unknown_fact.group, PageGroup::Supplemental);
-    assert!(unknown_fact.unknown_product);
 
     let groups = &attributed.field_applicability.groups;
     assert_eq!(groups.len(), 9);
@@ -2930,8 +2909,6 @@ fn query_projection_answers_field_and_group_applicability_separately_from_gaps()
             .group_breaking_issue_codes
             .contains(&IssueCode::UnmappedField)
     );
-    // The pending observation is still kept on the attributed dataset; query
-    // sealing projects its field applicability status into the existing gap.
     assert!(
         attributed
             .observations
@@ -2941,30 +2918,28 @@ fn query_projection_answers_field_and_group_applicability_separately_from_gaps()
 }
 
 #[test]
-fn reconcile_attribution_flow_is_closed_and_rejects_illegal_events() {
-    use super::reconcile_attribution_flow::{Event, State};
+fn attribution_projection_uses_closed_reconcile_flow_and_rejects_illegal_events() {
+    use super::reconcile_flow::{Event, State};
     assert_eq!(
-        uniclaviger_kernel::validate_machine(&super::reconcile_attribution_flow::SPEC),
+        uniclaviger_kernel::validate_machine(&super::reconcile_flow::SPEC),
         Ok(())
     );
-    assert!(super::reconcile_attribution_flow::SPEC.open.is_empty());
+    assert!(super::reconcile_flow::SPEC.open.is_empty());
+    assert_eq!(State::Receive.step(Event::Received), Some(State::Attribute));
     assert_eq!(
-        State::Requested.step(Event::Start),
-        Some(State::Attributing)
-    );
-    assert_eq!(
-        State::Attributing.step(Event::AttributedAnswer),
-        Some(State::Attributed)
+        State::Attribute.step(Event::Attributed),
+        Some(State::Deduplicate)
     );
     for (state, event) in [
-        (State::Requested, Event::AttributedAnswer),
-        (State::Attributing, Event::Start),
-        (State::Attributed, Event::Start),
-        (State::Attributed, Event::AttributedAnswer),
+        (State::Receive, Event::Attributed),
+        (State::Attribute, Event::Received),
+        (State::Deduplicate, Event::Mapped),
+        (State::Reconciled, Event::Received),
+        (State::ReconciledWithGaps, Event::Attributed),
     ] {
         assert!(
             state.step(event).is_none(),
-            "closed reconcile_attribution_flow must reject {state:?}/{event:?}"
+            "closed reconcile_flow must reject {state:?}/{event:?}"
         );
     }
 }

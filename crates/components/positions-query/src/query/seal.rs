@@ -14,9 +14,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use uniclaviger_data::contracts::{
-    AttributedDataset, EvidenceOutcome, ExternalEvidence, FieldApplicabilityStatus,
-    MissingRequiredField, PageGroupApplicability, PositionFieldApplicability, SealRequest,
-    StopReason,
+    AttributedDataset, EvidenceOutcome, ExternalEvidence, MissingRequiredField,
+    PageGroupApplicability, PositionFieldApplicability, SealRequest, StopReason,
 };
 use uniclaviger_data::positions::JSON_SCHEMA_VERSION;
 use uniclaviger_data::shapes::*;
@@ -350,102 +349,22 @@ pub(super) fn issue_for_evidence_outcome(
     })
 }
 
-/// Map a missing observation reason to a gap. `NotApplicable` is not a gap:
-/// it is the proven statement that the source does not define the field.
-pub(super) fn issue_for_missing_value(
-    key: &PositionKey,
-    field: &FieldId,
-    value: &ObservationValue,
-) -> Option<Issue> {
-    let affected = vec![
-        AffectedItem::Position(key.clone()),
-        AffectedItem::Field(field.clone()),
-    ];
-    match value {
-        ObservationValue::Decimal(_) | ObservationValue::Boolean(_) | ObservationValue::Text(_) => {
-            None
-        }
-        ObservationValue::Null => Some(Issue {
-            code: IssueCode::UnmappedField,
-            affected,
-            reason: format!("source returned null for required field {}", field.as_str()),
-            next_step: "retry the source read or confirm the field mapping".to_string(),
-            retryable: true,
-        }),
-        ObservationValue::Missing(reason) => {
-            let (code, retryable, description) = match reason {
-                MissingReason::SourceNull => {
-                    (IssueCode::UnmappedField, true, "source field is null")
-                }
-                MissingReason::FieldAbsent => (
-                    IssueCode::UnmappedField,
-                    true,
-                    "source omitted the expected field",
-                ),
-                MissingReason::NotApplicable => return None,
-                MissingReason::Unavailable => (
-                    IssueCode::UnmappedField,
-                    true,
-                    "source field is unavailable",
-                ),
-                MissingReason::PendingVerification => (
-                    IssueCode::PendingVerification,
-                    false,
-                    "frontend definition is pending verification",
-                ),
-                MissingReason::Stale => (
-                    IssueCode::StaleData,
-                    true,
-                    "source data is known to be stale",
-                ),
-                MissingReason::PriceUnavailable => (
-                    IssueCode::PriceUnavailable,
-                    true,
-                    "price conversion is unavailable",
-                ),
-                MissingReason::RateUnavailable => (
-                    IssueCode::RateUnavailable,
-                    true,
-                    "rate or exchange conversion is unavailable",
-                ),
-                MissingReason::StreamHeld => (
-                    IssueCode::StreamHeld,
-                    true,
-                    "withdraw-ticket stream is held",
-                ),
-                MissingReason::Unsupported => (
-                    IssueCode::UnmappedField,
-                    false,
-                    "source does not support the field",
-                ),
-                MissingReason::UnknownPeriod => (
-                    IssueCode::PeriodUnknown,
-                    true,
-                    "observation period is unknown",
-                ),
-                MissingReason::NotComputed => (
-                    IssueCode::UnmappedField,
-                    true,
-                    "source did not compute the field",
-                ),
-                MissingReason::TruncatedHistory => (
-                    IssueCode::PnlTruncated,
-                    true,
-                    "history is truncated and cannot be reported as full period",
-                ),
-            };
-            Some(Issue {
-                code,
-                affected,
-                reason: format!("{description} (field {})", field.as_str()),
-                next_step: if retryable {
-                    "retry the query or supplement the missing field".to_string()
-                } else {
-                    "resolve the pending verification or source support".to_string()
-                },
-                retryable,
-            })
-        }
+/// Report gap for one required field still absent after collection and field
+/// supplementation. Observation-level missing/catalog issues come from the
+/// single reconcile semantics and are not re-mapped here.
+fn missing_required_field_issue(key: &PositionKey, field: &FieldId) -> Issue {
+    Issue {
+        code: IssueCode::UnmappedField,
+        affected: vec![
+            AffectedItem::Position(key.clone()),
+            AffectedItem::Field(field.clone()),
+        ],
+        reason: format!(
+            "source omitted the expected field (field {})",
+            field.as_str()
+        ),
+        next_step: "retry the query or supplement the missing field".to_string(),
+        retryable: true,
     }
 }
 
@@ -558,17 +477,12 @@ fn require_position_fact<'a>(
 }
 
 fn validate_evidence(dataset: &AttributedDataset) -> Result<(), SafeError> {
-    for issue in dataset
-        .issues
-        .iter()
-        .chain(dataset.foreign_issues.iter())
-        .chain(
-            dataset
-                .sections
-                .iter()
-                .filter_map(|section| section.issue.as_ref()),
-        )
-    {
+    for issue in dataset.issues.iter().chain(
+        dataset
+            .sections
+            .iter()
+            .filter_map(|section| section.issue.as_ref()),
+    ) {
         for affected in &issue.affected {
             if let AffectedItem::Position(key) = affected {
                 require_position_fact(dataset, key)?;
@@ -596,13 +510,10 @@ fn reduce(
         push_issue(&mut issues, issue.clone());
     }
     for missing in missing_fields {
-        if let Some(issue) = issue_for_missing_value(
-            &missing.key,
-            &missing.field,
-            &ObservationValue::Missing(MissingReason::FieldAbsent),
-        ) {
-            push_issue(&mut issues, issue);
-        }
+        push_issue(
+            &mut issues,
+            missing_required_field_issue(&missing.key, &missing.field),
+        );
     }
 
     let global_outage = dataset.issues.iter().any(|issue| {
@@ -881,11 +792,7 @@ fn reduce(
         }
     }
 
-    // ---- attributed observations, conflicts and missing values ----------
-    for issue in &dataset.foreign_issues {
-        push_issue(&mut issues, issue.clone());
-    }
-
+    // ---- attributed observations and conflicts --------------------------
     let attributed_observations: Vec<Observation> = dataset.observations.clone();
 
     let mut known_observations = 0usize;
@@ -896,92 +803,10 @@ fn reduce(
         ) {
             known_observations += 1;
         }
-        if let Some(issue) =
-            issue_for_missing_value(&observation.key, &observation.field, &observation.value)
-        {
-            push_issue(&mut issues, issue);
-        }
-        // Consume the reconcile-owned field catalog applicability answer and
-        // project it into the existing query gap classes without re-judging
-        // the catalog mapping here.
-        let field_status = dataset
-            .field_applicability
-            .observation_fields
-            .iter()
-            .find(|fact| fact.key == observation.key && fact.field == observation.field)
-            .map(|fact| &fact.status)
-            .ok_or_else(|| {
-                evidence_error(
-                    "reconcile evidence is missing observation field applicability for a reported observation",
-                )
-            })?;
-        match field_status {
-            FieldApplicabilityStatus::Unmapped => push_issue(
-                &mut issues,
-                Issue {
-                    code: IssueCode::UnmappedField,
-                    affected: vec![
-                        AffectedItem::Position(observation.key.clone()),
-                        AffectedItem::Field(observation.field.clone()),
-                    ],
-                    reason: format!(
-                        "observation field {} is not mapped in the page field catalog",
-                        observation.field.as_str()
-                    ),
-                    next_step: "verify the page field mapping before accepting the value"
-                        .to_string(),
-                    retryable: false,
-                },
-            ),
-            FieldApplicabilityStatus::Pending { reason } => push_issue(
-                &mut issues,
-                Issue {
-                    code: IssueCode::PendingVerification,
-                    affected: vec![
-                        AffectedItem::Position(observation.key.clone()),
-                        AffectedItem::Field(observation.field.clone()),
-                    ],
-                    reason: reason.clone(),
-                    next_step:
-                        "verify the field definition against a dated de-identified frontend sample"
-                            .to_string(),
-                    retryable: false,
-                },
-            ),
-            FieldApplicabilityStatus::Mapped => {}
-        }
-        let position_fact = require_position_fact(dataset, &observation.key)?;
-        if position_fact.unknown_product {
-            push_issue(
-                &mut issues,
-                Issue {
-                    code: IssueCode::UnknownProduct,
-                    affected: vec![AffectedItem::Position(observation.key.clone())],
-                    reason: "source returned an unrecognized product".to_string(),
-                    next_step: "keep the safe product identifier and map the product".to_string(),
-                    retryable: true,
-                },
-            );
-        }
+        let _ = require_position_fact(dataset, &observation.key)?;
     }
 
     let conflicts: Vec<ConflictingObservation> = dataset.conflicts.clone();
-    for conflict in &conflicts {
-        push_issue(
-            &mut issues,
-            Issue {
-                code: IssueCode::ConflictingObservation,
-                affected: vec![
-                    AffectedItem::Position(conflict.key.clone()),
-                    AffectedItem::Field(conflict.field.clone()),
-                ],
-                reason: "two sources disagree for the same key and field; both are preserved"
-                    .to_string(),
-                next_step: "review the conflicting observations".to_string(),
-                retryable: false,
-            },
-        );
-    }
 
     let conflict_known = conflicts.iter().any(|conflict| {
         [&conflict.first, &conflict.second]

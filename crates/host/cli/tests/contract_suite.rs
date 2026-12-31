@@ -1538,12 +1538,19 @@ fn host_query_attribution_uses_reconcile_owner_and_seal_has_no_duplicate_ownersh
     let host_source =
         fs::read_to_string(root.join("crates/host/cli/src/host/mod.rs")).expect("read host mod");
     assert!(
-        host_source.contains("ReconcileTask::attribute_dataset(dataset, field_catalog)"),
-        "Host query wiring must invoke the ReconcilePositions attribution operation with the Host catalog"
+        host_source
+            .contains("ReconcileTask::attribute_dataset(dataset, field_catalog, source_map)"),
+        "Host query wiring must invoke the ReconcilePositions single-semantics attribution operation with the Host catalog and source map"
     );
     assert!(
-        host_source.contains(".reconcile_positions(dataset.clone(), &self.config.field_catalog)"),
-        "Host must forward the injected field catalog without re-judging conflicts"
+        host_source.contains(".reconcile_positions(")
+            && host_source.contains("&self.config.field_catalog,")
+            && host_source.contains("&self.config.source_map,"),
+        "Host must forward the injected field catalog and source map without re-judging conflicts or applicability"
+    );
+    assert!(
+        host_source.contains("source_map: loaded_source_map()"),
+        "HostConfig must load the SourceMap through the store static adapter"
     );
     assert!(
         host_source.contains("QueryTaskInput::AcceptReconciled("),
@@ -1588,7 +1595,9 @@ fn host_query_attribution_uses_reconcile_owner_and_seal_has_no_duplicate_ownersh
             .expect("read reconcile mod");
     for required in [
         "fn attributed(",
-        "fn attribute_query_dataset(",
+        "fn attributed_observations(",
+        "fn attributed_issues(",
+        "fn build_attributed_dataset(",
         "fn collect_obligation_kinds(",
         "fn canonical_key(",
         "fn rekey_issue(",
@@ -1596,9 +1605,31 @@ fn host_query_attribution_uses_reconcile_owner_and_seal_has_no_duplicate_ownersh
     ] {
         assert!(
             reconcile_source.contains(required),
-            "position-reconcile must own attribution/identity logic: {required}"
+            "position-reconcile must own single-semantics attribution/identity logic: {required}"
         );
     }
+    for forbidden in [
+        "attribute_query_dataset(",
+        "reconcile_attribution_flow",
+        "merge_query_observations(",
+        "query_observation_sort_key(",
+        "query_conflict_sort_key(",
+        "query_field_applicability(",
+        "query_position_accounts(",
+        "query_unknown_product(",
+    ] {
+        assert!(
+            !reconcile_source.contains(forbidden),
+            "query-only projection difference must be retired: {forbidden}"
+        );
+    }
+    let lib_source =
+        fs::read_to_string(root.join("crates/components/position-reconcile/src/lib.rs"))
+            .expect("read reconcile lib");
+    assert!(
+        !lib_source.contains("attribute_query_dataset"),
+        "retired query attribution helper must not remain in doctests"
+    );
     let task_contract =
         fs::read_to_string(root.join("crates/components/task-contract/src/contracts.rs"))
             .expect("read task-contract declarations");
@@ -1685,7 +1716,6 @@ fn query_key_normalization_uses_reconcile_owner_and_seal_has_no_input_duplicates
     .expect("read reconcile requirements");
     for required in [
         "fn normalize_dataset_keys(",
-        "fn merge_query_observations(",
         "fn merge_record_observations(",
         "fn detect_conflicts_in_record(",
         "fn detect_record_conflicts(",
@@ -1694,31 +1724,37 @@ fn query_key_normalization_uses_reconcile_owner_and_seal_has_no_input_duplicates
         "fn merge_equal_observations(",
         "fn source_sort_key(",
         "fn observation_meta_sort_key(",
-        "fn query_observation_sort_key(",
-        "fn query_conflict_sort_key(",
-        "merged.sort_by_key(query_observation_sort_key);",
-        "conflicts.extend(detect_conflicts_in_record(",
-        "conflicts.sort_by_key(query_conflict_sort_key);",
+        "fn observation_sort_key(",
+        "fn conflict_identity(",
+        "fn build_attributed_dataset(",
+        "fn position_accounts(",
+        "fn canonical_conflict(",
     ] {
         assert!(
             reconcile_mod.contains(required),
-            "position-reconcile query projection must own key normalization, same-value merge and conflict detection: {required}"
+            "position-reconcile must own the single key normalization, merge, conflict canonicalization and attribution derivation: {required}"
         );
     }
     for required in [
         "normalize_dataset_keys(",
         "merge_record_observations(",
         "detect_record_conflicts(",
+        "build_attributed_dataset(",
+        "pub fn attribute_dataset(",
+        "self.attributed_dataset = Some(attributed_dataset);",
+        "conflicts.extend(detected_conflicts);",
+        "conflicts.sort_by(|a, b| {",
+        "conflicts.dedup_by(|a, b| conflict_identity(a) == conflict_identity(b));",
     ] {
         assert!(
             reconcile_session.contains(required),
-            "full reconciliation must share the single key-normalization and same-value merge operations: {required}"
+            "full reconciliation and the attribution answer must share the single pipeline operations: {required}"
         );
     }
-    for required in ["let observations = merge_query_observations(normalized.observations);"] {
+    for forbidden in ["AttributionSession", "reconcile_attribution_flow"] {
         assert!(
-            reconcile_mod.contains(required),
-            "query attribution projection must consume the single reconcile same-value merge operation: {required}"
+            !reconcile_session.contains(forbidden) && !reconcile_mod.contains(forbidden),
+            "legacy query attribution projection path must be deleted: {forbidden}"
         );
     }
     let seal_source =
@@ -1735,6 +1771,14 @@ fn query_key_normalization_uses_reconcile_owner_and_seal_has_no_input_duplicates
         "fn observation_meta_sort_key(",
         "by_line_field",
         "partitions",
+        "fn issue_for_missing_value(",
+        "foreign_issues",
+        "observation_fields",
+        "unknown_product",
+        "FieldApplicabilityStatus",
+        "two sources disagree for the same key and field",
+        "source returned an unrecognized product",
+        "not mapped in the page field catalog",
     ] {
         assert!(
             !seal_source.contains(forbidden),
@@ -1783,6 +1827,7 @@ fn query_key_normalization_uses_reconcile_owner_and_seal_has_no_input_duplicates
         "fn position_subject_sort_key(",
         "fn push_issue(",
         "fn require_position_fact",
+        "fn missing_required_field_issue(",
     ] {
         assert!(
             seal_source.contains(required),
@@ -1841,19 +1886,21 @@ fn query_key_normalization_uses_reconcile_owner_and_seal_has_no_input_duplicates
         );
     }
     for required in [
-        "fn query_field_applicability(",
-        "fn query_position_accounts(",
-        "fn query_unknown_product(",
+        "fn build_attributed_dataset(",
+        "fn position_accounts(",
         "fn default_group_for_section(",
         "fn group_for_key(",
         "fn group_for_section(",
+        "fn sections_for_group(",
+        "fn obligation_group(",
         "fn group_label(",
         "fn breaks_group_count(",
         "const GROUP_BREAKING_ISSUE_CODES:",
         "FieldApplicabilityStatus",
         "field_applicability_status(",
         "AttributedFieldApplicability {",
-        "field_applicability,",
+        "field_applicability: AttributedFieldApplicability {",
+        "sections: sections_for_group(group, source_map),",
     ] {
         assert!(
             reconcile_mod.contains(required),
@@ -1874,7 +1921,6 @@ fn query_key_normalization_uses_reconcile_owner_and_seal_has_no_input_duplicates
         .expect("read data contracts");
     for required in [
         "pub enum FieldApplicabilityStatus",
-        "pub struct ObservationFieldApplicability",
         "pub struct PositionFieldApplicability",
         "pub struct PageGroupApplicability",
         "pub struct AttributedFieldApplicability",
@@ -1885,12 +1931,26 @@ fn query_key_normalization_uses_reconcile_owner_and_seal_has_no_input_duplicates
             "data shared must carry reconcile field applicability facts: {required}"
         );
     }
+    for forbidden in [
+        "pub struct ObservationFieldApplicability",
+        "pub foreign_issues:",
+        "pub observation_fields:",
+        "pub unknown_product:",
+    ] {
+        assert!(
+            !data_contracts.contains(forbidden),
+            "retired query-projection shape field must be removed: {forbidden}"
+        );
+    }
     let query_session =
         fs::read_to_string(root.join("crates/components/positions-query/src/query/session.rs"))
             .expect("read query session");
     assert!(
-        !query_session.contains("FieldCatalog") && !query_session.contains("field_catalog"),
-        "query component must not keep a second injected field catalog path outside reconcile"
+        !query_session.contains("FieldCatalog")
+            && !query_session.contains("field_catalog")
+            && !query_session.contains("SourceMap")
+            && !query_session.contains("source_map"),
+        "query component must not keep a second injected field catalog or source map path outside reconcile"
     );
 }
 

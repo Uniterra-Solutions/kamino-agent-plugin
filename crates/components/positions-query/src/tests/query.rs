@@ -33,36 +33,76 @@ fn field_catalog() -> FieldCatalog {
 
 fn attributed_for_fixture(dataset: &Dataset) -> AttributedDataset {
     let target = &dataset.target;
-    let mut candidate_observations = Vec::new();
-    let mut foreign_issues = Vec::new();
-    for observation in &dataset.observations {
-        if observation.key.network == target.scope.network
-            && observation.key.wallet == target.wallet
-        {
-            candidate_observations.push(observation.clone());
-        } else {
-            foreign_issues.push(Issue {
-                code: IssueCode::OwnerMismatch,
-                affected: vec![AffectedItem::Position(observation.key.clone())],
-                reason:
-                    "observation belongs to a different network or wallet than the frozen target"
-                        .to_string(),
-                next_step: "discard the unrelated observation and re-query the frozen target"
-                    .to_string(),
-                retryable: false,
-            });
+    let attributed =
+        |key: &PositionKey| key.network == target.scope.network && key.wallet == target.wallet;
+
+    let mut issues: Vec<Issue> = dataset
+        .issues
+        .iter()
+        .chain(
+            dataset
+                .sections
+                .iter()
+                .filter_map(|section| section.issue.as_ref()),
+        )
+        .filter(|issue| {
+            let mut has_position = false;
+            let mut keeps_target = false;
+            for affected in &issue.affected {
+                if let AffectedItem::Position(key) = affected {
+                    has_position = true;
+                    if attributed(key) {
+                        keeps_target = true;
+                    }
+                }
+            }
+            !has_position || keeps_target
+        })
+        .cloned()
+        .collect();
+
+    let mut candidates = Vec::new();
+    for (index, observation) in dataset.observations.iter().enumerate() {
+        if attributed(&observation.key) {
+            candidates.push((index, observation.clone()));
         }
     }
+    let mut offset = dataset.observations.len();
     for conflict in &dataset.conflicts {
         for observation in [&conflict.first, &conflict.second] {
-            if observation.key.network == target.scope.network
-                && observation.key.wallet == target.wallet
-                && !candidate_observations.contains(observation)
-            {
-                candidate_observations.push(observation.clone());
+            if attributed(&observation.key) && !dataset.observations.contains(observation) {
+                candidates.push((offset, observation.clone()));
+                offset += 1;
             }
         }
     }
+
+    let mut raw_missing_keys: BTreeSet<PositionKey> = BTreeSet::new();
+    let mut observations: Vec<Observation> = Vec::new();
+    for (index, mut observation) in candidates {
+        if !fixture_has_unique_key(&observation.key) {
+            let synthetic = fixture_raw_key_for(&observation, index);
+            issues.push(Issue {
+                code: IssueCode::MissingUniqueKey,
+                affected: vec![AffectedItem::Position(synthetic.clone())],
+                reason: format!(
+                    "observation from {}:{} at raw row {} lacks a unique key; preserved by source and row position without matching by name or amount",
+                    fixture_source_origin_key(observation.source.origin),
+                    observation.source.locator,
+                    index
+                ),
+                next_step: "retry with a source row that carries its unique account/product identifier".to_string(),
+                retryable: true,
+            });
+            raw_missing_keys.insert(synthetic.clone());
+            observation.key = synthetic;
+        }
+        if fixture_is_underlying_borrow(&observation) {
+            continue;
+        }
+        observations.push(observation);
+    }
+
     type Identity = (Network, WalletAddress, String, String);
     let identity = |key: &PositionKey| match &key.subject {
         PositionSubject::Obligation(locator) => Some((
@@ -80,7 +120,7 @@ fn attributed_for_fixture(dataset: &Dataset) -> AttributedDataset {
         _ => 0,
     };
     let mut kinds: BTreeMap<Identity, EquityKind> = BTreeMap::new();
-    for observation in &candidate_observations {
+    for observation in &observations {
         let Some(id) = identity(&observation.key) else {
             continue;
         };
@@ -125,42 +165,44 @@ fn attributed_for_fixture(dataset: &Dataset) -> AttributedDataset {
         rekeyed
     };
     let canonical_pair = |mut conflict: ConflictingObservation| {
-        if serde_json::to_string(&conflict.first).unwrap_or_default()
-            > serde_json::to_string(&conflict.second).unwrap_or_default()
+        if fixture_observation_sort_key(&conflict.first)
+            > fixture_observation_sort_key(&conflict.second)
         {
             std::mem::swap(&mut conflict.first, &mut conflict.second);
         }
         conflict
     };
-    let observations = fixture_merge_query_observations(
-        candidate_observations
-            .into_iter()
-            .map(|mut observation| {
-                observation.key = canonical_key(&observation.key);
-                observation
-            })
-            .collect(),
-    );
-    let issues: Vec<Issue> = dataset.issues.iter().map(rekey_issue).collect();
+    let observations: Vec<Observation> = observations
+        .into_iter()
+        .map(|mut observation| {
+            observation.key = canonical_key(&observation.key);
+            observation
+        })
+        .collect();
+    issues = issues.iter().map(rekey_issue).collect();
     let mut conflicts: Vec<ConflictingObservation> = dataset
         .conflicts
         .iter()
-        .filter(|conflict| {
-            conflict.key.network == target.scope.network && conflict.key.wallet == target.wallet
-        })
+        .filter(|conflict| attributed(&conflict.key))
         .map(|conflict| canonical_pair(rekey_conflict(conflict)))
         .collect();
-    let catalog = field_catalog();
-    let mut by_key: BTreeMap<PositionKey, Vec<Observation>> = BTreeMap::new();
-    for observation in &observations {
-        by_key
+
+    let mut grouped: BTreeMap<PositionKey, Vec<Observation>> = BTreeMap::new();
+    for observation in observations {
+        grouped
             .entry(observation.key.clone())
             .or_default()
-            .push(observation.clone());
+            .push(observation);
     }
-    for (key, record_observations) in &by_key {
-        for (i, first) in record_observations.iter().enumerate() {
-            for second in &record_observations[i + 1..] {
+
+    let catalog = field_catalog();
+    let mut all_issues = issues;
+    let mut record_of_key: BTreeMap<PositionKey, (PageGroup, Vec<Observation>)> = BTreeMap::new();
+    let mut detected_conflicts: Vec<ConflictingObservation> = Vec::new();
+    for (key, record_observations) in grouped {
+        let canonical = fixture_merge_record_observations(record_observations);
+        for (index, first) in canonical.iter().enumerate() {
+            for second in &canonical[index + 1..] {
                 if first.line != second.line || first.field != second.field {
                     continue;
                 }
@@ -181,7 +223,7 @@ fn attributed_for_fixture(dataset: &Dataset) -> AttributedDataset {
                 if pending || !fixture_values_conflict(first, second) {
                     continue;
                 }
-                conflicts.push(ConflictingObservation {
+                detected_conflicts.push(canonical_pair(ConflictingObservation {
                     key: key.clone(),
                     field: first.field.clone(),
                     first: first.clone(),
@@ -193,33 +235,422 @@ fn attributed_for_fixture(dataset: &Dataset) -> AttributedDataset {
                         fixture_source_origin_key(second.source.origin),
                         second.source.locator
                     ),
+                }));
+            }
+        }
+
+        for observation in &canonical {
+            all_issues.extend(fixture_validate_observation_against_catalog(
+                observation,
+                &catalog,
+            ));
+        }
+        if !raw_missing_keys.contains(&key)
+            && (matches!(key.subject, PositionSubject::UnknownProduct(_))
+                || key.kind == EquityKind::Unknown)
+        {
+            all_issues.push(Issue {
+                code: IssueCode::UnknownProduct,
+                affected: vec![AffectedItem::Position(key.clone())],
+                reason: format!(
+                    "unrecognized product equity {}, {} is preserved in supplemental data",
+                    fixture_product_name(&key),
+                    fixture_product_id(&key)
+                ),
+                next_step: "keep the safe name and identifier; verify its frontend grouping and source mapping".to_string(),
+                retryable: true,
+            });
+        }
+        if let PositionSubject::WithdrawTicket(ticket) = &key.subject {
+            let mut unlinked = ticket.reserve.is_none() && ticket.vault.is_none();
+            let mut expired = false;
+            for observation in &canonical {
+                if observation.field == FieldId::new("withdraw_ticket.vault_or_unlinked")
+                    && matches!(&observation.value, ObservationValue::Text(text) if text.eq_ignore_ascii_case("unlinked"))
+                {
+                    unlinked = true;
+                }
+                if observation.field == FieldId::new("withdraw_ticket.invalid_flag")
+                    && matches!(&observation.value, ObservationValue::Boolean(true))
+                {
+                    expired = true;
+                }
+            }
+            if unlinked {
+                all_issues.push(Issue {
+                    code: IssueCode::WithdrawTicketUnlinked,
+                    affected: vec![AffectedItem::Position(key.clone())],
+                    reason: "withdraw ticket has no linked reserve or vault in the source data"
+                        .to_string(),
+                    next_step: "keep the ticket visible with an explicit unlinked marker; do not treat it as absent".to_string(),
+                    retryable: true,
+                });
+            }
+            if expired {
+                all_issues.push(Issue {
+                    code: IssueCode::WithdrawTicketExpired,
+                    affected: vec![AffectedItem::Position(key.clone())],
+                    reason: "source flags the withdraw ticket invalid or expired".to_string(),
+                    next_step: "keep the ticket visible with its invalid/expired flag".to_string(),
+                    retryable: false,
                 });
             }
         }
+        record_of_key.insert(key.clone(), (fixture_group_for_key(&key), canonical));
     }
-    conflicts.sort_by_key(fixture_query_conflict_sort_key);
-    conflicts
-        .dedup_by(|a, b| fixture_query_conflict_sort_key(a) == fixture_query_conflict_sort_key(b));
-    let field_applicability = fixture_query_field_applicability(
-        &observations,
-        &conflicts,
-        &issues,
-        &foreign_issues,
-        &dataset.sections,
-        &field_catalog(),
-    );
+
+    conflicts.extend(detected_conflicts);
+    conflicts.sort_by(|a, b| {
+        fixture_conflict_identity(a)
+            .cmp(&fixture_conflict_identity(b))
+            .then_with(|| a.reason.cmp(&b.reason))
+    });
+    conflicts.dedup_by(|a, b| fixture_conflict_identity(a) == fixture_conflict_identity(b));
+    for conflict in &conflicts {
+        let already_reported = all_issues.iter().any(|issue| {
+            issue.code == IssueCode::ConflictingObservation
+                && issue
+                    .affected
+                    .contains(&AffectedItem::Position(conflict.key.clone()))
+                && issue
+                    .affected
+                    .contains(&AffectedItem::Field(conflict.field.clone()))
+        });
+        if !already_reported {
+            all_issues.push(Issue {
+                code: IssueCode::ConflictingObservation,
+                affected: vec![
+                    AffectedItem::Position(conflict.key.clone()),
+                    AffectedItem::Field(conflict.field.clone()),
+                ],
+                reason: conflict.reason.clone(),
+                next_step: "compare both sources and source times; both observations are preserved for review".to_string(),
+                retryable: false,
+            });
+        }
+    }
+    all_issues.sort_by_key(|issue| serde_json::to_string(issue).unwrap_or_default());
+    all_issues.dedup();
+
+    let mut flat_observations = Vec::new();
+    let mut keys: BTreeSet<PositionKey> = record_of_key.keys().cloned().collect();
+    let mut fields_by_key: BTreeMap<PositionKey, BTreeSet<FieldId>> = BTreeMap::new();
+    for (key, (_, record_observations)) in &record_of_key {
+        let fields = fields_by_key.entry(key.clone()).or_default();
+        for observation in record_observations {
+            fields.insert(observation.field.clone());
+            flat_observations.push(observation.clone());
+        }
+    }
+    flat_observations
+        .sort_by_key(|observation| serde_json::to_string(observation).unwrap_or_default());
+    for conflict in &conflicts {
+        keys.insert(conflict.key.clone());
+        keys.insert(conflict.first.key.clone());
+        keys.insert(conflict.second.key.clone());
+    }
+    for issue in &all_issues {
+        for affected in &issue.affected {
+            if let AffectedItem::Position(key) = affected {
+                keys.insert(key.clone());
+            }
+        }
+    }
+    let positions = keys
+        .into_iter()
+        .map(|key| {
+            let fields = fields_by_key
+                .get(&key)
+                .map(|fields| fields.iter().cloned().collect())
+                .unwrap_or_default();
+            let accounts = match &key.subject {
+                PositionSubject::Obligation(locator) => vec![locator.obligation.clone()],
+                PositionSubject::Vault(locator) => vec![locator.vault.clone()],
+                PositionSubject::Strategy(locator) => vec![locator.strategy.clone()],
+                PositionSubject::Stake(locator) => vec![locator.farm.clone()],
+                PositionSubject::WithdrawTicket(locator) => {
+                    let mut accounts = vec![locator.ticket.clone()];
+                    if let Some(reserve) = &locator.reserve {
+                        accounts.push(reserve.clone());
+                    }
+                    if let Some(vault) = &locator.vault {
+                        accounts.push(vault.clone());
+                    }
+                    accounts
+                }
+                PositionSubject::UnknownProduct(locator) => vec![locator.product_id.clone()],
+            };
+            PositionFieldApplicability {
+                group: fixture_group_for_key(&key),
+                key,
+                fields,
+                accounts,
+            }
+        })
+        .collect();
+    let groups = [
+        PageGroup::Borrowing,
+        PageGroup::Multiply,
+        PageGroup::Leverage,
+        PageGroup::Earn,
+        PageGroup::PrivateCredit,
+        PageGroup::Liquidity,
+        PageGroup::Staking,
+        PageGroup::WithdrawTickets,
+        PageGroup::Supplemental,
+    ]
+    .into_iter()
+    .map(|group| PageGroupApplicability {
+        group,
+        label: fixture_group_label(group).to_string(),
+        sections: PortfolioSection::ALL
+            .iter()
+            .copied()
+            .filter(|section| fixture_group_for_section(*section) == group)
+            .collect(),
+        obligation: matches!(
+            group,
+            PageGroup::Borrowing | PageGroup::Multiply | PageGroup::Leverage
+        ),
+    })
+    .collect();
     AttributedDataset {
         target: target.clone(),
-        observations,
+        observations: flat_observations,
         conflicts,
-        issues,
-        foreign_issues,
-        field_applicability,
+        issues: all_issues,
+        field_applicability: AttributedFieldApplicability {
+            positions,
+            groups,
+            group_breaking_issue_codes: vec![
+                IssueCode::MissingSection,
+                IssueCode::IndexedFalseUnproven,
+                IssueCode::AppliedSlotUnknown,
+                IssueCode::SyncLag,
+                IssueCode::StreamHeld,
+                IssueCode::PaginationInterrupted,
+                IssueCode::DecodeFailure,
+                IssueCode::OwnerMismatch,
+                IssueCode::LayoutUnsupported,
+                IssueCode::MissingConverter,
+                IssueCode::InterestRegression,
+                IssueCode::Overflow,
+                IssueCode::MissingUniqueKey,
+                IssueCode::UnsupportedNetwork,
+                IssueCode::Timeout,
+                IssueCode::LimitReached,
+                IssueCode::DuplicateCursor,
+                IssueCode::SourceRejected,
+                IssueCode::SourceFailed,
+            ],
+        },
         sections: dataset.sections.clone(),
         accounts: dataset.accounts.clone(),
         slot_range: dataset.slot_range,
         observed_at: dataset.observed_at,
     }
+}
+
+fn fixture_has_unique_key(key: &PositionKey) -> bool {
+    match &key.subject {
+        PositionSubject::Obligation(locator) => {
+            !locator.market.0.trim().is_empty() && !locator.obligation.0.trim().is_empty()
+        }
+        PositionSubject::Vault(locator) => !locator.vault.0.trim().is_empty(),
+        PositionSubject::Strategy(locator) => {
+            !locator.strategy.0.trim().is_empty() && !locator.share_mint.0.trim().is_empty()
+        }
+        PositionSubject::Stake(locator) => {
+            !locator.farm.0.trim().is_empty() && !locator.mint.0.trim().is_empty()
+        }
+        PositionSubject::WithdrawTicket(locator) => !locator.ticket.0.trim().is_empty(),
+        PositionSubject::UnknownProduct(locator) => !locator.product_id.0.trim().is_empty(),
+    }
+}
+
+fn fixture_kind_label(kind: EquityKind) -> &'static str {
+    match kind {
+        EquityKind::Lending => "lending",
+        EquityKind::Multiply => "multiply",
+        EquityKind::Leverage => "leverage",
+        EquityKind::Earn => "earn",
+        EquityKind::PrivateCredit => "private_credit",
+        EquityKind::Liquidity => "liquidity",
+        EquityKind::Staking => "staking",
+        EquityKind::WithdrawTicket => "withdraw_ticket",
+        EquityKind::Unknown => "unknown",
+    }
+}
+
+fn fixture_raw_key_for(observation: &Observation, index: usize) -> PositionKey {
+    PositionKey {
+        network: observation.key.network,
+        wallet: observation.key.wallet.clone(),
+        kind: observation.key.kind,
+        subject: PositionSubject::UnknownProduct(UnknownProductLocator {
+            product_name: format!(
+                "raw observation for {}",
+                fixture_kind_label(observation.key.kind)
+            ),
+            product_id: AccountId::new(format!("{}#row{}", observation.source.locator, index)),
+        }),
+    }
+}
+
+fn fixture_is_underlying_borrow(observation: &Observation) -> bool {
+    let is_vault_or_strategy = matches!(
+        observation.key.subject,
+        PositionSubject::Vault(_) | PositionSubject::Strategy(_)
+    );
+    if !is_vault_or_strategy {
+        return false;
+    }
+    let borrow_line = observation
+        .line
+        .as_ref()
+        .is_some_and(|line| line.direction == Direction::Borrow);
+    let borrow_field = observation.field.as_str().starts_with("borrowing.");
+    borrow_line || borrow_field
+}
+
+fn fixture_product_name(key: &PositionKey) -> String {
+    match &key.subject {
+        PositionSubject::UnknownProduct(locator) => locator.product_name.clone(),
+        _ => format!("{} (unspecified)", fixture_kind_label(key.kind)),
+    }
+}
+
+fn fixture_product_id(key: &PositionKey) -> String {
+    match &key.subject {
+        PositionSubject::UnknownProduct(locator) => locator.product_id.as_str().to_string(),
+        _ => "unknown".to_string(),
+    }
+}
+
+fn fixture_observation_sort_key(observation: &Observation) -> String {
+    serde_json::to_string(observation).unwrap_or_default()
+}
+
+fn fixture_conflict_identity(conflict: &ConflictingObservation) -> String {
+    format!(
+        "{}|{}|{}|{}",
+        serde_json::to_string(&conflict.key).unwrap_or_default(),
+        serde_json::to_string(&conflict.field).unwrap_or_default(),
+        fixture_observation_sort_key(&conflict.first),
+        fixture_observation_sort_key(&conflict.second)
+    )
+}
+
+fn fixture_unit_matches_catalog(unit: &Unit, catalog_unit: &str) -> bool {
+    match catalog_unit {
+        "TokenAmount(decimals)" => matches!(unit, Unit::TokenAmount(_)),
+        "Usd" => matches!(unit, Unit::Usd),
+        "Ratio" => matches!(unit, Unit::Ratio),
+        "Percent" => matches!(unit, Unit::Percent),
+        "Count" => matches!(unit, Unit::Count),
+        "Boolean" => matches!(unit, Unit::Boolean),
+        "Text" => matches!(unit, Unit::Text),
+        "Identifier" => matches!(unit, Unit::Identifier),
+        "Slot" => matches!(unit, Unit::Slot),
+        "Timestamp" => matches!(unit, Unit::Timestamp),
+        "UnixMilliseconds" => matches!(unit, Unit::UnixMilliseconds),
+        "PendingVerification" => true,
+        _ => false,
+    }
+}
+
+fn fixture_missing_reason_issue_code(reason: MissingReason) -> Option<IssueCode> {
+    match reason {
+        MissingReason::PriceUnavailable => Some(IssueCode::PriceUnavailable),
+        MissingReason::RateUnavailable => Some(IssueCode::RateUnavailable),
+        MissingReason::Stale => Some(IssueCode::StaleData),
+        MissingReason::StreamHeld => Some(IssueCode::StreamHeld),
+        MissingReason::TruncatedHistory => Some(IssueCode::PnlTruncated),
+        MissingReason::PendingVerification => Some(IssueCode::PendingVerification),
+        MissingReason::UnknownPeriod => Some(IssueCode::PeriodUnknown),
+        MissingReason::SourceNull
+        | MissingReason::FieldAbsent
+        | MissingReason::NotApplicable
+        | MissingReason::Unavailable
+        | MissingReason::Unsupported
+        | MissingReason::NotComputed => None,
+    }
+}
+
+fn fixture_validate_observation_against_catalog(
+    observation: &Observation,
+    catalog: &FieldCatalog,
+) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    let affected = vec![
+        AffectedItem::Position(observation.key.clone()),
+        AffectedItem::Field(observation.field.clone()),
+    ];
+    match catalog
+        .fields
+        .iter()
+        .find(|row| row.id == observation.field.as_str())
+    {
+        None => issues.push(Issue {
+            code: IssueCode::UnmappedField,
+            affected: vec![
+                AffectedItem::Position(observation.key.clone()),
+                AffectedItem::Field(observation.field.clone()),
+            ],
+            reason: format!(
+                "field {} is not present in the page field catalog",
+                observation.field.as_str()
+            ),
+            next_step: "map the field in contracts/positions/field-catalog.json before claiming frontend coverage".to_string(),
+            retryable: false,
+        }),
+        Some(contract) => {
+            if let FieldApplicabilityStatus::Pending { reason } =
+                fixture_field_status(catalog, &observation.field)
+            {
+                issues.push(Issue {
+                    code: IssueCode::PendingVerification,
+                    affected: affected.clone(),
+                    reason,
+                    next_step:
+                        "verify the field definition against a dated de-identified frontend sample"
+                            .to_string(),
+                    retryable: false,
+                });
+            }
+            if !fixture_unit_matches_catalog(&observation.unit, &contract.unit) {
+                issues.push(Issue {
+                    code: IssueCode::ContractViolation,
+                    affected: affected.clone(),
+                    reason: format!(
+                        "field {} observed with unit {:?}, catalog unit is {}",
+                        observation.field.as_str(),
+                        observation.unit,
+                        contract.unit
+                    ),
+                    next_step: "emit the observation with the unit declared by the page catalog"
+                        .to_string(),
+                    retryable: false,
+                });
+            }
+        }
+    }
+    if let ObservationValue::Missing(reason) = &observation.value
+        && let Some(code) = fixture_missing_reason_issue_code(*reason)
+        && !issues.iter().any(|issue| issue.code == code)
+    {
+        issues.push(Issue {
+            code,
+            affected,
+            reason: format!(
+                "field {} is missing at source: {reason:?}",
+                observation.field.as_str()
+            ),
+            next_step: "retry or complete the missing data; do not substitute zero".to_string(),
+            retryable: true,
+        });
+    }
+    issues
 }
 
 fn fixture_group_for_key(key: &PositionKey) -> PageGroup {
@@ -284,128 +715,6 @@ fn fixture_field_status(catalog: &FieldCatalog, field: &FieldId) -> FieldApplica
                 FieldApplicabilityStatus::Mapped
             }
         }
-    }
-}
-
-fn fixture_query_field_applicability(
-    observations: &[Observation],
-    conflicts: &[ConflictingObservation],
-    issues: &[Issue],
-    foreign_issues: &[Issue],
-    sections: &[SectionEvidence],
-    catalog: &FieldCatalog,
-) -> AttributedFieldApplicability {
-    let mut keys: BTreeSet<PositionKey> = BTreeSet::new();
-    let mut fields_by_key: BTreeMap<PositionKey, BTreeSet<FieldId>> = BTreeMap::new();
-    for observation in observations {
-        keys.insert(observation.key.clone());
-        fields_by_key
-            .entry(observation.key.clone())
-            .or_default()
-            .insert(observation.field.clone());
-    }
-    for conflict in conflicts {
-        keys.insert(conflict.key.clone());
-        keys.insert(conflict.first.key.clone());
-        keys.insert(conflict.second.key.clone());
-    }
-    for issue in issues
-        .iter()
-        .chain(foreign_issues.iter())
-        .chain(sections.iter().filter_map(|section| section.issue.as_ref()))
-    {
-        for affected in &issue.affected {
-            if let AffectedItem::Position(key) = affected {
-                keys.insert(key.clone());
-            }
-        }
-    }
-    let observation_fields = observations
-        .iter()
-        .map(|observation| ObservationFieldApplicability {
-            key: observation.key.clone(),
-            field: observation.field.clone(),
-            status: fixture_field_status(catalog, &observation.field),
-        })
-        .collect();
-    let positions = keys
-        .into_iter()
-        .map(|key| {
-            let fields = fields_by_key
-                .get(&key)
-                .map(|fields| fields.iter().cloned().collect())
-                .unwrap_or_default();
-            let accounts = match &key.subject {
-                PositionSubject::Obligation(locator) => vec![locator.obligation.clone()],
-                PositionSubject::Vault(locator) => vec![locator.vault.clone()],
-                PositionSubject::Strategy(locator) => vec![locator.strategy.clone()],
-                PositionSubject::Stake(locator) => vec![locator.farm.clone()],
-                PositionSubject::WithdrawTicket(locator) => vec![locator.ticket.clone()],
-                PositionSubject::UnknownProduct(locator) => vec![locator.product_id.clone()],
-            };
-            let group = fixture_group_for_key(&key);
-            let unknown_product = key.kind == EquityKind::Unknown
-                || matches!(key.subject, PositionSubject::UnknownProduct(_));
-            PositionFieldApplicability {
-                group,
-                key,
-                fields,
-                accounts,
-                unknown_product,
-            }
-        })
-        .collect();
-    let groups = [
-        PageGroup::Borrowing,
-        PageGroup::Multiply,
-        PageGroup::Leverage,
-        PageGroup::Earn,
-        PageGroup::PrivateCredit,
-        PageGroup::Liquidity,
-        PageGroup::Staking,
-        PageGroup::WithdrawTickets,
-        PageGroup::Supplemental,
-    ]
-    .into_iter()
-    .map(|group| PageGroupApplicability {
-        group,
-        label: fixture_group_label(group).to_string(),
-        sections: PortfolioSection::ALL
-            .iter()
-            .copied()
-            .filter(|section| fixture_group_for_section(*section) == group)
-            .collect(),
-        obligation: matches!(
-            group,
-            PageGroup::Borrowing | PageGroup::Multiply | PageGroup::Leverage
-        ),
-    })
-    .collect();
-    AttributedFieldApplicability {
-        observation_fields,
-        positions,
-        groups,
-        group_breaking_issue_codes: vec![
-            IssueCode::MissingSection,
-            IssueCode::IndexedFalseUnproven,
-            IssueCode::AppliedSlotUnknown,
-            IssueCode::SyncLag,
-            IssueCode::StreamHeld,
-            IssueCode::PaginationInterrupted,
-            IssueCode::DecodeFailure,
-            IssueCode::OwnerMismatch,
-            IssueCode::LayoutUnsupported,
-            IssueCode::MissingConverter,
-            IssueCode::InterestRegression,
-            IssueCode::Overflow,
-            IssueCode::MissingUniqueKey,
-            IssueCode::UnsupportedNetwork,
-            IssueCode::Timeout,
-            IssueCode::LimitReached,
-            IssueCode::DuplicateCursor,
-            IssueCode::SourceRejected,
-            IssueCode::SourceFailed,
-        ],
     }
 }
 
@@ -496,32 +805,6 @@ fn fixture_merge_record_observations(observations: Vec<Observation>) -> Vec<Obse
     canonical
 }
 
-fn fixture_query_observation_sort_key(
-    observation: &Observation,
-) -> (String, String, String, String, String, i64) {
-    (
-        observation.field.0.clone(),
-        observation
-            .line
-            .as_ref()
-            .map(|line| line.direction.as_str().to_string())
-            .unwrap_or_default(),
-        observation
-            .line
-            .as_ref()
-            .map(|line| line.mint.0.clone())
-            .unwrap_or_default(),
-        observation
-            .line
-            .as_ref()
-            .and_then(|line| line.reserve.as_ref())
-            .map(|reserve| reserve.0.clone())
-            .unwrap_or_default(),
-        observation.source.locator.clone(),
-        observation.observed_at.as_millis(),
-    )
-}
-
 fn fixture_values_conflict(first: &Observation, second: &Observation) -> bool {
     if matches!(first.value, ObservationValue::Missing(_))
         || matches!(second.value, ObservationValue::Missing(_))
@@ -529,32 +812,6 @@ fn fixture_values_conflict(first: &Observation, second: &Observation) -> bool {
         return false;
     }
     first.value != second.value || first.unit != second.unit
-}
-
-fn fixture_query_conflict_sort_key(conflict: &ConflictingObservation) -> String {
-    format!(
-        "{:?}|{:?}|{:?}|{:?}",
-        conflict.key,
-        conflict.field,
-        fixture_query_observation_sort_key(&conflict.first),
-        fixture_query_observation_sort_key(&conflict.second)
-    )
-}
-
-fn fixture_merge_query_observations(observations: Vec<Observation>) -> Vec<Observation> {
-    let mut by_key: BTreeMap<PositionKey, Vec<Observation>> = BTreeMap::new();
-    for observation in observations {
-        by_key
-            .entry(observation.key.clone())
-            .or_default()
-            .push(observation);
-    }
-    let mut merged = Vec::new();
-    for (_, key_observations) in by_key {
-        merged.extend(fixture_merge_record_observations(key_observations));
-    }
-    merged.sort_by_key(fixture_query_observation_sort_key);
-    merged
 }
 
 fn seal_dataset(binding: &Binding, dataset: &Dataset) -> Report {
@@ -663,12 +920,23 @@ fn observation(
     }
 }
 
+fn fixture_field_unit(field: &str, default: Unit) -> Unit {
+    match field {
+        "borrowing.deposit_usd" | "borrowing.net_value" | "multiply.net_value" | "multiply.pnl" => {
+            Unit::Usd
+        }
+        "multiply.ltv" | "multiply.net_apy" => Unit::Ratio,
+        "unknown_product.id" => Unit::Identifier,
+        _ => default,
+    }
+}
+
 fn decimal_observation(key: PositionKey, field: &str, value: &str, slot: u64) -> Observation {
     observation(
         key,
         field,
         ObservationValue::Decimal(ExactDecimal::parse(value).unwrap()),
-        Unit::TokenAmount(9),
+        fixture_field_unit(field, Unit::TokenAmount(9)),
         slot,
     )
 }
@@ -683,7 +951,7 @@ fn missing_observation(
         key,
         field,
         ObservationValue::Missing(reason),
-        Unit::TokenAmount(9),
+        fixture_field_unit(field, Unit::TokenAmount(9)),
         slot,
     )
 }

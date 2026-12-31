@@ -23,8 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use requirements::{field_applicability_status, field_requirement_from_contract};
 use uniclaviger_data::contracts::{
     AttributedDataset, AttributedFieldApplicability, FieldApplicabilityStatus, FieldRequirement,
-    ObservationFieldApplicability, PageGroupApplicability, PositionFieldApplicability,
-    ProcessResult, ReconciledPositions,
+    PageGroupApplicability, PositionFieldApplicability, ProcessResult, ReconciledPositions,
 };
 use uniclaviger_data::positions::{FieldCatalog, FieldContract, PendingVerification, SourceMap};
 use uniclaviger_data::shapes::*;
@@ -69,27 +68,6 @@ uniclaviger_kernel::machine! {
             Deduplicate { Received, Attributed, Mapped, SealedClean, SealedWithGaps }
             MapFields { Received, Attributed, Deduplicated, SealedClean, SealedWithGaps }
             Seal { Received, Attributed, Deduplicated, Mapped }
-        }
-    }
-}
-
-uniclaviger_kernel::machine! {
-    /// Query attribution projection: Requested + Start answers the attributed
-    /// dataset for the frozen target, keeping the query-specific OwnerMismatch
-    /// projection distinct from the full reconciliation answer.
-    reconcile_attribution_flow {
-        initial: Requested;
-        states { Requested, Attributing }
-        terminal { Attributed }
-        events { Start, AttributedAnswer }
-        open {}
-        transitions {
-            Requested { Start => Attributing }
-            Attributing { AttributedAnswer => Attributed }
-        }
-        reject {
-            Requested { AttributedAnswer }
-            Attributing { Start }
         }
     }
 }
@@ -436,11 +414,10 @@ fn attributed_issues(dataset: &Dataset) -> Vec<Issue> {
         .collect()
 }
 
-/// Result of the single private key-normalization operation shared by the
-/// query attribution projection and the full reconciliation pipeline. The
-/// projection-specific attribution/filtering happens before this call; this
-/// operation only normalizes identity/scope keys and rekeys observations,
-/// issues and conflicts through the owner rules.
+/// Result of the single private key-normalization operation used by the full
+/// reconciliation pipeline. The attribution/filtering happens before this
+/// call; this operation only normalizes identity/scope keys and rekeys
+/// observations, issues and conflicts through the owner rules.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct NormalizedKeys {
     observations: Vec<Observation>,
@@ -478,91 +455,8 @@ fn normalize_dataset_keys(
     }
 }
 
-/// Attribute one frozen query dataset to its target and resolve same-account
-/// cross-source identity using the single ownership rules of this crate,
-/// preserving the query-specific explicit OwnerMismatch gap projection for
-/// foreign observations and the incoming dataset issue order. Input
-/// observations/conflicts are returned in the original query ordering; the
-/// query-specific ordering is a named projection distinct from the full
-/// reconciliation ordering.
-fn attribute_query_dataset(dataset: &Dataset, field_catalog: &FieldCatalog) -> AttributedDataset {
-    let target = &dataset.target;
-    let mut candidate_observations = Vec::new();
-    let mut foreign_issues = Vec::new();
-    for observation in &dataset.observations {
-        if attributed(&observation.key, target) {
-            candidate_observations.push(observation.clone());
-        } else {
-            foreign_issues.push(Issue {
-                code: IssueCode::OwnerMismatch,
-                affected: vec![AffectedItem::Position(observation.key.clone())],
-                reason:
-                    "observation belongs to a different network or wallet than the frozen target"
-                        .to_string(),
-                next_step: "discard the unrelated observation and re-query the frozen target"
-                    .to_string(),
-                retryable: false,
-            });
-        }
-    }
-    for conflict in &dataset.conflicts {
-        for observation in [&conflict.first, &conflict.second] {
-            if attributed(&observation.key, target) && !candidate_observations.contains(observation)
-            {
-                candidate_observations.push(observation.clone());
-            }
-        }
-    }
-    let normalized = normalize_dataset_keys(
-        target,
-        candidate_observations,
-        dataset.issues.clone(),
-        dataset.conflicts.clone(),
-    );
-    let observations = merge_query_observations(normalized.observations);
-    let mut conflicts = normalized.conflicts;
-    let mut by_key: BTreeMap<PositionKey, Vec<Observation>> = BTreeMap::new();
-    for observation in &observations {
-        by_key
-            .entry(observation.key.clone())
-            .or_default()
-            .push(observation.clone());
-    }
-    for (key, record_observations) in &by_key {
-        conflicts.extend(detect_conflicts_in_record(
-            key,
-            record_observations,
-            field_catalog,
-        ));
-    }
-    conflicts.sort_by_key(query_conflict_sort_key);
-    conflicts.dedup_by(|a, b| query_conflict_sort_key(a) == query_conflict_sort_key(b));
-    let field_applicability = query_field_applicability(
-        &observations,
-        &conflicts,
-        &normalized.issues,
-        &foreign_issues,
-        &dataset.sections,
-        field_catalog,
-    );
-    AttributedDataset {
-        target: dataset.target.clone(),
-        observations,
-        conflicts,
-        issues: normalized.issues,
-        foreign_issues,
-        field_applicability,
-        sections: dataset.sections.clone(),
-        accounts: dataset.accounts.clone(),
-        slot_range: dataset.slot_range,
-        observed_at: dataset.observed_at,
-    }
-}
-
-/// Named query-projection display-group applicability. The full pipeline reads
-/// the source map through `group_for_section`; the query projection receives
-/// only the field catalog and uses the same default mapping without a second
-/// display-group rule.
+/// All declared display groups derived from the Host-supplied source map for
+/// the single reconciliation applicability answer.
 const PAGE_GROUPS: [PageGroup; 9] = [
     PageGroup::Borrowing,
     PageGroup::Multiply,
@@ -599,74 +493,69 @@ const GROUP_BREAKING_ISSUE_CODES: &[IssueCode] = &[
     IssueCode::SourceFailed,
 ];
 
-/// Account identifiers that apply to a position key in the query projection.
-/// This preserves the query-specific account applicability (a withdraw ticket
-/// maps only its ticket account) distinct from the full reconciliation
-/// projection which also resolves linked reserve/vault accounts.
-/// Query-projection product applicability: an unknown kind or unknown-product
-/// subject must stay visible as an unrecognized product gap.
-fn query_unknown_product(key: &PositionKey) -> bool {
-    key.kind == EquityKind::Unknown || matches!(key.subject, PositionSubject::UnknownProduct(_))
-}
-
-fn query_position_accounts(key: &PositionKey) -> Vec<AccountId> {
+fn position_accounts(key: &PositionKey) -> Vec<AccountId> {
     match &key.subject {
         PositionSubject::Obligation(locator) => vec![locator.obligation.clone()],
         PositionSubject::Vault(locator) => vec![locator.vault.clone()],
         PositionSubject::Strategy(locator) => vec![locator.strategy.clone()],
         PositionSubject::Stake(locator) => vec![locator.farm.clone()],
-        PositionSubject::WithdrawTicket(locator) => vec![locator.ticket.clone()],
+        PositionSubject::WithdrawTicket(locator) => {
+            let mut accounts = vec![locator.ticket.clone()];
+            if let Some(reserve) = &locator.reserve {
+                accounts.push(reserve.clone());
+            }
+            if let Some(vault) = &locator.vault {
+                accounts.push(vault.clone());
+            }
+            accounts
+        }
         PositionSubject::UnknownProduct(locator) => vec![locator.product_id.clone()],
     }
 }
 
-/// Answer field, product/account and display-group applicability for one
-/// attributed query dataset. This is the single applicability owner for the
-/// query projection: catalog observation field statuses, per-key display
-/// group plus applicable fields/accounts, per-group section membership and
-/// group-breaking issue codes. Report gaps stay with the sealing owner.
-fn query_field_applicability(
-    observations: &[Observation],
-    conflicts: &[ConflictingObservation],
+/// Build the query attribution answer from the single full reconciliation
+/// pipeline data: the same canonical observations, conflicts, catalog/issue
+/// mapping and field/group applicability facts that produce `ReconciledPositions`.
+fn build_attributed_dataset(
+    dataset: &Dataset,
+    record_of_key: &BTreeMap<PositionKey, (PageGroup, Vec<Observation>)>,
     issues: &[Issue],
-    foreign_issues: &[Issue],
-    sections: &[SectionEvidence],
-    catalog: &FieldCatalog,
-) -> AttributedFieldApplicability {
-    let mut keys: BTreeSet<PositionKey> = BTreeSet::new();
+    conflicts: &[ConflictingObservation],
+    source_map: &SourceMap,
+) -> AttributedDataset {
+    let mut keys: BTreeSet<PositionKey> = record_of_key.keys().cloned().collect();
     let mut fields_by_key: BTreeMap<PositionKey, BTreeSet<FieldId>> = BTreeMap::new();
-    for observation in observations {
-        keys.insert(observation.key.clone());
-        fields_by_key
-            .entry(observation.key.clone())
-            .or_default()
-            .insert(observation.field.clone());
+    let mut observations = Vec::new();
+    for (key, (_, record_observations)) in record_of_key {
+        let fields = fields_by_key.entry(key.clone()).or_default();
+        for observation in record_observations {
+            fields.insert(observation.field.clone());
+            observations.push(observation.clone());
+        }
     }
+    observations.sort_by_key(observation_sort_key);
     for conflict in conflicts {
         keys.insert(conflict.key.clone());
         keys.insert(conflict.first.key.clone());
         keys.insert(conflict.second.key.clone());
     }
-    for issue in issues
-        .iter()
-        .chain(foreign_issues.iter())
-        .chain(sections.iter().filter_map(|section| section.issue.as_ref()))
-    {
+    for issue in issues {
         for affected in &issue.affected {
             if let AffectedItem::Position(key) = affected {
                 keys.insert(key.clone());
             }
         }
     }
+    for section in &dataset.sections {
+        if let Some(issue) = &section.issue {
+            for affected in &issue.affected {
+                if let AffectedItem::Position(key) = affected {
+                    keys.insert(key.clone());
+                }
+            }
+        }
+    }
 
-    let observation_fields = observations
-        .iter()
-        .map(|observation| ObservationFieldApplicability {
-            key: observation.key.clone(),
-            field: observation.field.clone(),
-            status: field_applicability_status(catalog, &observation.field),
-        })
-        .collect();
     let positions = keys
         .into_iter()
         .map(|key| {
@@ -674,40 +563,40 @@ fn query_field_applicability(
                 .get(&key)
                 .map(|fields| fields.iter().cloned().collect())
                 .unwrap_or_default();
-            let accounts = query_position_accounts(&key);
+            let accounts = position_accounts(&key);
             let group = group_for_key(&key);
-            let unknown_product = query_unknown_product(&key);
             PositionFieldApplicability {
-                group,
                 key,
+                group,
                 fields,
                 accounts,
-                unknown_product,
             }
         })
         .collect();
     let groups = PAGE_GROUPS
         .iter()
         .copied()
-        .map(|group| {
-            let sections = PortfolioSection::ALL
-                .iter()
-                .copied()
-                .filter(|section| default_group_for_section(*section) == group)
-                .collect();
-            PageGroupApplicability {
-                group,
-                label: group_label(group).to_string(),
-                sections,
-                obligation: obligation_group(group),
-            }
+        .map(|group| PageGroupApplicability {
+            group,
+            label: group_label(group).to_string(),
+            sections: sections_for_group(group, source_map),
+            obligation: obligation_group(group),
         })
         .collect();
-    AttributedFieldApplicability {
-        observation_fields,
-        positions,
-        groups,
-        group_breaking_issue_codes: GROUP_BREAKING_ISSUE_CODES.to_vec(),
+    AttributedDataset {
+        target: dataset.target.clone(),
+        observations,
+        conflicts: conflicts.to_vec(),
+        issues: issues.to_vec(),
+        field_applicability: AttributedFieldApplicability {
+            positions,
+            groups,
+            group_breaking_issue_codes: GROUP_BREAKING_ISSUE_CODES.to_vec(),
+        },
+        sections: dataset.sections.clone(),
+        accounts: dataset.accounts.clone(),
+        slot_range: dataset.slot_range,
+        observed_at: dataset.observed_at,
     }
 }
 
@@ -899,18 +788,7 @@ fn issue_applies_to_key(
     issue.affected.iter().any(|affected| match affected {
         AffectedItem::All => true,
         AffectedItem::Position(position_key) => position_key == key,
-        AffectedItem::Account(account) => match &key.subject {
-            PositionSubject::Obligation(locator) => locator.obligation == *account,
-            PositionSubject::Vault(locator) => locator.vault == *account,
-            PositionSubject::Strategy(locator) => locator.strategy == *account,
-            PositionSubject::Stake(locator) => locator.farm == *account,
-            PositionSubject::WithdrawTicket(locator) => {
-                locator.ticket == *account
-                    || locator.reserve.as_ref() == Some(account)
-                    || locator.vault.as_ref() == Some(account)
-            }
-            PositionSubject::UnknownProduct(locator) => locator.product_id == *account,
-        },
+        AffectedItem::Account(account) => position_accounts(key).contains(account),
         AffectedItem::Section(section) => group_for_section(*section, map) == group_for_key(key),
         AffectedItem::Field(field) => observations
             .iter()
@@ -1060,67 +938,6 @@ fn is_known_catalog_group(group: &str) -> bool {
             | "WithdrawTicket"
             | "UnknownProduct"
             | "PendingVerification"
-    )
-}
-
-/// Merge same-value observations through the single merge operation and
-/// return them in the named query projection ordering. Observations are
-/// grouped by canonical key so equal line/field/value/unit observations from
-/// different keys never merge.
-fn merge_query_observations(observations: Vec<Observation>) -> Vec<Observation> {
-    let mut by_key: BTreeMap<PositionKey, Vec<Observation>> = BTreeMap::new();
-    for observation in observations {
-        by_key
-            .entry(observation.key.clone())
-            .or_default()
-            .push(observation);
-    }
-    let mut merged = Vec::new();
-    for (_, key_observations) in by_key {
-        merged.extend(merge_record_observations(key_observations));
-    }
-    merged.sort_by_key(query_observation_sort_key);
-    merged
-}
-
-/// Query projection ordering for observations. This named query order is
-/// distinct from the full reconciliation JSON ordering; it preserves the
-/// original report observation ordering.
-fn query_observation_sort_key(
-    observation: &Observation,
-) -> (String, String, String, String, String, i64) {
-    (
-        observation.field.0.clone(),
-        observation
-            .line
-            .as_ref()
-            .map(|line| line.direction.as_str().to_string())
-            .unwrap_or_default(),
-        observation
-            .line
-            .as_ref()
-            .map(|line| line.mint.0.clone())
-            .unwrap_or_default(),
-        observation
-            .line
-            .as_ref()
-            .and_then(|line| line.reserve.as_ref())
-            .map(|reserve| reserve.0.clone())
-            .unwrap_or_default(),
-        observation.source.locator.clone(),
-        observation.observed_at.as_millis(),
-    )
-}
-
-/// Query projection ordering for conflicts, named separately from the full
-/// reconciliation conflict identity ordering.
-fn query_conflict_sort_key(conflict: &ConflictingObservation) -> String {
-    format!(
-        "{:?}|{:?}|{:?}|{:?}",
-        conflict.key,
-        conflict.field,
-        query_observation_sort_key(&conflict.first),
-        query_observation_sort_key(&conflict.second)
     )
 }
 

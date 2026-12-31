@@ -87,6 +87,7 @@ pub struct ReconcileSession {
     attributed: Option<Attributed>,
     deduplicated: Option<Deduplicated>,
     mapped: Option<Mapped>,
+    attributed_dataset: Option<AttributedDataset>,
     terminal: Option<ReconcileTerminal>,
     trace: Vec<ReconcileEdge>,
 }
@@ -104,39 +105,17 @@ impl ReconcileTask {
         session.into_result()
     }
 
-    /// Attribute one frozen query dataset to its target and resolve
-    /// same-account cross-source identity and conflicts through the named
-    /// closed machine.
-    pub fn attribute_dataset(dataset: Dataset, field_catalog: &FieldCatalog) -> AttributedDataset {
-        let mut session = AttributionSession::new();
-        session.run(dataset, field_catalog)
-    }
-}
-
-struct AttributionSession {
-    stage: super::reconcile_attribution_flow::State,
-}
-
-impl AttributionSession {
-    fn new() -> Self {
-        Self {
-            stage: super::reconcile_attribution_flow::State::Requested,
-        }
-    }
-
-    fn run(&mut self, dataset: Dataset, field_catalog: &FieldCatalog) -> AttributedDataset {
-        use super::reconcile_attribution_flow::Event;
-        let attributing = self
-            .stage
-            .step(Event::Start)
-            .expect("reconcile_attribution_flow declares Start from Requested");
-        self.stage = attributing;
-        let attributed = attribute_query_dataset(&dataset, field_catalog);
-        self.stage = self
-            .stage
-            .step(Event::AttributedAnswer)
-            .expect("reconcile_attribution_flow declares AttributedAnswer from Attributing");
-        attributed
+    /// Derive the query attribution answer from the single full reconciliation
+    /// pipeline and its closed `reconcile_flow` session. The attribution,
+    /// identity, merge, conflict, catalog issue and applicability rules are
+    /// the same ones that produce the full `ReconciledPositions` answer.
+    #[rustfmt::skip]
+    pub fn attribute_dataset(dataset: Dataset, field_catalog: &FieldCatalog, source_map: &SourceMap) -> AttributedDataset {
+        let mut session = ReconcileSession::new(dataset, field_catalog.clone(), source_map.clone());
+        session.run_to_terminal();
+        session
+            .attributed_dataset
+            .expect("reconcile session records the attributed dataset at seal")
     }
 }
 
@@ -154,6 +133,7 @@ fn start_reconcile(
         attributed: None,
         deduplicated: None,
         mapped: None,
+        attributed_dataset: None,
         terminal: None,
         trace: Vec::new(),
     }
@@ -458,6 +438,14 @@ impl ReconcileSession {
             .expect("map_fields stage ran before seal");
         let all_issues = sort_dedup_issues(mapped.issues);
         let conflicts = mapped.conflicts;
+        let attributed_dataset = build_attributed_dataset(
+            &self.dataset,
+            &mapped.record_of_key,
+            &all_issues,
+            &conflicts,
+            &self.source_map,
+        );
+        self.attributed_dataset = Some(attributed_dataset);
 
         let mut records = Vec::with_capacity(mapped.record_of_key.len());
         for (key, (group, observations)) in mapped.record_of_key {

@@ -32,7 +32,7 @@
 //! ```
 //!
 //! ```compile_fail
-//! use uniclaviger_component_positions_query::query::issue_for_missing_value;
+//! use uniclaviger_component_positions_query::query::missing_required_field_issue;
 //! ```
 //!
 //! ```compile_fail

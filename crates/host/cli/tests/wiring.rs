@@ -357,10 +357,11 @@ impl HostTasks for ScriptedTasks {
         &mut self,
         dataset: Dataset,
         field_catalog: &uniclaviger_data::positions::FieldCatalog,
+        source_map: &uniclaviger_data::positions::SourceMap,
     ) -> AttributedDataset {
         self.calls
             .push((TaskKind::ReconcilePositions, WriteAuthority::ReadOnly));
-        ReconcileTask::attribute_dataset(dataset, field_catalog)
+        ReconcileTask::attribute_dataset(dataset, field_catalog, source_map)
     }
 
     fn validate_address(&mut self, input: ValidateAddressInput) -> ValidateAddressOutcome {

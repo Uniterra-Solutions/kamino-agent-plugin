@@ -55,15 +55,15 @@ use uniclaviger_component_wallet_binding::{
 use uniclaviger_component_write_transaction::PositionExecutionAuthority;
 use uniclaviger_data::contracts::*;
 use uniclaviger_data::position::{PositionError, PositionStatus, PreviewRecord};
-use uniclaviger_data::positions::{ContractVersions, FieldCatalog, MintDecimalsCatalog};
+use uniclaviger_data::positions::{ContractVersions, FieldCatalog, MintDecimalsCatalog, SourceMap};
 use uniclaviger_data::shapes::*;
 use uniclaviger_data::signer::{SignMessageRequest, SignedMessage, SignerIdentity};
 use uniclaviger_data::write::*;
 use uniclaviger_solana_tx::AssembleRequest;
 use uniclaviger_store::{
     LoadDecimalsOutcome, LoadDecimalsTask, LoadFieldCatalogOutcome, LoadFieldCatalogTask,
-    LoadVersionsOutcome, LoadVersionsTask, PreviewSignatureStage, StoreReadOutcome,
-    StoreTaskOutcome,
+    LoadSourcesOutcome, LoadSourcesTask, LoadVersionsOutcome, LoadVersionsTask,
+    PreviewSignatureStage, StoreReadOutcome, StoreTaskOutcome,
 };
 use uniclaviger_terminal as terminal;
 use uniclaviger_terminal::{TerminalIo, WriteConfirmationAnswer, WriteConfirmationInputTask};
@@ -151,6 +151,13 @@ fn loaded_field_catalog() -> FieldCatalog {
     }
 }
 
+fn loaded_source_map() -> SourceMap {
+    match LoadSourcesTask::load() {
+        LoadSourcesOutcome::Sources(sources) => sources,
+        other => panic!("embedded positions source map must load: {other:?}"),
+    }
+}
+
 fn loaded_mint_decimals() -> MintDecimalsCatalog {
     match LoadDecimalsTask::load() {
         LoadDecimalsOutcome::Decimals(decimals) => decimals,
@@ -170,6 +177,7 @@ fn loaded_mint_decimals() -> MintDecimalsCatalog {
 pub struct HostConfig {
     page_version: PageVersion,
     field_catalog: FieldCatalog,
+    source_map: SourceMap,
     query_plan: QueryPlan,
     pub(super) rpc_url: endpoint::EndpointSetting,
     pub(super) portfolio_url: endpoint::EndpointSetting,
@@ -192,6 +200,7 @@ impl HostConfig {
         Self {
             page_version: PageVersion::new(versions.page_version),
             field_catalog: loaded_field_catalog(),
+            source_map: loaded_source_map(),
             query_plan: QueryPlan::all_sections(AccountId::new(KLEND_PROGRAM_ID)),
             rpc_url: endpoint::EndpointSetting::parse_rpc(DEFAULT_MAINNET_RPC_URL),
             portfolio_url: endpoint::EndpointSetting::parse_service(
@@ -712,8 +721,9 @@ pub trait HostTasks {
         &mut self,
         dataset: Dataset,
         field_catalog: &FieldCatalog,
+        source_map: &SourceMap,
     ) -> AttributedDataset {
-        ReconcileTask::attribute_dataset(dataset, field_catalog)
+        ReconcileTask::attribute_dataset(dataset, field_catalog, source_map)
     }
 
     /// Advance the component SealReport operation over one attributed dataset
@@ -1486,9 +1496,11 @@ impl<'a> Host<'a> {
             }
             QueryDispatch::Reconcile(dataset) => {
                 run.task_order.push(TaskKind::ReconcilePositions);
-                let attributed = self
-                    .tasks
-                    .reconcile_positions(dataset.clone(), &self.config.field_catalog);
+                let attributed = self.tasks.reconcile_positions(
+                    dataset.clone(),
+                    &self.config.field_catalog,
+                    &self.config.source_map,
+                );
                 CollectedQuery::Reconciled(attributed)
             }
             QueryDispatch::Seal(request) => {
