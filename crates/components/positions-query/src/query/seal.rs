@@ -313,6 +313,10 @@ pub(crate) fn push_issue(issues: &mut Vec<Issue>, mut candidate: Issue) {
     issues.push(candidate);
 }
 
+// I11b pending owner: issue affected/position subject key normalization and
+// seal-generated issue normalization remain with the sealing/report owner
+// until I12/I11e; only the reconcile input conflicts/observations ordering
+// moved to the reconcile query projection in I11b.
 fn issue_affected_sort_key(item: &AffectedItem) -> (u8, String) {
     match item {
         AffectedItem::All => (0, String::new()),
@@ -368,6 +372,9 @@ pub(crate) fn combine_slot_range_with_range(
     )
 }
 
+// I11b pending owner: source key/primary source/corroborating ordering stays
+// with the same-value merge owner until I11c (and conflict reason formatting
+// until I11d).
 fn source_origin_key(origin: SourceOrigin) -> &'static str {
     match origin {
         SourceOrigin::PortfolioApi => "portfolio_api",
@@ -405,6 +412,8 @@ fn observation_meta_sort_key(observation: &Observation) -> String {
     )
 }
 
+// I11b pending owner: same-value merge and its source-key/primary ordering
+// move with the merge decision in I11c.
 fn merge_equal_observations(mut observations: Vec<Observation>) -> Observation {
     let mut sources: Vec<SourceRef> = Vec::new();
     for observation in &observations {
@@ -427,6 +436,8 @@ fn merge_equal_observations(mut observations: Vec<Observation>) -> Observation {
     merged
 }
 
+// I11b pending owner: field-key lookup/pending/unit applicability helpers stay
+// with the field applicability/conflict owners until I11d/I11e.
 fn catalog_field<'a>(catalog: &'a FieldCatalog, id: &str) -> Option<&'a FieldContract> {
     catalog.fields.iter().find(|field| field.id == id)
 }
@@ -448,6 +459,9 @@ fn field_is_pending(field: &FieldId, catalog: &FieldCatalog) -> bool {
     }
 }
 
+// I11b pending owner: conflict value decision and conflict detection move in
+// I11d; the key ordering for mixed input+detected conflicts stays here until
+// then.
 fn values_conflict(first: &Observation, second: &Observation) -> bool {
     if matches!(first.value, ObservationValue::Missing(_))
         || matches!(second.value, ObservationValue::Missing(_))
@@ -457,6 +471,11 @@ fn values_conflict(first: &Observation, second: &Observation) -> bool {
     first.value != second.value || first.unit != second.unit
 }
 
+// I11b pending owner: line/field key grouping and merge/conflict detection
+// are shared with the I11c merge key semantics and I11d conflict decision, so
+// they stay here until I11c/d; I11b removed the duplicate input conflict pair
+// canonicalization (reconcile query projection now returns input conflicts
+// already canonicalized and ordered).
 fn canonicalize_record_observations(
     key: &PositionKey,
     observations: Vec<Observation>,
@@ -492,7 +511,7 @@ fn canonicalize_record_observations(
             for i in 0..merged.len() {
                 for j in (i + 1)..merged.len() {
                     if values_conflict(&merged[i], &merged[j]) {
-                        conflicts.push(canonical_conflict(ConflictingObservation {
+                        conflicts.push(ConflictingObservation {
                             key: key.clone(),
                             field: field.clone(),
                             first: merged[i].clone(),
@@ -504,7 +523,7 @@ fn canonicalize_record_observations(
                                 source_origin_key(merged[j].source.origin),
                                 merged[j].source.locator
                             ),
-                        }));
+                        });
                     }
                 }
             }
@@ -515,13 +534,9 @@ fn canonicalize_record_observations(
     (canonical, conflicts)
 }
 
-fn canonical_conflict(mut conflict: ConflictingObservation) -> ConflictingObservation {
-    if observation_sort_key(&conflict.first) > observation_sort_key(&conflict.second) {
-        std::mem::swap(&mut conflict.first, &mut conflict.second);
-    }
-    conflict
-}
-
+// I11b pending owner: conflict sort key is still needed to combine input
+// conflicts with conflicts detected inside I11d; I11d moves the conflict
+// decision and this key together.
 fn conflict_sort_key(conflict: &ConflictingObservation) -> String {
     format!(
         "{:?}|{:?}|{:?}|{:?}",
@@ -540,6 +555,10 @@ struct Reduction {
 
 fn reduce(binding: &Binding, dataset: &AttributedDataset, catalog: &FieldCatalog) -> Reduction {
     let target = &dataset.target;
+    // I11b pending owner: incoming issue affected-key/order normalization is
+    // still applied here because the issue key normalization stays with the
+    // sealing/issue owner until I12/I11e; reconcile only rekeys incoming
+    // issue positions in the query projection.
     let mut issues: Vec<Issue> = Vec::new();
     for issue in &dataset.issues {
         push_issue(&mut issues, issue.clone());
@@ -841,6 +860,9 @@ fn reduce(binding: &Binding, dataset: &AttributedDataset, catalog: &FieldCatalog
         attributed_observations.extend(canonical);
         detected_conflicts.extend(conflicts);
     }
+    // I11b pending owner: post-merge observation ordering stays here because
+    // same-value merge can select a different primary source/locator and
+    // therefore a different ordering key; merge and its ordering move in I11c.
     attributed_observations.sort_by_key(observation_sort_key);
 
     let mut known_observations = 0usize;
@@ -1025,6 +1047,8 @@ fn reduce(binding: &Binding, dataset: &AttributedDataset, catalog: &FieldCatalog
     }
 }
 
+// I11b pending owner: display-group applicability and group completeness move
+// in I11e.
 fn group_for_key(key: &PositionKey) -> PageGroup {
     if matches!(key.subject, PositionSubject::UnknownProduct(_)) {
         return PageGroup::Supplemental;
@@ -1166,8 +1190,7 @@ fn build_positions(
     }
 
     let mut records = Vec::with_capacity(by_key.len());
-    for (key, mut observations) in by_key {
-        observations.sort_by_key(observation_sort_key);
+    for (key, observations) in by_key {
         let record_issues = issues
             .iter()
             .filter(|issue| issue_applies_to_key(issue, &key, &observations))
@@ -1205,6 +1228,10 @@ fn build_positions(
     (records, groups)
 }
 
+// I11b pending owner: observation ordering remains here for post-merge
+// canonical ordering because merge_equal_observations can change the selected
+// source/locator; the query projection now owns input observation ordering.
+// I11c moves this ordering with the same-value merge.
 fn observation_sort_key(
     observation: &Observation,
 ) -> (String, String, String, String, String, i64) {
@@ -1231,6 +1258,7 @@ fn observation_sort_key(
     )
 }
 
+// I11b pending owner: issue field/account applicability moves in I11e.
 fn issue_applies_to_key(issue: &Issue, key: &PositionKey, observations: &[Observation]) -> bool {
     issue.affected.iter().any(|item| match item {
         AffectedItem::Position(affected_key) => affected_key == key,

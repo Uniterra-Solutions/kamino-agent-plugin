@@ -1591,6 +1591,57 @@ fn host_query_attribution_uses_reconcile_owner_and_seal_has_no_duplicate_ownersh
 }
 
 #[test]
+fn query_key_normalization_uses_reconcile_owner_and_seal_has_no_input_duplicates() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../..")
+        .to_path_buf();
+    let reconcile_mod =
+        fs::read_to_string(root.join("crates/components/position-reconcile/src/reconcile/mod.rs"))
+            .expect("read reconcile mod");
+    let reconcile_session = fs::read_to_string(
+        root.join("crates/components/position-reconcile/src/reconcile/session.rs"),
+    )
+    .expect("read reconcile session");
+    for required in [
+        "fn normalize_dataset_keys(",
+        "fn query_observation_sort_key(",
+        "fn query_conflict_sort_key(",
+        "observations.sort_by_key(query_observation_sort_key);",
+        "conflicts.sort_by_key(query_conflict_sort_key);",
+    ] {
+        assert!(
+            reconcile_mod.contains(required),
+            "position-reconcile query projection must own key normalization: {required}"
+        );
+    }
+    assert!(
+        reconcile_session.contains("normalize_dataset_keys("),
+        "full reconciliation must share the single key-normalization operation"
+    );
+    let seal_source =
+        fs::read_to_string(root.join("crates/components/positions-query/src/query/seal.rs"))
+            .expect("read query seal");
+    for forbidden in ["canonical_conflict(", "fn canonical_conflict("] {
+        assert!(
+            !seal_source.contains(forbidden),
+            "seal must not duplicate input conflict key normalization: {forbidden}"
+        );
+    }
+    assert!(
+        !seal_source
+            .lines()
+            .any(|line| line.trim() == "observations.sort_by_key(observation_sort_key);"),
+        "seal must not re-sort already normalized input observations in build_positions"
+    );
+    for pending_owner in ["I11b pending owner:"] {
+        assert!(
+            seal_source.contains(pending_owner),
+            "seal must document pending key-normalization owners for later slices"
+        );
+    }
+}
+
+#[test]
 fn old_stub_paths_are_absent_from_all_crate_rust_sources() {
     let crates_root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../..")

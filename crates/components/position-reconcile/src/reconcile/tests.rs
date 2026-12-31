@@ -2395,3 +2395,207 @@ fn pending_fields_do_not_false_conflict_and_same_name_different_mint_stays_separ
         "same name/symbol different mint lines stay separate"
     );
 }
+
+#[test]
+fn query_projection_normalizes_keys_and_preserves_query_ordering_and_foreign_issues() {
+    let wallet_a = address(WALLET_A);
+    let wallet_b = address(WALLET_B);
+    let target = target_for(&wallet_a, Network::MainnetBeta);
+    let lending = obligation_key(&wallet_a, EquityKind::Lending, "market-1", "obligation-1");
+    let multiply = obligation_key(&wallet_a, EquityKind::Multiply, "market-1", "obligation-1");
+    let foreign = obligation_key(&wallet_b, EquityKind::Lending, "market-1", "foreign-1");
+    let line = asset_line(
+        Direction::Deposit,
+        "reserve-1",
+        "2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
+    );
+
+    let klend_obs = observation(
+        lending.clone(),
+        Some(line.clone()),
+        "borrowing.deposit_quantity",
+        "11",
+        Unit::TokenAmount(9),
+        SourceOrigin::KlendProgram,
+        "klend:a",
+        200,
+    );
+    let portfolio_obs = observation(
+        multiply.clone(),
+        Some(line.clone()),
+        "borrowing.deposit_quantity",
+        "10",
+        Unit::TokenAmount(9),
+        SourceOrigin::PortfolioApi,
+        "portfolio:b",
+        200,
+    );
+    let net_value = observation(
+        multiply.clone(),
+        None,
+        "multiply.net_value",
+        "500",
+        Unit::Usd,
+        SourceOrigin::PortfolioApi,
+        "portfolio:z",
+        200,
+    );
+    let foreign_obs = observation(
+        foreign.clone(),
+        Some(line.clone()),
+        "borrowing.deposit_quantity",
+        "99",
+        Unit::TokenAmount(9),
+        SourceOrigin::KlendProgram,
+        "klend:foreign",
+        200,
+    );
+
+    let conflict = ConflictingObservation {
+        key: multiply.clone(),
+        field: FieldId::new("borrowing.deposit_quantity"),
+        first: portfolio_obs.clone(),
+        second: klend_obs.clone(),
+        reason: "sources disagree".to_string(),
+    };
+    let mut dataset = empty_dataset(target);
+    dataset.observations = vec![
+        portfolio_obs.clone(),
+        foreign_obs.clone(),
+        net_value.clone(),
+        klend_obs.clone(),
+    ];
+    dataset.conflicts = vec![conflict.clone(), conflict];
+    dataset.issues = vec![
+        Issue {
+            code: IssueCode::PriceUnavailable,
+            affected: vec![
+                AffectedItem::Position(lending.clone()),
+                AffectedItem::Field(FieldId::new("multiply.net_value")),
+            ],
+            reason: "price missing".to_string(),
+            next_step: "retry price".to_string(),
+            retryable: true,
+        },
+        Issue {
+            code: IssueCode::ContractViolation,
+            affected: vec![AffectedItem::All],
+            reason: "global".to_string(),
+            next_step: "check contract".to_string(),
+            retryable: false,
+        },
+    ];
+
+    let attributed = super::attribute_query_dataset(&dataset);
+    assert_eq!(attributed.issues.len(), 2);
+    assert_eq!(attributed.issues[0].code, IssueCode::PriceUnavailable);
+    assert_eq!(
+        attributed.issues[0].affected,
+        vec![
+            AffectedItem::Position(multiply.clone()),
+            AffectedItem::Field(FieldId::new("multiply.net_value")),
+        ],
+        "query projection keeps incoming issue order and canonicalizes position keys"
+    );
+    assert_eq!(attributed.issues[1].code, IssueCode::ContractViolation);
+    assert_eq!(attributed.foreign_issues.len(), 1);
+    assert_eq!(attributed.foreign_issues[0].code, IssueCode::OwnerMismatch);
+    assert_eq!(
+        attributed.foreign_issues[0].affected,
+        vec![AffectedItem::Position(foreign)]
+    );
+
+    assert!(
+        attributed
+            .observations
+            .iter()
+            .all(|observation| observation.key != lending),
+        "cross-kind obligation keys canonicalize to the highest kind"
+    );
+    assert_eq!(
+        attributed
+            .observations
+            .iter()
+            .map(|observation| helper_query_observation_sort_key(observation))
+            .collect::<Vec<_>>(),
+        {
+            let mut keys: Vec<_> = attributed
+                .observations
+                .iter()
+                .map(helper_query_observation_sort_key)
+                .collect();
+            keys.sort();
+            keys
+        },
+        "query projection returns input observations in the query ordering"
+    );
+    assert!(
+        attributed
+            .observations
+            .iter()
+            .all(|observation| observation.source == portfolio_obs.source
+                || observation.source == net_value.source
+                || observation.source == klend_obs.source),
+        "original source refs stay untouched"
+    );
+    assert_eq!(attributed.conflicts.len(), 1);
+    assert_eq!(attributed.conflicts[0].key, multiply);
+    assert_eq!(attributed.conflicts[0].first.key, multiply);
+    assert_eq!(attributed.conflicts[0].second.key, multiply);
+    assert_eq!(attributed.conflicts[0].reason, "sources disagree");
+}
+
+fn helper_query_observation_sort_key(
+    observation: &Observation,
+) -> (String, String, String, String, String, i64) {
+    (
+        observation.field.0.clone(),
+        observation
+            .line
+            .as_ref()
+            .map(|line| line.direction.as_str().to_string())
+            .unwrap_or_default(),
+        observation
+            .line
+            .as_ref()
+            .map(|line| line.mint.0.clone())
+            .unwrap_or_default(),
+        observation
+            .line
+            .as_ref()
+            .and_then(|line| line.reserve.as_ref())
+            .map(|reserve| reserve.0.clone())
+            .unwrap_or_default(),
+        observation.source.locator.clone(),
+        observation.observed_at.as_millis(),
+    )
+}
+
+#[test]
+fn reconcile_attribution_flow_is_closed_and_rejects_illegal_events() {
+    use super::reconcile_attribution_flow::{Event, State};
+    assert_eq!(
+        uniclaviger_kernel::validate_machine(&super::reconcile_attribution_flow::SPEC),
+        Ok(())
+    );
+    assert!(super::reconcile_attribution_flow::SPEC.open.is_empty());
+    assert_eq!(
+        State::Requested.step(Event::Start),
+        Some(State::Attributing)
+    );
+    assert_eq!(
+        State::Attributing.step(Event::AttributedAnswer),
+        Some(State::Attributed)
+    );
+    for (state, event) in [
+        (State::Requested, Event::AttributedAnswer),
+        (State::Attributing, Event::Start),
+        (State::Attributed, Event::Start),
+        (State::Attributed, Event::AttributedAnswer),
+    ] {
+        assert!(
+            state.step(event).is_none(),
+            "closed reconcile_attribution_flow must reject {state:?}/{event:?}"
+        );
+    }
+}
