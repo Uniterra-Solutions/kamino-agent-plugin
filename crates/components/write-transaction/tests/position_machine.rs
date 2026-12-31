@@ -3456,7 +3456,8 @@ fn verified_btu_facts() -> AssessPlanFacts {
         farm_target_farm_state: false,
         farm_target_user_state: false,
         farm_non_target_state_count: 0,
-        extension_active: true,
+        stale_refresh_active: true,
+        farm_active: false,
         feed_account_address: Some(AccountId::new(VERIFIED_FEED)),
         feed_account_owner: Some(AccountId::new(uniclaviger_data::oracle::SCOPE_ORACLE_OWNER)),
         feed_account_executable: Some(false),
@@ -3582,7 +3583,8 @@ fn i15a_assess_plan_exact_allowlist_literals_and_boundaries() {
     pyth_facts.reserve_scope_prices = None;
     pyth_facts.reserve_scope_price_chain = None;
     pyth_facts.reserve_max_twap_divergence_bps = None;
-    pyth_facts.extension_active = false;
+    pyth_facts.stale_refresh_active = false;
+    pyth_facts.farm_active = false;
     pyth_facts.feed_account_address = None;
     pyth_facts.feed_account_owner = None;
     pyth_facts.feed_account_executable = None;

@@ -266,7 +266,14 @@ fn verify_create_target(
     if reserve.emergency_mode {
         return Err(WriteErrorCode::ReserveEmergencyMode);
     }
-    if reserve.stale {
+    if super::collateral::position_farm::admit_stale_reserve(
+        reserve.stale,
+        super::collateral::position_farm::ReserveOracle::ScopeSingleSegment,
+        false,
+        super::collateral::position_farm::ReserveRelation::Target,
+    )
+    .is_err()
+    {
         return Err(WriteErrorCode::ReserveStale);
     }
     if reserve.market_price_sf == 0 {
@@ -594,7 +601,9 @@ fn compute_deposit_terms(
     let mut old_deposited_value_sf = 0u128;
     let mut new_total_deposited_sf = 0u128;
     if let Some(obligation) = obligation {
-        if obligation.stale {
+        if super::collateral::position_farm::admit_stale_obligation(obligation.stale, false)
+            .is_err()
+        {
             return Err(WriteErrorCode::ObligationStale);
         }
         let target_already_deposited = obligation

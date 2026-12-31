@@ -526,6 +526,55 @@ pub(crate) fn strictest_usage(
     }
 }
 
+/// Single stale-admission rule for every KLend path. The obligation stale bit
+/// is admitted only on the restricted existing-position path; each stale
+/// reserve is admitted individually only when that reserve itself is
+/// single-segment Scope on the same restricted path.
+pub(crate) fn admit_stale_obligation(
+    obligation_stale: bool,
+    base_eligible: bool,
+) -> Result<(), ContractFailure> {
+    if obligation_stale && !base_eligible {
+        Err(ContractFailure::ObligationStaleUnsupported)
+    } else {
+        Ok(())
+    }
+}
+
+pub(crate) fn admit_stale_reserve(
+    stale: bool,
+    oracle: ReserveOracle,
+    base_eligible: bool,
+    relation: ReserveRelation,
+) -> Result<(), ContractFailure> {
+    if !stale {
+        return Ok(());
+    }
+    if base_eligible && oracle == ReserveOracle::ScopeSingleSegment {
+        return Ok(());
+    }
+    Err(match relation {
+        ReserveRelation::Target => ContractFailure::TargetReserveStaleUnsupported,
+        ReserveRelation::NonTarget => ContractFailure::NonTargetReserveStaleUnsupported,
+    })
+}
+
+/// Check the complete warehouse stale admission answer in the preserved error
+/// precedence: obligation, then target reserve, then non-target reserves.
+pub(crate) fn admit_stale_warehouse(
+    obligation_stale: bool,
+    base_eligible: bool,
+    target: (bool, ReserveOracle),
+    non_targets: impl IntoIterator<Item = (bool, ReserveOracle)>,
+) -> Result<(), ContractFailure> {
+    admit_stale_obligation(obligation_stale, base_eligible)?;
+    admit_stale_reserve(target.0, target.1, base_eligible, ReserveRelation::Target)?;
+    for (stale, oracle) in non_targets {
+        admit_stale_reserve(stale, oracle, base_eligible, ReserveRelation::NonTarget)?;
+    }
+    Ok(())
+}
+
 fn validate_warehouse(warehouse: &Warehouse) -> Result<(), ContractFailure> {
     use std::collections::BTreeSet;
 
@@ -582,18 +631,20 @@ fn failed_old_path(
     existing: &ExistingWarehouse,
     ordered: &[&NonTargetReserve],
     has_scope: bool,
+    base_eligible: bool,
 ) -> ContractFailure {
     // Preserve the old rejection codes for stale inputs when the restricted
     // branch does not admit them: obligation first, then target reserve, then
     // non-target reserves in obligation order.
-    if existing.obligation_stale {
-        return ContractFailure::ObligationStaleUnsupported;
-    }
-    if existing.target.stale {
-        return ContractFailure::TargetReserveStaleUnsupported;
-    }
-    if ordered.iter().any(|reserve| reserve.stale) {
-        return ContractFailure::NonTargetReserveStaleUnsupported;
+    if let Err(failure) = admit_stale_warehouse(
+        existing.obligation_stale,
+        base_eligible,
+        (existing.target.stale, existing.target.oracle),
+        ordered
+            .iter()
+            .map(|reserve| (reserve.stale, reserve.oracle)),
+    ) {
+        return failure;
     }
 
     // Preserve old Farm rejections on the unsupported path: target debt farm
@@ -633,7 +684,13 @@ fn derive_existing(
     let base_eligible = input.source.strict_observed && input.source.scope_decode && has_scope;
 
     if !base_eligible {
-        return Err(failed_old_path(input, existing, &ordered, has_scope));
+        return Err(failed_old_path(
+            input,
+            existing,
+            &ordered,
+            has_scope,
+            base_eligible,
+        ));
     }
 
     // Target debt Farm configuration is explicitly outside this slice even on
@@ -644,14 +701,14 @@ fn derive_existing(
 
     // Every stale reserve must itself be supported single-segment Scope; a
     // stale Pyth/non-Scope reserve cannot ride on another Scope reserve.
-    if existing.target.stale && existing.target.oracle != ReserveOracle::ScopeSingleSegment {
-        return Err(ContractFailure::TargetReserveStaleUnsupported);
-    }
-    for reserve in &ordered {
-        if reserve.stale && reserve.oracle != ReserveOracle::ScopeSingleSegment {
-            return Err(ContractFailure::NonTargetReserveStaleUnsupported);
-        }
-    }
+    admit_stale_warehouse(
+        existing.obligation_stale,
+        base_eligible,
+        (existing.target.stale, existing.target.oracle),
+        ordered
+            .iter()
+            .map(|reserve| (reserve.stale, reserve.oracle)),
+    )?;
 
     match input.source.price_supply {
         PriceSupply::FreshSpotAndTwap => {}
@@ -784,9 +841,12 @@ fn derive_create_new(
     created: &CreateNewWarehouse,
     _side: FarmSide,
 ) -> Result<PositionContract, ContractFailure> {
-    if created.target.stale {
-        return Err(ContractFailure::TargetReserveStaleUnsupported);
-    }
+    admit_stale_warehouse(
+        false,
+        false,
+        (created.target.stale, created.target.oracle),
+        [],
+    )?;
     if input.target_config.debt {
         return Err(ContractFailure::TargetDebtFarmUnsupported);
     }

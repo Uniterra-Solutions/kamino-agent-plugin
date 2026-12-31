@@ -26,6 +26,8 @@ use super::rpc::{AccountResponse, KlendAccountSource};
 #[allow(unused_imports)]
 use super::{fixed, layout};
 
+#[path = "position_farm.rs"]
+pub(crate) mod position_farm;
 #[path = "position_risk.rs"]
 pub(crate) mod position_risk;
 #[path = "collateral/refresh.rs"]

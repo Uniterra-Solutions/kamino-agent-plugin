@@ -112,6 +112,30 @@ fn selection_observations(
     }
 }
 
+/// Evidence flags for the two extension capabilities admitted by the
+/// restricted existing-position path: admitted stale refresh and Farm
+/// configuration/state. The write-transaction AssessPlan operation converts
+/// these facts into the usage ceiling; this owner only reports the evidence.
+fn extension_evidence(selection: &ObservedSelection) -> (bool, bool) {
+    match selection {
+        ObservedSelection::Existing(observed) => {
+            let stale = observed.position.obligation.stale
+                || observed
+                    .position
+                    .reserves
+                    .iter()
+                    .any(|entry| entry.reserve.stale);
+            let farm = observed.position.reserves.iter().any(|entry| {
+                entry.reserve.farm_collateral.is_some() || entry.reserve.farm_debt.is_some()
+            }) || observed.farm.target_farm_state.is_some()
+                || observed.farm.target_user_state.is_some()
+                || !observed.farm.non_target_farm_states.is_empty();
+            (stale, farm)
+        }
+        ObservedSelection::CreateNew(_) => (false, false),
+    }
+}
+
 /// Evidence and configuration facts for the write-transaction AssessPlan
 /// admission policy. This struct carries no policy answer; the component owner
 /// decides the exact allowlist, usage ceiling and input rejection.
@@ -140,7 +164,8 @@ pub struct PlanAdmissionEvidence {
     pub farm_target_farm_state: bool,
     pub farm_target_user_state: bool,
     pub farm_non_target_state_count: usize,
-    pub extension_active: bool,
+    pub stale_refresh_active: bool,
+    pub farm_active: bool,
     pub feed_account_address: Option<AccountId>,
     pub feed_account_owner: Option<AccountId>,
     pub feed_account_executable: Option<bool>,
@@ -227,10 +252,7 @@ pub(crate) fn describe_admission(
         }
         None => (None, None, None, None, None),
     };
-    let extension_active = match &selection {
-        ObservedSelection::Existing(observed) => observed.farm.extension_active,
-        ObservedSelection::CreateNew(_) => false,
-    };
+    let (stale_refresh_active, farm_active) = extension_evidence(&selection);
     let (farm_target_farm_state, farm_target_user_state, farm_non_target_state_count) =
         match &selection {
             ObservedSelection::Existing(observed) => (
@@ -275,7 +297,8 @@ pub(crate) fn describe_admission(
         farm_target_farm_state,
         farm_target_user_state,
         farm_non_target_state_count,
-        extension_active,
+        stale_refresh_active,
+        farm_active,
         feed_account_address,
         feed_account_owner,
         feed_account_executable,
@@ -422,10 +445,8 @@ pub(crate) fn resolve_oracle_evidence(
 ) -> Result<(BTreeMap<String, Vec<OracleObservation>>, PositionPlanUsage), PositionError> {
     let scope_roles = selection_scope_roles(selection);
     let has_scope = !scope_roles.is_empty();
-    let extension_active = match selection {
-        ObservedSelection::Existing(observed) => observed.farm.extension_active,
-        ObservedSelection::CreateNew(_) => false,
-    };
+    let (stale_refresh_active, farm_active) = extension_evidence(selection);
+    let extension_active = stale_refresh_active || farm_active;
     let mut observations = selection_observations(selection);
     match evidence {
         OraclePlanEvidence::NoExternalDecode => {

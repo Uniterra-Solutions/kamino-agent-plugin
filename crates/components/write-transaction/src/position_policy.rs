@@ -2035,7 +2035,8 @@ pub struct AssessPlanFacts {
     pub farm_target_farm_state: bool,
     pub farm_target_user_state: bool,
     pub farm_non_target_state_count: usize,
-    pub extension_active: bool,
+    pub stale_refresh_active: bool,
+    pub farm_active: bool,
     pub feed_account_address: Option<AccountId>,
     pub feed_account_owner: Option<AccountId>,
     pub feed_account_executable: Option<bool>,
@@ -2203,7 +2204,8 @@ fn judge_assess_plan(start: &AssessPlanStart) -> AssessPlanJudgement {
         return AssessPlanJudgement::InputRejected(PositionError::PriceInvalid);
     }
     let verified = verified_scope_execution_allowed(request, facts);
-    let extension_required = facts.selection_existing && facts.extension_active && !verified;
+    let extension_active = facts.stale_refresh_active || facts.farm_active;
+    let extension_required = facts.selection_existing && extension_active && !verified;
     if !facts.scope_decode_present {
         if has_scope || extension_required {
             return AssessPlanJudgement::InputRejected(PositionError::UnsupportedConfiguration);
