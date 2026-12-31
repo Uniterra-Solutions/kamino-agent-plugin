@@ -374,6 +374,7 @@ fn public_surface_exports_every_declared_contract_type() {
         "decode_abi_bytes_flow",
         "EvmTask",
         "EvmOutcome",
+        "EvmOutcomeDiagnostics",
         "EvmProgress",
         "EvmResultClass",
         "ReadAllowanceOutcome",
@@ -432,6 +433,17 @@ fn public_surface_exports_every_declared_contract_type() {
             "lib.rs must not keep bare export {removed}"
         );
     }
+    let task_file =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/task.rs"))
+            .expect("read task.rs");
+    assert!(
+        task_file.contains("pub trait EvmOutcomeDiagnostics {"),
+        "task.rs must own the bounded EVM diagnostics projection trait"
+    );
+    assert!(
+        task_file.contains("fn bridge_diagnostics(&self) -> Option<BridgeSimulationDiagnostics>"),
+        "EVM outcomes must expose the owner bridge diagnostics projection"
+    );
     let receipt_file =
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/receipt.rs"))
             .expect("read receipt.rs");

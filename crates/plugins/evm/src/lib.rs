@@ -104,7 +104,8 @@ pub use receipt::{
     parse_receipt_flow,
 };
 pub use task::{
-    EstimateGasOutcome, EstimateGasTask, EvmOutcome, EvmProgress, EvmResultClass, EvmTask,
+    EstimateGasOutcome, EstimateGasTask, EvmOutcome, EvmOutcomeDiagnostics, EvmProgress,
+    EvmResultClass, EvmTask,
     ReadAllowanceOutcome, ReadAllowanceTask, ReadFeeQuoteOutcome, ReadFeeQuoteTask,
     ReadNonceOutcome, ReadNonceTask, ReadReceiptOutcome, ReadReceiptTask, SubmitRawOutcome,
     SubmitRawTask, VerifyNetworkOutcome, VerifyNetworkTask, estimate_gas_flow, evm_rpc_flow,

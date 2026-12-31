@@ -165,6 +165,18 @@ fn private_module_holds_no_public_declarations_and_no_sleep_or_retry_loop() {
         );
     }
     let task = fs::read_to_string(root.join("task.rs")).expect("read task.rs");
+    assert!(
+        task.contains("pub fn bridge_diagnostics(&self) -> Option<BridgeSimulationDiagnostics>"),
+        "task.rs must own the bounded Solana bridge diagnostics projection"
+    );
+    assert!(
+        task.contains("fn classify_simulation_diagnostic("),
+        "task.rs must own the Solana simulation diagnostic classification"
+    );
+    assert!(
+        task.contains("fn sanitize_diagnostic_text("),
+        "task.rs must own bounded diagnostic text sanitization"
+    );
     for required in [
         "pub read_blockhash_flow",
         "pub struct ReadBlockhashTask",

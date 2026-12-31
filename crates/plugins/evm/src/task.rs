@@ -10,7 +10,10 @@
 //! control retryable decision; the Host retry table selects retry versus stop.
 
 use serde_json::{Value, json};
-use uniclaviger_data::bridge::{BridgeChain, EvmAddress, EvmTransactionHash};
+use uniclaviger_data::bridge::{
+    BRIDGE_DIAGNOSTIC_MAX_ERROR_DATA_CHARS, BRIDGE_DIAGNOSTIC_MAX_MESSAGE_CHARS, BridgeChain,
+    BridgeSimulationDiagnosticCategory, BridgeSimulationDiagnostics, EvmAddress, EvmTransactionHash,
+};
 use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::shapes::{SafeError, SafeErrorCode};
 use uniclaviger_kernel::machine;
@@ -988,6 +991,121 @@ pub struct EvmOutcome<T> {
     pub error_detail: Option<EvmErrorDetail>,
 }
 
+/// Bounded bridge diagnostic projection owned by this EVM adapter. The Host
+/// carries the projected `bridge-output/v1` diagnostics without re-judging
+/// categories, messages, statuses or bounds.
+pub trait EvmOutcomeDiagnostics {
+    fn bridge_diagnostics(&self) -> Option<BridgeSimulationDiagnostics>;
+}
+
+fn sanitize_diagnostic_text(raw: &str, max_chars: usize) -> Option<String> {
+    let mut out = String::new();
+    let mut pending_space = false;
+    for token in raw.split_whitespace() {
+        let lower = token.to_ascii_lowercase();
+        let sensitive = token.contains("://")
+            || token.contains('@')
+            || token.contains('?')
+            || token.contains('&')
+            || token.contains('=')
+            || lower.contains("authorization")
+            || lower.contains("bearer");
+        let token = if sensitive { "[redacted]" } else { token };
+        if pending_space && !out.is_empty() {
+            out.push(' ');
+        }
+        pending_space = false;
+        if out.chars().count() >= max_chars {
+            break;
+        }
+        let remaining = max_chars - out.chars().count();
+        let piece: String = token
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(remaining)
+            .collect();
+        if !piece.is_empty() {
+            out.push_str(&piece);
+            pending_space = true;
+        }
+    }
+    let trimmed = out.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn project_bridge_diagnostics(
+    result_class: EvmResultClass,
+    error: Option<EvmError>,
+    detail: Option<&EvmErrorDetail>,
+) -> Option<BridgeSimulationDiagnostics> {
+    use BridgeSimulationDiagnosticCategory as C;
+    if result_class == EvmResultClass::Complete {
+        return None;
+    }
+    let (category, fallback) = match result_class {
+        EvmResultClass::JsonRpcError => (C::RpcRejected, "EVM RPC rejected the request"),
+        EvmResultClass::HttpRejected => (C::HttpRejected, "EVM RPC rejected the HTTP request"),
+        EvmResultClass::RateLimited => (C::TransportError, "EVM RPC rate limited the request"),
+        EvmResultClass::ServerError => (C::TransportError, "EVM RPC returned a server error"),
+        EvmResultClass::TimedOut => (C::Timeout, "EVM RPC request timed out"),
+        EvmResultClass::ConnectionFailed => (C::TransportError, "EVM RPC connection failed"),
+        EvmResultClass::ConnectionReset => (C::TransportError, "EVM RPC connection reset"),
+        EvmResultClass::MalformedResponse => {
+            (C::MalformedResponse, "EVM RPC response was malformed")
+        }
+        EvmResultClass::InvalidRequest | EvmResultClass::Refused => {
+            (C::LocalValidation, "EVM request failed local validation")
+        }
+        EvmResultClass::UnsupportedNetwork
+        | EvmResultClass::ProfileMismatch
+        | EvmResultClass::EndpointRejected
+        | EvmResultClass::EndpointProfileMismatch
+        | EvmResultClass::WrongNetwork => (
+            C::Precondition,
+            "EVM profile or endpoint precondition failed",
+        ),
+        _ => (C::Other, "EVM request failed"),
+    };
+    let message = detail
+        .and_then(|value| value.message.as_deref())
+        .and_then(|text| sanitize_diagnostic_text(text, BRIDGE_DIAGNOSTIC_MAX_MESSAGE_CHARS))
+        .or_else(|| sanitize_diagnostic_text(fallback, BRIDGE_DIAGNOSTIC_MAX_MESSAGE_CHARS));
+    let rpc_code = detail
+        .and_then(|value| value.rpc_code)
+        .or(match error {
+            Some(EvmError::JsonRpcError { code }) => Some(code),
+            _ => None,
+        });
+    let http_status = detail
+        .and_then(|value| value.http_status)
+        .or(match error {
+            Some(EvmError::HttpRejected { status }) => Some(status),
+            _ => None,
+        });
+    let mut diagnostics =
+        BridgeSimulationDiagnostics::new(category, rpc_code, message, Vec::new(), None).ok()?;
+    if let Some(status) = http_status {
+        diagnostics = diagnostics.with_http_status(status);
+    }
+    if let Some(data) = detail
+        .and_then(|value| value.data.as_deref())
+        .and_then(|text| sanitize_diagnostic_text(text, BRIDGE_DIAGNOSTIC_MAX_ERROR_DATA_CHARS))
+    {
+        diagnostics = diagnostics.with_rpc_error_data(data);
+    }
+    Some(diagnostics)
+}
+
+impl<T> EvmOutcomeDiagnostics for EvmOutcome<T> {
+    fn bridge_diagnostics(&self) -> Option<BridgeSimulationDiagnostics> {
+        project_bridge_diagnostics(self.result_class, self.error, self.error_detail.as_ref())
+    }
+}
+
 impl<T> EvmOutcome<T> {
     pub fn into_result(self) -> Result<T, EvmError> {
         match (self.result, self.error) {
@@ -1159,6 +1277,12 @@ pub struct ReadAllowanceOutcome {
     pub result: Option<AllowanceObservation>,
     pub error: Option<EvmError>,
     pub error_detail: Option<EvmErrorDetail>,
+}
+
+impl EvmOutcomeDiagnostics for ReadAllowanceOutcome {
+    fn bridge_diagnostics(&self) -> Option<BridgeSimulationDiagnostics> {
+        project_bridge_diagnostics(self.result_class, self.error, self.error_detail.as_ref())
+    }
 }
 
 impl ReadAllowanceOutcome {
@@ -1535,6 +1659,16 @@ macro_rules! evm_operation_outcome {
                     (None, Some(error)) => Err(error),
                     (None, None) => Err(EvmError::MalformedResponse),
                 }
+            }
+        }
+
+        impl EvmOutcomeDiagnostics for $outcome {
+            fn bridge_diagnostics(&self) -> Option<BridgeSimulationDiagnostics> {
+                project_bridge_diagnostics(
+                    self.result_class,
+                    self.error,
+                    self.error_detail.as_ref(),
+                )
             }
         }
     };
@@ -2655,6 +2789,12 @@ pub struct SubmitRawOutcome {
     pub result: Option<EvmTransactionHash>,
     pub error: Option<EvmError>,
     pub error_detail: Option<EvmErrorDetail>,
+}
+
+impl EvmOutcomeDiagnostics for SubmitRawOutcome {
+    fn bridge_diagnostics(&self) -> Option<BridgeSimulationDiagnostics> {
+        project_bridge_diagnostics(self.result_class, self.error, self.error_detail.as_ref())
+    }
 }
 
 impl SubmitRawOutcome {
