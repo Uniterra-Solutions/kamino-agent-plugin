@@ -387,11 +387,23 @@ data! {
 }
 
 data! {
-    /// Input to the seal operation: frozen binding and evidence dataset.
+    /// One required field still absent after collection and field
+    /// supplementation; SealReport turns this fact into the field gap.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct MissingRequiredField {
+        pub key: PositionKey,
+        pub field: FieldId,
+    }
+}
+
+data! {
+    /// Input to the SealReport operation: frozen binding, attributed evidence
+    /// dataset and required fields still absent after supplementation.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     pub struct SealRequest {
         pub binding: Binding,
-        pub dataset: Dataset,
+        pub dataset: AttributedDataset,
+        pub missing_fields: Vec<MissingRequiredField>,
     }
 }
 

@@ -40,6 +40,8 @@ fn terminal_replays_recorded_report_projection_and_redacts_rejected_input() {
         slot_range: None,
         scope_version: PageVersion::new(PAGE_VERSION),
         status: Completeness::Complete,
+        proven_empty_scope: false,
+        requires_retry: false,
         coverage: Coverage {
             sections: Vec::new(),
             accounts: Vec::new(),

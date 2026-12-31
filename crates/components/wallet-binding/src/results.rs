@@ -29,6 +29,8 @@ pub(crate) fn binding_report(
         slot_range: None,
         scope_version: page_version,
         status,
+        proven_empty_scope: false,
+        requires_retry: issues.iter().any(|issue| issue.retryable),
         coverage: Coverage {
             sections: Vec::new(),
             accounts: Vec::new(),

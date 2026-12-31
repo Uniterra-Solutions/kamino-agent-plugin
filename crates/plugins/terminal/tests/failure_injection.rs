@@ -121,6 +121,8 @@ fn terminal_input_and_output_failures_map_to_declared_classes() {
             slot_range: None,
             scope_version: PageVersion::new(PAGE_VERSION),
             status: Completeness::Complete,
+            proven_empty_scope: false,
+            requires_retry: false,
             coverage: Coverage {
                 sections: Vec::new(),
                 accounts: Vec::new(),

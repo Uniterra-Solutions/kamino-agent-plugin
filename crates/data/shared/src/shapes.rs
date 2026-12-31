@@ -1018,7 +1018,10 @@ data! {
 }
 
 data! {
-    /// The single report produced once at sealing and shared by text and JSON.
+    /// The single sealed report produced once by SealReport and shared by
+    /// text and JSON projection. `status`, `proven_empty_scope` and
+    /// `requires_retry` are the sealed answer; projections read them as facts
+    /// instead of re-deriving completeness, empty-scope or gap conclusions.
     ///
     /// `scope` carries the config identity and network the report was produced
     /// for, so binding and error reports with no `target` can still state their
@@ -1035,6 +1038,11 @@ data! {
         pub slot_range: Option<SlotRange>,
         pub scope_version: PageVersion,
         pub status: Completeness,
+        /// Sealed empty-set evidence: only a complete proven-empty query report
+        /// may claim no positions.
+        pub proven_empty_scope: bool,
+        /// Sealed gap fact: at least one sealed issue carries a retry hint.
+        pub requires_retry: bool,
         pub coverage: Coverage,
         pub groups: Vec<PositionGroup>,
         pub positions: Vec<PositionRecord>,

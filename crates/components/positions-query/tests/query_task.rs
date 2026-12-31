@@ -686,6 +686,21 @@ fn next_non_reconcile(session: &mut QueryTaskSession) -> QueryTaskOutcome {
                     QueryTaskOutcome::ReplyAccepted
                 ));
             }
+            QueryTaskOutcome::DispatchRequired(QueryDispatch::Seal(request)) => {
+                let mut sealer =
+                    uniclaviger_component_positions_query::query_task::SealReportSession::new();
+                let outcome = sealer.advance(
+                    uniclaviger_component_positions_query::query_task::SealReportInput::Start(
+                        uniclaviger_component_positions_query::query_task::SealReportStart {
+                            request,
+                        },
+                    ),
+                );
+                assert!(matches!(
+                    session.advance(QueryTaskInput::AcceptSealed(outcome)),
+                    QueryTaskOutcome::ReplyAccepted
+                ));
+            }
             other => return other,
         }
     }

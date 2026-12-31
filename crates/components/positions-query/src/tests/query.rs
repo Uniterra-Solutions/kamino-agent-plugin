@@ -558,7 +558,20 @@ fn fixture_merge_query_observations(observations: Vec<Observation>) -> Vec<Obser
 }
 
 fn seal_dataset(binding: &Binding, dataset: &Dataset) -> Report {
-    crate::query::seal_dataset(binding, &attributed_for_fixture(dataset))
+    let attributed = attributed_for_fixture(dataset);
+    let mut session = SealReportSession::new();
+    match session.advance(SealReportInput::Start(SealReportStart {
+        request: SealRequest {
+            binding: binding.clone(),
+            dataset: attributed,
+            missing_fields: Vec::new(),
+        },
+    })) {
+        SealReportOutcome::Complete(report)
+        | SealReportOutcome::Partial(report)
+        | SealReportOutcome::Error(report) => report,
+        other => panic!("expected sealed report, got {other:?}"),
+    }
 }
 
 fn settle_reconciles(session: &mut QuerySession) -> Vec<QueryDispatch> {
@@ -576,6 +589,12 @@ fn settle_reconciles(session: &mut QuerySession) -> Vec<QueryDispatch> {
                         session.accept_reconciled(attributed),
                         ReplyDisposition::Accepted
                     );
+                }
+                QueryDispatch::Seal(request) => {
+                    let mut sealer = SealReportSession::new();
+                    let outcome =
+                        sealer.advance(SealReportInput::Start(SealReportStart { request }));
+                    assert_eq!(session.accept_sealed(outcome), ReplyDisposition::Accepted);
                 }
                 other => dispatches_out.push(other),
             }
@@ -1442,7 +1461,7 @@ fn fault_table_decision_table_matches_sealed_reports() {
         }
 
         let dataset = fault_dataset(id).unwrap_or_else(|| panic!("missing builder for {id}"));
-        let assessment = crate::query::assess_dataset(&attributed_for_fixture(&dataset));
+        let assessment = SealReportSession::assess(&attributed_for_fixture(&dataset));
         let frozen_binding = Binding::bound(
             dataset.target.binding_revision,
             dataset.target.wallet.clone(),
@@ -1464,13 +1483,11 @@ fn fault_table_decision_table_matches_sealed_reports() {
             "fixture {id} proven empty"
         );
         assert_eq!(
-            requires_retry(&report),
-            expected_retry,
+            report.requires_retry, expected_retry,
             "fixture {id} retry hint"
         );
         assert_eq!(
-            may_claim_no_positions(&report),
-            expected_may_empty,
+            report.proven_empty_scope, expected_may_empty,
             "fixture {id} may claim no positions"
         );
         assert_eq!(
@@ -1493,12 +1510,12 @@ fn report_only_claims_no_positions_for_complete_proven_empty_scope() {
     assert_eq!(complete_empty.status, Completeness::Complete);
     assert!(complete_empty.positions.is_empty());
     assert!(complete_empty.groups.is_empty());
-    assert!(may_claim_no_positions(&complete_empty));
-    assert!(!requires_retry(&complete_empty));
+    assert!(complete_empty.proven_empty_scope);
+    assert!(!complete_empty.requires_retry);
 
     let partial = seal_dataset(&binding, &fault_dataset("stream_held").unwrap());
     assert_eq!(partial.status, Completeness::Partial);
-    assert!(!may_claim_no_positions(&partial));
+    assert!(!partial.proven_empty_scope);
     assert!(
         !partial.positions.is_empty(),
         "known details must be preserved"
@@ -1508,13 +1525,13 @@ fn report_only_claims_no_positions_for_complete_proven_empty_scope() {
     assert_eq!(error.status, Completeness::Error);
     assert!(error.positions.is_empty());
     assert!(error.groups.is_empty());
-    assert!(!may_claim_no_positions(&error));
-    assert!(requires_retry(&error));
+    assert!(!error.proven_empty_scope);
+    assert!(error.requires_retry);
 
     let different_slots = seal_dataset(&binding, &fault_dataset("different_slots").unwrap());
     assert_eq!(different_slots.status, Completeness::Complete);
     assert!(different_slots.issues.is_empty());
-    assert!(!requires_retry(&different_slots));
+    assert!(!different_slots.requires_retry);
     let range = different_slots.slot_range.unwrap();
     assert_eq!(range.min, Some(Slot(2000)));
     assert_eq!(range.max, Some(Slot(2007)));
@@ -1833,7 +1850,7 @@ fn scripted_session_supplements_fields_per_key_and_preserves_partial_failures() 
     };
     assert_eq!(session.reports_emitted(), 1);
     assert_eq!(report.status, Completeness::Partial);
-    assert!(requires_retry(&report));
+    assert!(report.requires_retry);
     assert!(
         report
             .issues
@@ -2407,7 +2424,7 @@ fn run_walk_case(case: &WalkCase) -> (Option<QuerySession>, String, Option<Repor
             assert_eq!(record.key.network, case.network, "case {case:?}");
         }
         assert_eq!(
-            may_claim_no_positions(report),
+            report.proven_empty_scope,
             terminal_name == "CompleteReport" && case.accounts == 0,
             "case {case:?}"
         );
@@ -2797,7 +2814,7 @@ fn mutation_checks_fail_fixed_expectations() {
             .any(|issue| issue.code == IssueCode::UnmappedField),
         "missing required field must be reported as a gap"
     );
-    assert!(!may_claim_no_positions(report));
+    assert!(!report.proven_empty_scope);
 
     // Control: supplying the field makes the same script complete.
     let mut control = start_bound(

@@ -189,15 +189,6 @@ impl TaskContract for CollectKlendTask {
     const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
 }
 
-/// Seals the single report once from evidence.
-pub struct SealReportTask;
-impl TaskContract for SealReportTask {
-    type Input = SealRequest;
-    type Output = ProcessResult<Report>;
-    const KIND: TaskKind = TaskKind::SealReport;
-    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
-}
-
 /// Projects one report into text or one parseable JSON document.
 pub struct ProjectOutputTask;
 impl TaskContract for ProjectOutputTask {
