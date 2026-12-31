@@ -624,6 +624,143 @@ fn process_write_setup_fault(fault: FileFault) -> ProcessResult<BridgePreviewRec
     }
 }
 
+/// Classification of the current preview record for a step pointer
+/// replacement decision. The preview lock is held while the record is read,
+/// expiry is reclaimed for non-history states, and every condition is judged
+/// inside the store lock.
+pub(crate) enum PreviewSupersedeLookup {
+    Replaceable,
+    AlreadyClaimed,
+    Missing,
+    Expired,
+    Backwards,
+    Fault(FileFault),
+}
+
+/// Read the current step preview under its namespace lock for a supersede
+/// compare. Available, Superseded, Stale and Failed previews are replaceable;
+/// claimed, signed, frozen, submitted, confirmed and unknown previews are not.
+pub(crate) fn lookup_preview_for_supersede(
+    store: &LocalStore,
+    digest: BridgeDigest,
+    now: Timestamp,
+) -> PreviewSupersedeLookup {
+    let dir = match existing_namespace(store, BRIDGE_PREVIEW_NAMESPACE) {
+        Ok(Some(dir)) => dir,
+        Ok(None) => return PreviewSupersedeLookup::Missing,
+        Err(fault) => return PreviewSupersedeLookup::Fault(fault),
+    };
+    let _lock = match acquire_lock(&dir) {
+        Ok(lock) => lock,
+        Err(fault) => return PreviewSupersedeLookup::Fault(fault),
+    };
+    let record = match read_preview(&dir, digest) {
+        Ok(Some(record)) => record,
+        Ok(None) => return PreviewSupersedeLookup::Missing,
+        Err(fault) => return PreviewSupersedeLookup::Fault(fault),
+    };
+    if now < record.issued_at() {
+        return PreviewSupersedeLookup::Backwards;
+    }
+    if now >= record.expires_at() {
+        if matches!(record.state(), BridgePreviewState::Unknown { .. }) {
+            return PreviewSupersedeLookup::AlreadyClaimed;
+        }
+        if matches!(
+            record.state(),
+            BridgePreviewState::Superseded { .. } | BridgePreviewState::Stale { .. }
+        ) {
+            return PreviewSupersedeLookup::Replaceable;
+        }
+        remove_file(&dir, &preview_file_name(digest));
+        return PreviewSupersedeLookup::Expired;
+    }
+    match record.state() {
+        BridgePreviewState::Available
+        | BridgePreviewState::Superseded { .. }
+        | BridgePreviewState::Stale { .. }
+        | BridgePreviewState::Failed { .. } => PreviewSupersedeLookup::Replaceable,
+        BridgePreviewState::Claimed { .. }
+        | BridgePreviewState::SignedVerified { .. }
+        | BridgePreviewState::Frozen { .. }
+        | BridgePreviewState::Submitted { .. }
+        | BridgePreviewState::Confirmed { .. }
+        | BridgePreviewState::Unknown { .. } => PreviewSupersedeLookup::AlreadyClaimed,
+    }
+}
+
+/// Mark an available step preview as superseded under its namespace lock.
+/// Non-available previews are left untouched (no-op), preserving immutable
+/// content and history. Used by the single SupersedeStepPreview operation for
+/// old-preview supersede and record-CAS compensation.
+pub(crate) fn supersede_preview_record(
+    store: &LocalStore,
+    digest: BridgeDigest,
+    now: Timestamp,
+) -> ProcessResult<BridgePreviewRecord> {
+    let dir = match ensure_namespace(store, BRIDGE_PREVIEW_NAMESPACE) {
+        Ok(dir) => dir,
+        Err(fault) => return process_write_setup_fault(fault),
+    };
+    let _lock = match acquire_lock(&dir) {
+        Ok(lock) => lock,
+        Err(fault) => return process_write_setup_fault(fault),
+    };
+    let current = match read_preview(&dir, digest) {
+        Ok(Some(current)) => current,
+        Ok(None) => return unavailable(PREVIEW_UNAVAILABLE),
+        Err(fault) => return process_fault(fault),
+    };
+    if !matches!(current.state(), BridgePreviewState::Available) {
+        return ProcessResult::Completed(current);
+    }
+    let next = match next_revision(current.revision())
+        .and_then(|revision| {
+            rebuild(
+                &current,
+                revision,
+                BridgePreviewState::Superseded {
+                    superseded_at: now,
+                },
+            )
+        })
+        .and_then(|proposed| {
+            validate_change(
+                Some(&current),
+                proposed,
+                digest,
+                current.revision(),
+                now,
+            )
+        }) {
+        Ok(next) => next,
+        Err(error) => return ProcessResult::Refused(error),
+    };
+    let bytes = match encode_preview(&next) {
+        Ok(bytes) => bytes,
+        Err(error) => return ProcessResult::Refused(error),
+    };
+    match write_atomic(
+        &dir,
+        &preview_file_name(digest),
+        &digest.to_hex(),
+        &bytes,
+        false,
+        MAX_PREVIEW_FILE_BYTES,
+    ) {
+        Ok(()) => ProcessResult::Completed(next),
+        Err(WriteFault::Exists) => refused(SafeErrorCode::WriteConflict, PREVIEW_EXISTS),
+        Err(WriteFault::NotPersisted) => ProcessResult::Failed(SafeError::new(
+            SafeErrorCode::WriteNotSubmitted,
+            PREVIEW_NOT_PERSISTED,
+        )),
+        Err(WriteFault::Uncertain) => ProcessResult::Unavailable(SafeError::new(
+            SafeErrorCode::WriteUncertain,
+            PREVIEW_UNCERTAIN,
+        )),
+    }
+}
+
 /// Read one immutable preview record without changing its namespace. The
 /// transfer-record CAS layer uses this only to verify the pointer target's
 /// checked facts relation and that the previous preview has not been claimed,

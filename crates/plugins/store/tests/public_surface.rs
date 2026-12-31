@@ -158,7 +158,7 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
     let expected: Vec<(String, String)> = [
         ("lib.rs", "pub mod task;"),
         ("lib.rs", "pub use task::{"),
-        ("lib.rs", "pub use bridge::BridgeRecordTask;"),
+        ("lib.rs", "pub use bridge::{"),
         (
             "lib.rs",
             "pub use bridge_preview::{BridgePreviewOutcome, BridgePreviewSignatureStage, BridgePreviewTask};",
@@ -297,6 +297,22 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         ("bridge.rs", "pub fn run("),
         ("bridge.rs", "pub fn load("),
         ("bridge.rs", "pub fn find_by_source_transaction("),
+        ("bridge.rs", "pub supersede_step_preview_flow {"),
+        ("bridge.rs", "pub enum SupersedeStepPreviewRefusal {"),
+        ("bridge.rs", "pub enum SupersedeStepPreviewOutcome {"),
+        (
+            "bridge.rs",
+            "pub fn terminal_state(&self) -> supersede_step_preview_flow::State {",
+        ),
+        ("bridge.rs", "pub fn error(&self) -> Option<&SafeError> {"),
+        (
+            "bridge.rs",
+            "pub fn process_result(&self) -> ProcessResult<BridgeTransferRecord> {",
+        ),
+        ("bridge.rs", "pub struct SupersedeStepPreviewTask<'a> {"),
+        ("bridge.rs", "pub fn new(store: &'a LocalStore) -> Self {"),
+        ("bridge.rs", "pub fn compare("),
+        ("bridge.rs", "pub fn commit("),
         ("bridge_preview.rs", "pub enum BridgePreviewSignatureStage {"),
         ("bridge_preview.rs", "pub enum BridgePreviewOutcome {"),
         ("bridge_preview.rs", "pub struct BridgePreviewTask<'a> {"),

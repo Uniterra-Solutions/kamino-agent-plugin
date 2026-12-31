@@ -1799,6 +1799,7 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
         .join("\n");
     assert!(host_bridge.contains("BridgeRecordTask::new("));
     assert!(host_bridge.contains("BridgePreviewTask::new("));
+    assert!(host_bridge.contains("SupersedeStepPreviewTask::new("));
     assert!(host_bridge.contains("BridgeTransferTask::new("));
     assert!(host_bridge.contains("PrepareTransferTask::new("));
     assert!(host_bridge.contains("DecideApprovalTask::new("));
@@ -1969,6 +1970,11 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
         "fail_preview_load",
         "BridgePreviewRecord::new(",
         "BRIDGE_PREVIEW_TTL_MILLIS",
+        "mark_preview_superseded",
+        "supersede_old_preview",
+        "stamp_record_pointer_revision",
+        "fn step_preview_replaceable",
+        "fn record_step",
     ] {
         assert!(
             !host_bridge.contains(forbidden),
