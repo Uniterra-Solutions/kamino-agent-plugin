@@ -292,6 +292,7 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         ("preview.rs", "pub fn new(store: &'a LocalStore) -> Self {"),
         ("preview.rs", "pub fn new(store: &'a LocalStore) -> Self {"),
         ("preview.rs", "pub fn close("),
+        ("bridge.rs", "pub enum LegacyCleanupPermission {"),
         ("bridge.rs", "pub struct BridgeRecordTask<'a> {"),
         ("bridge.rs", "pub fn new(store: &'a LocalStore) -> Self {"),
         ("bridge.rs", "pub fn run("),

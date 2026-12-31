@@ -40,7 +40,8 @@ use uniclaviger_solana_cctp::{
     ResolveRecipientInput, ResolveRecipientOutcome, ResolveRecipientTask, SolanaFeeAccount,
 };
 use uniclaviger_store::{
-    BridgePreviewTask, BridgeRecordTask, RecordStepProgressOutcome, RecordStepProgressTask,
+    BridgePreviewTask, BridgeRecordTask, LegacyCleanupPermission, RecordStepProgressOutcome,
+    RecordStepProgressTask,
 };
 use uniclaviger_terminal::{BridgeCommandInput, BridgeTransferLookup, ParsedBridgeCommand};
 use uniclaviger_tx_submit::{
@@ -51,9 +52,9 @@ use uniclaviger_tx_submit::{
 use super::{
     BridgeDependencies, BridgeRunConfig, EvmOutcomeInfo, EvmResultOutcome, IrisAttestationQuery,
     ReportParts, RuntimeNow, bridge_error, evm_error, from_safe_result, iris_fee_facts,
-    iris_unavailable_attestation, parts_from_record, query_iris_attestation_with_wait,
-    record_with_attested_message_fact, retry_evm_outcome, retry_solana_outcome, seal_report,
-    tx_error,
+    iris_unavailable_attestation, legacy_record_cleanup_permission, parts_from_record,
+    query_iris_attestation_with_wait, record_with_attested_message_fact, retry_evm_outcome,
+    retry_solana_outcome, seal_report, tx_error,
 };
 
 pub(crate) const USDC_MINT: &str = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
@@ -972,9 +973,10 @@ pub(crate) fn load_record_by_id(
     deps: &BridgeDependencies<'_>,
     transfer_id: &BridgeTransferId,
     now: Timestamp,
+    cleanup: LegacyCleanupPermission,
 ) -> Result<(Revision, BridgeTransferRecord), BridgeError> {
     let task = BridgeRecordTask::new(&deps.store);
-    from_safe_result(task.load(transfer_id, now), BridgeStage::Status).map_err(|_| {
+    from_safe_result(task.load(transfer_id, now, cleanup), BridgeStage::Status).map_err(|_| {
         bridge_error(
             BridgeErrorCode::StoreUnavailable,
             BridgeStage::Status,
@@ -1744,7 +1746,12 @@ fn resolve_lookup(
 ) -> Result<(Option<Revision>, BridgeTransferRecord, Vec<MessageId>), BridgeError> {
     match lookup {
         BridgeTransferLookup::TransferId { transfer_id } => {
-            let (revision, record) = load_record_by_id(deps, transfer_id, now)?;
+            let (revision, record) = load_record_by_id(
+                deps,
+                transfer_id,
+                now,
+                legacy_record_cleanup_permission(),
+            )?;
             let candidates = record.message_id().into_iter().collect();
             Ok((Some(revision), record, candidates))
         }
@@ -1777,7 +1784,11 @@ fn resolve_lookup(
                         Some(_) if complete => {
                             if let ProcessResult::Completed(Some((revision, record))) =
                                 BridgeRecordTask::new(&deps.store)
-                                    .find_by_source_transaction(transaction, now)
+                                    .find_by_source_transaction(
+                                        transaction,
+                                        now,
+                                        legacy_record_cleanup_permission(),
+                                    )
                             {
                                 let ids = candidates_ids(&record);
                                 return Ok((Some(revision), record, ids));
@@ -1792,7 +1803,11 @@ fn resolve_lookup(
                         _ => {
                             if let ProcessResult::Completed(Some((revision, record))) =
                                 BridgeRecordTask::new(&deps.store)
-                                    .find_by_source_transaction(transaction, now)
+                                    .find_by_source_transaction(
+                                        transaction,
+                                        now,
+                                        legacy_record_cleanup_permission(),
+                                    )
                             {
                                 let ids = candidates_ids(&record);
                                 return Ok((Some(revision), record, ids));
@@ -1804,14 +1819,22 @@ fn resolve_lookup(
                     if candidates.is_empty() {
                         if let ProcessResult::Completed(Some((revision, record))) =
                             BridgeRecordTask::new(&deps.store)
-                                .find_by_source_transaction(transaction, now)
+                                .find_by_source_transaction(
+                                    transaction,
+                                    now,
+                                    legacy_record_cleanup_permission(),
+                                )
                         {
                             let ids = candidates_ids(&record);
                             return Ok((Some(revision), record, ids));
                         }
                         if let Some(approve_id) = evm_approve_transfer_id(profile, &receipt)
-                            && let Ok((revision, record)) =
-                                load_record_by_id(deps, &approve_id, now)
+                            && let Ok((revision, record)) = load_record_by_id(
+                                deps,
+                                &approve_id,
+                                now,
+                                legacy_record_cleanup_permission(),
+                            )
                         {
                             let ids = candidates_ids(&record);
                             return Ok((Some(revision), record, ids));
@@ -1833,7 +1856,11 @@ fn resolve_lookup(
                         && error.code() == BridgeErrorCode::NoMatchingTransfer
                         && let ProcessResult::Completed(Some((revision, persisted))) =
                             BridgeRecordTask::new(&deps.store)
-                                .find_by_source_transaction(transaction, now)
+                                .find_by_source_transaction(
+                                    transaction,
+                                    now,
+                                    legacy_record_cleanup_permission(),
+                                )
                         && resolved_effective_message_id(&persisted)
                             == Some(requested)
                     {
@@ -1889,7 +1916,12 @@ fn resolve_lookup(
             }
             if let Some(record) = source_facts_from_observed(deps, route, &observed, transaction) {
                 if let Ok((revision, persisted)) =
-                    load_record_by_id(deps, record.transfer_id(), now)
+                    load_record_by_id(
+                        deps,
+                        record.transfer_id(),
+                        now,
+                        legacy_record_cleanup_permission(),
+                    )
                 {
                     return Ok((Some(revision), persisted, candidates_ids(&record)));
                 }

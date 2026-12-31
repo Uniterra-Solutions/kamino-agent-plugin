@@ -13,6 +13,7 @@ use uniclaviger_evm::{
 };
 use uniclaviger_store::{
     BridgePreviewTask, BridgeRecordTask, ClaimStepPreviewOutcome, ClaimStepPreviewTask,
+    LegacyCleanupPermission,
 };
 
 fn run_argv(h: &mut BridgeHarness, argv: &[String]) -> (u8, String) {
@@ -686,7 +687,7 @@ fn solana_source_burn_execute_uses_main_slot_and_event_account_two_signatures() 
     // never stores a complete signed transaction or any signing secret.
     let now = h.clock.now();
     let record = match BridgeRecordTask::new(&h.root.store())
-        .load(&BridgeTransferId::parse(&transfer_id).unwrap(), now)
+        .load(&BridgeTransferId::parse(&transfer_id).unwrap(), now, LegacyCleanupPermission::Permitted)
     {
         uniclaviger_data::contracts::ProcessResult::Completed((_, record)) => record,
         other => panic!("record load failed: {other:?}"),
@@ -775,7 +776,7 @@ fn solana_source_unknown_resends_only_same_bytes_and_definite_failure_retires() 
     let event_account = h.signer.last_event_public_key().unwrap();
     let now = h.clock.now();
     let record_before = match BridgeRecordTask::new(&h.root.store())
-        .load(&BridgeTransferId::parse(&transfer_id).unwrap(), now)
+        .load(&BridgeTransferId::parse(&transfer_id).unwrap(), now, LegacyCleanupPermission::Permitted)
     {
         uniclaviger_data::contracts::ProcessResult::Completed((_, record)) => record,
         other => panic!("record load failed: {other:?}"),
@@ -821,7 +822,7 @@ fn solana_source_unknown_resends_only_same_bytes_and_definite_failure_retires() 
     assert_eq!(h.signer.stats().event_allocate_calls, 1);
     assert_eq!(h.signer.stats().event_retire_calls, 0);
     let record_after = match BridgeRecordTask::new(&h.root.store())
-        .load(&BridgeTransferId::parse(&transfer_id).unwrap(), now)
+        .load(&BridgeTransferId::parse(&transfer_id).unwrap(), now, LegacyCleanupPermission::Permitted)
     {
         uniclaviger_data::contracts::ProcessResult::Completed((_, record)) => record,
         other => panic!("record load failed: {other:?}"),
@@ -981,7 +982,7 @@ fn resimulation_creates_new_immutable_preview_and_moves_current_pointer() {
     let store = h.root.store();
     let record_task = BridgeRecordTask::new(&store);
     let preview_task = BridgePreviewTask::new(&store);
-    let (_, record1) = match record_task.load(&transfer_id, now) {
+    let (_, record1) = match record_task.load(&transfer_id, now, LegacyCleanupPermission::Permitted) {
         uniclaviger_data::contracts::ProcessResult::Completed(value) => value,
         other => panic!("record load failed: {other:?}"),
     };
@@ -1005,7 +1006,7 @@ fn resimulation_creates_new_immutable_preview_and_moves_current_pointer() {
     let digest2 = BridgeDigest::parse_hex(second["confirmationDigest"].as_str().unwrap()).unwrap();
     assert_ne!(digest1, digest2);
     let later = h.clock.now();
-    let (_, record2) = match record_task.load(&transfer_id, later) {
+    let (_, record2) = match record_task.load(&transfer_id, later, LegacyCleanupPermission::Permitted) {
         uniclaviger_data::contracts::ProcessResult::Completed(value) => value,
         other => panic!("record load failed: {other:?}"),
     };
@@ -1081,7 +1082,7 @@ fn stale_digest_execute_resimulates_to_needs_preview_with_zero_sign_or_send() {
     assert_eq!(h.solana.count_method("sendTransaction"), 0);
     assert_eq!(preview_file_count(&h), 3);
     let later = h.clock.now();
-    let (_, record) = match BridgeRecordTask::new(&h.root.store()).load(&transfer_id, later) {
+    let (_, record) = match BridgeRecordTask::new(&h.root.store()).load(&transfer_id, later, LegacyCleanupPermission::Permitted) {
         uniclaviger_data::contracts::ProcessResult::Completed(value) => value,
         other => panic!("record load failed: {other:?}"),
     };
@@ -1123,7 +1124,7 @@ fn claimed_and_unknown_previews_cannot_be_replaced_by_resimulation() {
     let digest = BridgeDigest::parse_hex(first["confirmationDigest"].as_str().unwrap()).unwrap();
     let transfer_id = BridgeTransferId::parse(first["transferId"].as_str().unwrap()).unwrap();
     let now = h.clock.now();
-    let (_, stored_record) = match BridgeRecordTask::new(&h.root.store()).load(&transfer_id, now) {
+    let (_, stored_record) = match BridgeRecordTask::new(&h.root.store()).load(&transfer_id, now, LegacyCleanupPermission::Permitted) {
         uniclaviger_data::contracts::ProcessResult::Completed(value) => value,
         other => panic!("record load failed: {other:?}"),
     };
@@ -1147,7 +1148,7 @@ fn claimed_and_unknown_previews_cannot_be_replaced_by_resimulation() {
     assert_eq!(h.evm.count_method("eth_sendRawTransaction"), 0);
     assert_eq!(h.signer.stats().sign_calls, 0);
     assert_eq!(preview_file_count(&h), 1);
-    let (_, record) = match BridgeRecordTask::new(&h.root.store()).load(&transfer_id, now) {
+    let (_, record) = match BridgeRecordTask::new(&h.root.store()).load(&transfer_id, now, LegacyCleanupPermission::Permitted) {
         uniclaviger_data::contracts::ProcessResult::Completed(value) => value,
         other => panic!("record load failed: {other:?}"),
     };
@@ -1183,7 +1184,7 @@ fn claimed_and_unknown_previews_cannot_be_replaced_by_resimulation() {
     assert_eq!(preview_file_count(&unknown), previews_before);
     let now_unknown = unknown.clock.now();
     let (_, record_unknown) =
-        match BridgeRecordTask::new(&unknown.root.store()).load(&transfer_unknown, now_unknown) {
+        match BridgeRecordTask::new(&unknown.root.store()).load(&transfer_unknown, now_unknown, LegacyCleanupPermission::Permitted) {
             uniclaviger_data::contracts::ProcessResult::Completed(value) => value,
             other => panic!("record load failed: {other:?}"),
         };

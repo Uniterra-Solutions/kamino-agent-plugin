@@ -69,7 +69,8 @@ use super::{
     BridgeDependencies, EvmOutcomeInfo, EvmResultOutcome, ReportParts, RuntimeNow, bridge_error,
     bridge_evm_diagnostics, bridge_simulation_diagnostics_from_tx_error,
     bridge_simulation_diagnostics_from_write_error, bridge_submit_solana_diagnostics, evm_error,
-    from_safe_result, parts_from_record, query_iris_attestation_with_wait, seal_report, tx_error,
+    from_safe_result, legacy_record_cleanup_permission, parts_from_record,
+    query_iris_attestation_with_wait, seal_report, tx_error,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -281,7 +282,12 @@ fn ensure_record(
     now: Timestamp,
 ) -> Result<(Revision, BridgeTransferRecord), BridgeError> {
     let transfer_id = initial.transfer_id().clone();
-    match load_record_by_id(deps, &transfer_id, now) {
+    match load_record_by_id(
+        deps,
+        &transfer_id,
+        now,
+        legacy_record_cleanup_permission(),
+    ) {
         Ok(found) => Ok(found),
         Err(error) if error.code() == BridgeErrorCode::StoreUnavailable => {
             let stored = from_safe_result(
@@ -3338,14 +3344,17 @@ fn run_receive(
     payer: ChainAccountAddress,
     message_id: Option<MessageId>,
 ) -> Result<BridgeReport, BridgeError> {
-    let (mut revision, record) = load_record_by_id(deps, &transfer_id, now).map_err(|_| {
-        bridge_error(
-            BridgeErrorCode::StoreUnavailable,
-            BridgeStage::Receive,
-            false,
-            "load the durable transfer record before receive",
-        )
-    })?;
+    let (mut revision, record) =
+        load_record_by_id(deps, &transfer_id, now, legacy_record_cleanup_permission()).map_err(
+            |_| {
+                bridge_error(
+                    BridgeErrorCode::StoreUnavailable,
+                    BridgeStage::Receive,
+                    false,
+                    "load the durable transfer record before receive",
+                )
+            },
+        )?;
     if record.route().destination() != destination {
         return Err(bridge_error(
             BridgeErrorCode::WrongChain,

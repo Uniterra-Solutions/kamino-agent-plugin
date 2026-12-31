@@ -30,7 +30,7 @@ use uniclaviger_evm::{
     ReadFeeQuoteOutcome, ReadNonceOutcome, ReadReceiptOutcome, VerifyNetworkOutcome,
 };
 use uniclaviger_signer_client::{SignerClient, SignerClientError};
-use uniclaviger_store::LocalStore;
+use uniclaviger_store::{LegacyCleanupPermission, LocalStore};
 use uniclaviger_tx_submit::{
     SendOutcome, SimulationDiagnostic, TxSubmitError, TxSubmitOutcome, TxSubmitResultClass,
 };
@@ -432,6 +432,14 @@ pub(crate) fn retry_solana_outcome(result_class: TxSubmitResultClass) -> HostSol
         | TxSubmitResultClass::Malformed
         | TxSubmitResultClass::Failed => HostSolanaRetry::Stop,
     }
+}
+
+/// Explicit Host permission for a locked durable record read to perform
+/// best-effort cleanup of a legacy signed-transaction fact. The store never
+/// decides cleanup on its own; the Host grants it here and the store performs
+/// any rewrite inside the same record lock critical section.
+pub(crate) fn legacy_record_cleanup_permission() -> LegacyCleanupPermission {
+    LegacyCleanupPermission::Permitted
 }
 
 /// All injected dependencies for one bridge command Host invocation.

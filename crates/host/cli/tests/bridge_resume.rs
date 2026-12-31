@@ -8,7 +8,7 @@ use bridge_support::*;
 use serde_json::Value;
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::shapes::{MintId, RequestId, Revision, Timestamp, WalletAddress};
-use uniclaviger_store::BridgeRecordTask;
+use uniclaviger_store::{BridgeRecordTask, LegacyCleanupPermission};
 
 fn run_argv(h: &mut BridgeHarness, argv: &[String]) -> (u8, String) {
     let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
@@ -387,7 +387,7 @@ fn status_resume_after_preview_expiry_keep_record_pointer_and_never_resimulate()
     let now = h.clock.now();
     let old_pointer = {
         let (_, record) = match BridgeRecordTask::new(&h.root.store())
-            .load(&BridgeTransferId::parse(&transfer_id).unwrap(), now)
+            .load(&BridgeTransferId::parse(&transfer_id).unwrap(), now, LegacyCleanupPermission::Permitted)
         {
             uniclaviger_data::contracts::ProcessResult::Completed(value) => value,
             other => panic!("record load failed: {other:?}"),
@@ -440,7 +440,7 @@ fn status_resume_after_preview_expiry_keep_record_pointer_and_never_resimulate()
     assert_eq!(count_previews(&previews_dir), previews_before);
     let later = h.clock.now();
     let (_, record_after) = match BridgeRecordTask::new(&h.root.store())
-        .load(&BridgeTransferId::parse(&transfer_id).unwrap(), later)
+        .load(&BridgeTransferId::parse(&transfer_id).unwrap(), later, LegacyCleanupPermission::Permitted)
     {
         uniclaviger_data::contracts::ProcessResult::Completed(value) => value,
         other => panic!("record load failed: {other:?}"),
@@ -457,6 +457,7 @@ fn status_resume_after_preview_expiry_keep_record_pointer_and_never_resimulate()
     let (_, record_new) = match BridgeRecordTask::new(&h.root.store()).load(
         &BridgeTransferId::parse(&transfer_id).unwrap(),
         h.clock.now(),
+        LegacyCleanupPermission::Permitted,
     ) {
         uniclaviger_data::contracts::ProcessResult::Completed(value) => value,
         other => panic!("record load failed: {other:?}"),

@@ -19,7 +19,7 @@ use uniclaviger_data::shapes::WalletAddress;
 use uniclaviger_evm::{
     EvmProfile, ExtractBurnInput, ExtractBurnTask, ParseReceiptInput, ParseReceiptTask,
 };
-use uniclaviger_store::{BridgePreviewTask, BridgeRecordTask};
+use uniclaviger_store::{BridgePreviewTask, BridgeRecordTask, LegacyCleanupPermission};
 
 const RECONCILE_DIR: &str = "fixtures/rpc/evm-bridge-reconcile";
 const ARB_TOKEN: &str = "0xaf88d065e77c8cc2239327c5edb3a432268e5831";
@@ -102,7 +102,7 @@ fn record_path(h: &BridgeHarness, id: &BridgeTransferId) -> std::path::PathBuf {
 
 fn load_record(h: &BridgeHarness, id: &BridgeTransferId) -> BridgeTransferRecord {
     let now = h.clock.now();
-    match BridgeRecordTask::new(&h.root.store()).load(id, now) {
+    match BridgeRecordTask::new(&h.root.store()).load(id, now, LegacyCleanupPermission::Permitted) {
         ProcessResult::Completed((_, record)) => record,
         other => panic!("record load failed: {other:?}"),
     }
