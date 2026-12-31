@@ -1808,6 +1808,7 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
     assert!(host_bridge.contains("ResolveRecipientTask::new("));
     assert!(host_bridge.contains("ExtractSentTask::new("));
     assert!(host_bridge.contains("MatchEventTemplateTask::new("));
+    assert!(host_bridge.contains("AssessFeesTask::new("));
     for forbidden in [
         "StoreWriteTask::new(",
         "StoreReadTask::new(",
@@ -1853,6 +1854,9 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
         "extract_message_received_event",
         "check_event_account_status",
         "instruction.accounts.get(11)",
+        "SolanaRentEstimate::new(",
+        "solana_fee_quote(deps, &owner, 428",
+        "solana_fee_quote(deps, &payer, 9",
     ] {
         assert!(
             !host_bridge.contains(forbidden),

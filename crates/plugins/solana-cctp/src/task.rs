@@ -276,6 +276,156 @@ machine! {
     }
 }
 
+machine! {
+    /// AssessFees operation: resolve the positive account size used for a
+    /// Solana fee/rent check, convert an observed rent lamports fact into the
+    /// checked rent estimate without filling unknown values with zero, or
+    /// assess explicit network fee, rent and payer balance facts into typed
+    /// costs and a blocking error. Every other cell is an explicit reject
+    /// returning None with no self-loop.
+    pub assess_fees_flow {
+        initial: Requested;
+        states { Requested, Assessing, Finalizing }
+        terminal { AccountBytes, Rent, Costs }
+        events {
+            Begin, AccountResolved, RentResolved, CostsResolved,
+            ReachAccountBytes, ReachRent, ReachCosts
+        }
+        open {}
+        transitions {
+            Requested { Begin => Assessing }
+            Assessing {
+                AccountResolved => Finalizing,
+                RentResolved => Finalizing,
+                CostsResolved => Finalizing,
+            }
+            Finalizing {
+                ReachAccountBytes => AccountBytes,
+                ReachRent => Rent,
+                ReachCosts => Costs,
+            }
+        }
+        reject {
+            Requested {
+                AccountResolved, RentResolved, CostsResolved,
+                ReachAccountBytes, ReachRent, ReachCosts
+            }
+            Assessing { Begin, ReachAccountBytes, ReachRent, ReachCosts }
+            Finalizing { Begin, AccountResolved, RentResolved, CostsResolved }
+        }
+    }
+}
+
+/// Solana fee/rent account purpose. `BurnEvent` derives the MessageSent
+/// event-account size from the burn message layout, `UsedNonce` is the
+/// destination used-nonce account, `RecipientAta` is the SPL token account
+/// rent quote size and `Explicit` carries an already-declared byte count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SolanaFeeAccount {
+    BurnEvent { amount: UsdcAmount, fee_bound: UsdcFee },
+    UsedNonce,
+    RecipientAta,
+    Explicit(u64),
+}
+
+/// Declared input for the AssessFees operation.
+#[derive(Debug, Clone, Copy)]
+pub enum AssessFeesInput<'a> {
+    AccountBytes { account: SolanaFeeAccount },
+    Rent {
+        account: SolanaFeeAccount,
+        rent_lamports: &'a Fact<u64>,
+    },
+    Assess {
+        account: SolanaFeeAccount,
+        quote: &'a SolanaFeeQuote,
+    },
+}
+
+/// AssessFees answer: the resolved rent-exempt account size, the checked rent
+/// fact with explicit unknown reasons, or the complete fee/rent costs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AssessFeesOutcome {
+    AccountBytes(u64),
+    Rent(Fact<SolanaRentEstimate>),
+    Costs(SolanaFeeAssessment),
+}
+
+impl AssessFeesOutcome {
+    pub fn terminal_state(&self) -> assess_fees_flow::State {
+        match self {
+            Self::AccountBytes(_) => assess_fees_flow::State::AccountBytes,
+            Self::Rent(_) => assess_fees_flow::State::Rent,
+            Self::Costs(_) => assess_fees_flow::State::Costs,
+        }
+    }
+}
+
+/// The single public AssessFees operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct AssessFeesTask;
+
+impl AssessFeesTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn run(&self, input: AssessFeesInput<'_>) -> AssessFeesOutcome {
+        let mut state = assess_fees_flow::State::Requested
+            .step(assess_fees_flow::Event::Begin)
+            .expect("assess_fees_flow accepts Begin from Requested");
+        match input {
+            AssessFeesInput::AccountBytes { account } => {
+                let bytes = fee::account_bytes(&account);
+                state = state
+                    .step(assess_fees_flow::Event::AccountResolved)
+                    .expect("assess_fees_flow declares resolved account bytes");
+                let terminal = state
+                    .step(assess_fees_flow::Event::ReachAccountBytes)
+                    .expect("assess_fees_flow reaches AccountBytes");
+                debug_assert_eq!(terminal, assess_fees_flow::State::AccountBytes);
+                AssessFeesOutcome::AccountBytes(bytes)
+            }
+            AssessFeesInput::Rent {
+                account,
+                rent_lamports,
+            } => {
+                let bytes = fee::account_bytes(&account);
+                let fact = fee::rent_fact(bytes, rent_lamports);
+                state = state
+                    .step(assess_fees_flow::Event::RentResolved)
+                    .expect("assess_fees_flow declares resolved rent");
+                let terminal = state
+                    .step(assess_fees_flow::Event::ReachRent)
+                    .expect("assess_fees_flow reaches Rent");
+                debug_assert_eq!(terminal, assess_fees_flow::State::Rent);
+                AssessFeesOutcome::Rent(fact)
+            }
+            AssessFeesInput::Assess { account, quote } => {
+                let account_bytes = fee::account_bytes(&account);
+                let assessment = map_fee_assessment(
+                    account_bytes,
+                    fee::assess_fee_quote(
+                        account_bytes,
+                        &quote.network_fee_lamports,
+                        &quote.rent_lamports,
+                        &quote.available_lamports,
+                        fee::stage_for(&account),
+                    ),
+                );
+                state = state
+                    .step(assess_fees_flow::Event::CostsResolved)
+                    .expect("assess_fees_flow declares resolved costs");
+                let terminal = state
+                    .step(assess_fees_flow::Event::ReachCosts)
+                    .expect("assess_fees_flow reaches Costs");
+                debug_assert_eq!(terminal, assess_fees_flow::State::Costs);
+                AssessFeesOutcome::Costs(assessment)
+            }
+        }
+    }
+}
+
 /// Declared input for the ExtractSent operation.
 #[derive(Debug, Clone, Copy)]
 pub enum ExtractSentInput<'a> {
@@ -650,7 +800,6 @@ impl ResolveRecipientTask {
     }
 }
 
-const USED_NONCE_ACCOUNT_BYTES: u64 = 9;
 const ATTESTATION_SIGNATURE_LEN: usize = 65;
 
 /// One observed Solana account snapshot supplied by the Host RPC adapter.
@@ -1317,21 +1466,6 @@ impl SolanaCctpTask {
         })
     }
 
-    /// Assess explicit fee, rent and payer balance facts. Unknown quotes keep
-    /// their reason and never become zero.
-    pub fn assess_fees(&self, account_bytes: u64, quote: &SolanaFeeQuote) -> SolanaFeeAssessment {
-        map_fee_assessment(
-            account_bytes,
-            fee::assess_fee_quote(
-                account_bytes,
-                &quote.network_fee_lamports,
-                &quote.rent_lamports,
-                &quote.available_lamports,
-                BridgeStage::Quote,
-            ),
-        )
-    }
-
     pub fn parse_message(&self, message: &[u8]) -> Result<ExtractedCctpMessage, BridgeError> {
         message::parse_message(message).map(extracted)
     }
@@ -1464,18 +1598,12 @@ impl SolanaCctpTask {
             ));
         }
 
-        let burn_message_len =
-            message::burn_message_len(request.amount.base_units(), request.fee_bound.base_units());
-        let event_account_bytes = event::message_sent_account_size(burn_message_len) as u64;
-        let assessment = map_fee_assessment(
-            event_account_bytes,
-            fee::assess_fee_quote(
-                event_account_bytes,
-                &request.fee_quote.network_fee_lamports,
-                &request.fee_quote.rent_lamports,
-                &request.fee_quote.available_lamports,
-                BridgeStage::Burn,
-            ),
+        let assessment = assess_fees_operation(
+            SolanaFeeAccount::BurnEvent {
+                amount: request.amount,
+                fee_bound: request.fee_bound,
+            },
+            &request.fee_quote,
         );
         if let Some(error) = &assessment.error {
             return Err(error.clone());
@@ -1662,15 +1790,9 @@ impl SolanaCctpTask {
             ));
         }
 
-        let assessment = map_fee_assessment(
-            USED_NONCE_ACCOUNT_BYTES,
-            fee::assess_fee_quote(
-                USED_NONCE_ACCOUNT_BYTES,
-                &request.fee_quote.network_fee_lamports,
-                &request.fee_quote.rent_lamports,
-                &request.fee_quote.available_lamports,
-                BridgeStage::Receive,
-            ),
+        let assessment = assess_fees_operation(
+            SolanaFeeAccount::UsedNonce,
+            &request.fee_quote,
         );
         if let Some(error) = &assessment.error {
             return Err(error.clone());
@@ -1800,6 +1922,16 @@ fn instruction_view(instruction: &InstructionData) -> CctpInstructionView {
             })
             .collect(),
         data: instruction.data.clone(),
+    }
+}
+
+fn assess_fees_operation(
+    account: SolanaFeeAccount,
+    quote: &SolanaFeeQuote,
+) -> SolanaFeeAssessment {
+    match AssessFeesTask::new().run(AssessFeesInput::Assess { account, quote }) {
+        AssessFeesOutcome::Costs(assessment) => assessment,
+        _ => unreachable!("AssessFees operation always answers Costs for Assess input"),
     }
 }
 

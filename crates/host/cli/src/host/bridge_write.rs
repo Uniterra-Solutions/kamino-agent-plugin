@@ -37,10 +37,10 @@ use uniclaviger_evm::{
     VerifySignatureInput, VerifySignatureTask,
 };
 use uniclaviger_solana_cctp::{
-    BurnPlanRequest, CctpPlan, CctpSignerSignature, CompiledCctpTransaction, ExtractSentInput,
-    ExtractSentOutcome, ExtractSentTask, MatchEventTemplateInput, MatchEventTemplateOutcome,
-    MatchEventTemplateTask, ObservedSolanaAccount, ReceivePlanRequest, SolanaCctpTask,
-    SolanaFeeQuote,
+    AssessFeesInput, AssessFeesOutcome, AssessFeesTask, BurnPlanRequest, CctpPlan,
+    CctpSignerSignature, CompiledCctpTransaction, ExtractSentInput, ExtractSentOutcome,
+    ExtractSentTask, MatchEventTemplateInput, MatchEventTemplateOutcome, MatchEventTemplateTask,
+    ObservedSolanaAccount, ReceivePlanRequest, SolanaCctpTask, SolanaFeeAccount, SolanaFeeQuote,
 };
 use uniclaviger_store::{
     BridgePreviewOutcome, BridgePreviewSignatureStage, BridgePreviewTask, BridgeRecordTask,
@@ -57,7 +57,7 @@ use super::bridge_read::{
     estimate_gas_task, evm_task, fact_value, load_record_by_id, native_usdc_asset, persist_record,
     read_allowance_task, read_evm_transaction_nonce, read_fee_quote_task, read_nonce_task,
     read_receipt_task, read_solana_account, read_solana_recipient, recipient_from_input,
-    resolve_recipient_address, retry_evm, retry_solana, solana_rent_fact, solana_tx_config,
+    resolve_recipient_address, retry_evm, retry_solana, solana_tx_config,
     verify_network_task,
 };
 use super::{
@@ -609,9 +609,13 @@ fn evm_outcome<O: EvmResultOutcome>(outcome: O) -> Result<O::Output, BridgeError
 fn solana_fee_quote(
     deps: &BridgeDependencies<'_>,
     payer: &WalletAddress,
-    account_bytes: u64,
+    account: SolanaFeeAccount,
     network_fee: Fact<u64>,
 ) -> Result<SolanaFeeQuote, BridgeError> {
+    let account_bytes = match AssessFeesTask::new().run(AssessFeesInput::AccountBytes { account }) {
+        AssessFeesOutcome::AccountBytes(bytes) => bytes,
+        _ => return Err(unsupported_stage(BridgeStage::Precheck)),
+    };
     let config = solana_tx_config(deps)?;
     let task = TxSubmitTask::new(deps.solana_transport, &config);
     let balance = match retry_solana(deps, || task.get_balance(payer)) {
@@ -627,10 +631,9 @@ fn solana_fee_quote(
             .map_err(|_| unsupported_stage(BridgeStage::Precheck))?,
         ),
     };
+    let bytes = u32::try_from(account_bytes).unwrap_or(u32::MAX);
     let rent_task = QuoteRentTask::new(deps.solana_transport, &config);
-    let rent = match retry_solana(deps, || {
-        rent_task.run(&QuoteRentRequest::new(account_bytes as u32))
-    }) {
+    let rent = match retry_solana(deps, || rent_task.run(&QuoteRentRequest::new(bytes))) {
         QuoteRentOutcome {
             rent: Some(rent), ..
         } => Fact::Known(rent.lamports),
@@ -685,8 +688,12 @@ fn compile_burn_plan(
         Err(error) => return Err(tx_error(error, BridgeStage::Burn).into()),
     };
     let planner = SolanaCctpTask::new();
+    let fee_account = SolanaFeeAccount::BurnEvent {
+        amount: record.amount(),
+        fee_bound: record.fee_bound(),
+    };
     let placeholder_fee = Fact::Known(1u64);
-    let placeholder_quote = solana_fee_quote(deps, &owner, 428, placeholder_fee)?;
+    let placeholder_quote = solana_fee_quote(deps, &owner, fee_account, placeholder_fee)?;
     let request = BurnPlanRequest {
         route: record.route(),
         owner: owner.clone(),
@@ -717,7 +724,7 @@ fn compile_burn_plan(
         }
         _ => return Err(unsupported_stage(BridgeStage::Burn).into()),
     };
-    let real_quote = solana_fee_quote(deps, &owner, 428, network_fee)?;
+    let real_quote = solana_fee_quote(deps, &owner, fee_account, network_fee)?;
     let request = BurnPlanRequest {
         fee_quote: real_quote,
         ..request
@@ -1180,8 +1187,9 @@ fn solana_compiled_receive(
         Err(error) => return Err(tx_error(error, BridgeStage::Receive)),
     };
     let planner = SolanaCctpTask::new();
+    let fee_account = SolanaFeeAccount::UsedNonce;
     let placeholder_fee = Fact::Known(1u64);
-    let placeholder_quote = solana_fee_quote(deps, &payer, 9, placeholder_fee)?;
+    let placeholder_quote = solana_fee_quote(deps, &payer, fee_account, placeholder_fee)?;
     let request = ReceivePlanRequest {
         message: raw_message.to_vec(),
         attestation: attestation.to_vec(),
@@ -1210,7 +1218,7 @@ fn solana_compiled_receive(
         }
         _ => return Err(unsupported_stage(BridgeStage::Receive)),
     };
-    let real_quote = solana_fee_quote(deps, &payer, 9, network_fee)?;
+    let real_quote = solana_fee_quote(deps, &payer, fee_account, network_fee)?;
     let request = ReceivePlanRequest {
         fee_quote: real_quote,
         ..request

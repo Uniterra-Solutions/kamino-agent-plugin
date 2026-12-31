@@ -34,10 +34,11 @@ use uniclaviger_rpc::{
     ReadTransactionRequest, ReadTransactionResultClass, ReadTransactionTask,
 };
 use uniclaviger_solana_cctp::{
-    ExtractSentInput, ExtractSentOutcome, ExtractSentTask, MatchEventTemplateInput,
-    MatchEventTemplateOutcome, MatchEventTemplateTask, ObservedSolanaAccount,
-    ObservedSolanaInstruction, ObservedSolanaTransaction, ResolveRecipientInput,
-    ResolveRecipientOutcome, ResolveRecipientTask, SolanaCctpTask, SolanaFeeQuote,
+    AssessFeesInput, AssessFeesOutcome, AssessFeesTask, ExtractSentInput, ExtractSentOutcome,
+    ExtractSentTask, MatchEventTemplateInput, MatchEventTemplateOutcome, MatchEventTemplateTask,
+    ObservedSolanaAccount, ObservedSolanaInstruction, ObservedSolanaTransaction,
+    ResolveRecipientInput, ResolveRecipientOutcome, ResolveRecipientTask, SolanaCctpTask,
+    SolanaFeeAccount,
 };
 use uniclaviger_store::{BridgePreviewTask, BridgeRecordTask};
 use uniclaviger_terminal::{BridgeCommandInput, BridgeTransferLookup, ParsedBridgeCommand};
@@ -529,28 +530,39 @@ pub(crate) fn evm_native_fee(
     }
 }
 
-pub(crate) fn solana_rent_fact(
-    deps: &BridgeDependencies<'_>,
-    account_bytes: u64,
-) -> Fact<SolanaRentEstimate> {
+pub(crate) fn solana_rent_fact(deps: &BridgeDependencies<'_>) -> Fact<SolanaRentEstimate> {
     let Ok(config) = solana_tx_config(deps) else {
         return Fact::Unknown(unknown_reason(
             UnknownReasonCode::SourceUnavailable,
             "Solana RPC endpoint is invalid",
         ));
     };
+    let account = SolanaFeeAccount::RecipientAta;
+    let account_bytes = match AssessFeesTask::new().run(AssessFeesInput::AccountBytes { account }) {
+        AssessFeesOutcome::AccountBytes(bytes) => bytes,
+        _ => {
+            return Fact::Unknown(unknown_reason(
+                UnknownReasonCode::SourceUnavailable,
+                "Solana rent exemption quote is unavailable",
+            ));
+        }
+    };
     let task = QuoteRentTask::new(deps.solana_transport, &config);
     let bytes = u32::try_from(account_bytes).unwrap_or(u32::MAX);
-    match retry_solana(deps, || task.run(&QuoteRentRequest::new(bytes))) {
+    let rent_lamports = match retry_solana(deps, || task.run(&QuoteRentRequest::new(bytes))) {
         QuoteRentOutcome {
             rent: Some(rent), ..
-        } => match SolanaRentEstimate::new(account_bytes, rent.lamports) {
-            Ok(value) => Fact::Known(value),
-            Err(_) => Fact::Unknown(unknown_reason(
-                UnknownReasonCode::UnsupportedFormat,
-                "Solana rent quote is invalid",
-            )),
-        },
+        } => Fact::Known(rent.lamports),
+        _ => Fact::Unknown(unknown_reason(
+            UnknownReasonCode::SourceUnavailable,
+            "Solana rent exemption quote is unavailable",
+        )),
+    };
+    match AssessFeesTask::new().run(AssessFeesInput::Rent {
+        account,
+        rent_lamports: &rent_lamports,
+    }) {
+        AssessFeesOutcome::Rent(fact) => fact,
         _ => Fact::Unknown(unknown_reason(
             UnknownReasonCode::SourceUnavailable,
             "Solana rent exemption quote is unavailable",
@@ -673,7 +685,7 @@ pub(crate) fn quote_for_request(
     let solana_rent = if route.source() == BridgeChain::SolanaMainnetBeta
         || route.destination() == BridgeChain::SolanaMainnetBeta
     {
-        solana_rent_fact(deps, 165)
+        solana_rent_fact(deps)
     } else {
         Fact::Unknown(unknown_reason(
             UnknownReasonCode::NotApplicable,
