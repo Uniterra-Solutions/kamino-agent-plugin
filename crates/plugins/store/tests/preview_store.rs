@@ -19,7 +19,8 @@ use uniclaviger_data::shapes::{
 };
 use uniclaviger_data::write::{ConfirmationDigest, SignatureBytes};
 use uniclaviger_store::{
-    LocalStore, PreviewOutcome, PreviewSignatureStage, PreviewStoreTask, StoreWriteTask,
+    CreatePositionPreviewTask, LocalStore, PreviewOutcome, PreviewSignatureStage, PreviewStoreTask,
+    StoreWriteTask, create_position_preview_flow,
 };
 
 const ISSUED: i64 = 1_000;
@@ -110,6 +111,17 @@ fn assert_not_completed(result: ProcessResult<PreviewRecord>) {
     );
 }
 
+fn create(
+    store: &LocalStore,
+    record: &PreviewRecord,
+    expected_revision: Revision,
+    now: Timestamp,
+) -> ProcessResult<PreviewRecord> {
+    CreatePositionPreviewTask::new(store)
+        .create(record, expected_revision, now)
+        .process_result()
+}
+
 #[test]
 fn preview_create_load_reopen_layout_permissions_and_binding_isolation() {
     let temp = TempDir::new("layout");
@@ -125,15 +137,15 @@ fn preview_create_load_reopen_layout_permissions_and_binding_isolation() {
         ProcessResult::Unavailable(_)
     ));
     assert_refused(
-        task.create(&available, Revision::INITIAL, now(EXPIRES)),
+        create(&store, &available, Revision::INITIAL, now(EXPIRES)),
         SafeErrorCode::ContractViolation,
     );
     assert_refused(
-        task.create(&available, Revision::INITIAL, now(ISSUED - 1)),
+        create(&store, &available, Revision::INITIAL, now(ISSUED - 1)),
         SafeErrorCode::ContractViolation,
     );
     assert_refused(
-        task.create(&available, Revision(1), now(NOW)),
+        create(&store, &available, Revision(1), now(NOW)),
         SafeErrorCode::WriteConflict,
     );
     assert!(!record_path(&temp.path, d).exists());
@@ -155,7 +167,7 @@ fn preview_create_load_reopen_layout_permissions_and_binding_isolation() {
 
     // Positive create: completed at revision 0 and written in its own
     // namespace with private directories and owner-only files.
-    let created = task.create(&available, Revision::INITIAL, now(NOW));
+    let created = create(&store, &available, Revision::INITIAL, now(NOW));
     assert_eq!(created, ProcessResult::Completed(available.clone()));
     let file = record_path(&temp.path, d);
     assert!(file.exists());
@@ -196,7 +208,7 @@ fn preview_create_load_reopen_layout_permissions_and_binding_isolation() {
     )
     .unwrap();
     assert_refused(
-        task.create(&duplicate, Revision::INITIAL, now(NOW)),
+        create(&store, &duplicate, Revision::INITIAL, now(NOW)),
         SafeErrorCode::WriteConflict,
     );
     assert_eq!(fs::read(&file).unwrap(), before_duplicate);
@@ -222,7 +234,7 @@ fn preview_symlink_corrupt_size_version_permissions_and_owner_checks_reject() {
     let d = digest(0x21);
     let available = record(d, "nonce-symlink-dir", Revision::INITIAL);
     assert_refused(
-        task.create(&available, Revision::INITIAL, now(NOW)),
+        create(&store, &available, Revision::INITIAL, now(NOW)),
         SafeErrorCode::SettingCorrupt,
     );
     assert_refused(task.load(d, now(NOW)), SafeErrorCode::SettingCorrupt);
@@ -233,7 +245,7 @@ fn preview_symlink_corrupt_size_version_permissions_and_owner_checks_reject() {
     let d = digest(0xab);
     let available = record(d, "nonce-integrity", Revision::INITIAL);
     assert_eq!(
-        task.create(&available, Revision::INITIAL, now(NOW)),
+        create(&store, &available, Revision::INITIAL, now(NOW)),
         ProcessResult::Completed(available.clone())
     );
     let file = record_path(&temp.path, d);
@@ -294,7 +306,7 @@ fn preview_symlink_corrupt_size_version_permissions_and_owner_checks_reject() {
     let other = digest(0x23);
     let other_record = record(other, "nonce-other", Revision::INITIAL);
     assert_eq!(
-        task.create(&other_record, Revision::INITIAL, now(NOW)),
+        create(&store, &other_record, Revision::INITIAL, now(NOW)),
         ProcessResult::Completed(other_record)
     );
     fs::write(record_path(&temp.path, other), &original).unwrap();
@@ -318,7 +330,7 @@ fn preview_claim_cas_conflict_expiry_and_claimed_restart_never_reclaim() {
     let d = digest(0x31);
     let available = record(d, "nonce-claim", Revision::INITIAL);
     assert_eq!(
-        task.create(&available, Revision::INITIAL, now(NOW)),
+        create(&store, &available, Revision::INITIAL, now(NOW)),
         ProcessResult::Completed(available)
     );
     let file = record_path(&temp.path, d);
@@ -375,7 +387,7 @@ fn preview_signature_and_outcome_transitions_are_validated_and_preserve_signatur
     let d = digest(0x41);
     let available = record(d, "nonce-states", Revision::INITIAL);
     assert_eq!(
-        task.create(&available, Revision::INITIAL, now(NOW)),
+        create(&store, &available, Revision::INITIAL, now(NOW)),
         ProcessResult::Completed(available)
     );
     let sig = SignatureBytes::from_bytes([0x5a; 64]);
@@ -537,7 +549,7 @@ fn preview_signature_and_outcome_transitions_are_validated_and_preserve_signatur
     let failed_digest = digest(0x42);
     let failed_record = record(failed_digest, "nonce-failed", Revision::INITIAL);
     assert_eq!(
-        task.create(&failed_record, Revision::INITIAL, now(NOW)),
+        create(&store, &failed_record, Revision::INITIAL, now(NOW)),
         ProcessResult::Completed(failed_record)
     );
     assert!(matches!(
@@ -562,7 +574,7 @@ fn preview_signature_and_outcome_transitions_are_validated_and_preserve_signatur
     let unknown_digest = digest(0x43);
     let unknown_record = record(unknown_digest, "nonce-unknown", Revision::INITIAL);
     assert_eq!(
-        task.create(&unknown_record, Revision::INITIAL, now(NOW)),
+        create(&store, &unknown_record, Revision::INITIAL, now(NOW)),
         ProcessResult::Completed(unknown_record)
     );
     assert!(matches!(
@@ -620,7 +632,7 @@ fn preview_expiry_is_reclaimed_except_unknown_signature_is_retained() {
     let expired_digest = digest(0x51);
     let expired = record(expired_digest, "nonce-expired", Revision::INITIAL);
     assert_eq!(
-        task.create(&expired, Revision::INITIAL, now(NOW)),
+        create(&store, &expired, Revision::INITIAL, now(NOW)),
         ProcessResult::Completed(expired)
     );
     assert!(matches!(
@@ -643,7 +655,7 @@ fn preview_expiry_is_reclaimed_except_unknown_signature_is_retained() {
     let claimed_digest = digest(0x52);
     let claimed_record = record(claimed_digest, "nonce-expired-claim", Revision::INITIAL);
     assert_eq!(
-        task.create(&claimed_record, Revision::INITIAL, now(NOW)),
+        create(&store, &claimed_record, Revision::INITIAL, now(NOW)),
         ProcessResult::Completed(claimed_record)
     );
     assert!(matches!(
@@ -660,7 +672,7 @@ fn preview_expiry_is_reclaimed_except_unknown_signature_is_retained() {
     let unknown_digest = digest(0x53);
     let unknown_record = record(unknown_digest, "nonce-expired-unknown", Revision::INITIAL);
     assert_eq!(
-        task.create(&unknown_record, Revision::INITIAL, now(NOW)),
+        create(&store, &unknown_record, Revision::INITIAL, now(NOW)),
         ProcessResult::Completed(unknown_record)
     );
     let sig = SignatureBytes::from_bytes([0x77; 64]);
@@ -713,31 +725,27 @@ fn preview_run_matches_tuple_contract_and_rejects_tampered_immutable_fields() {
     let temp = TempDir::new("run");
     let store = temp.store();
     let task = PreviewStoreTask::new(&store);
+    let creator = CreatePositionPreviewTask::new(&store);
     let d = digest(0x61);
     let available = record(d, "nonce-run", Revision::INITIAL);
 
+    let created = creator.create(&available, Revision::INITIAL, now(NOW));
     assert_eq!(
-        task.run(available.clone(), Revision::INITIAL, now(NOW)),
-        ProcessResult::Completed(available.clone())
+        created.terminal_state(),
+        create_position_preview_flow::State::Created
     );
-    let claimed = PreviewRecord::new(
-        d,
-        available.canonical_payload().to_vec(),
-        available.nonce().to_string(),
-        available.issued_at(),
-        available.expires_at(),
-        Revision(1),
-        PreviewState::Claimed {
-            claimed_at: now(NOW + 100),
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        task.run(claimed.clone(), Revision::INITIAL, now(NOW + 100)),
-        ProcessResult::Completed(claimed)
-    );
+    assert_eq!(created.process_result(), ProcessResult::Completed(available.clone()));
+    let claimed = match task.claim(d, Revision::INITIAL, now(NOW + 100)) {
+        ProcessResult::Completed(record) => record,
+        other => panic!("claim failed: {other:?}"),
+    };
+    assert_eq!(claimed.revision(), Revision(1));
+    assert!(matches!(
+        claimed.state(),
+        PreviewState::Claimed { claimed_at } if *claimed_at == now(NOW + 100)
+    ));
 
-    // Tampered immutable payload or revision is refused and old bytes stay.
+    // Tampered immutable payload, revision or clock is refused and old bytes stay.
     let before = fs::read(record_path(&temp.path, d)).unwrap();
     let tampered = PreviewRecord::new(
         d,
@@ -746,13 +754,15 @@ fn preview_run_matches_tuple_contract_and_rejects_tampered_immutable_fields() {
         now(ISSUED),
         now(EXPIRES),
         Revision(2),
-        PreviewState::SignedVerified {
-            signature: SignatureBytes::from_bytes([1; 64]),
-            signed_at: now(NOW + 200),
-        },
+        PreviewState::Available,
     )
     .unwrap();
-    assert_not_completed(task.run(tampered, Revision(1), now(NOW + 200)));
+    let exists = creator.create(&tampered, Revision(1), now(NOW + 200));
+    assert_eq!(
+        exists.terminal_state(),
+        create_position_preview_flow::State::Exists
+    );
+    assert_not_completed(exists.process_result());
     let wrong_revision = PreviewRecord::new(
         d,
         available.canonical_payload().to_vec(),
@@ -760,13 +770,22 @@ fn preview_run_matches_tuple_contract_and_rejects_tampered_immutable_fields() {
         available.issued_at(),
         available.expires_at(),
         Revision(5),
-        PreviewState::SignedVerified {
-            signature: SignatureBytes::from_bytes([1; 64]),
-            signed_at: now(NOW + 200),
-        },
+        PreviewState::Available,
     )
     .unwrap();
-    assert_not_completed(task.run(wrong_revision, Revision(1), now(NOW + 200)));
+    let conflict = creator.create(&wrong_revision, Revision(5), now(NOW + 200));
+    assert_eq!(
+        conflict.terminal_state(),
+        create_position_preview_flow::State::RevisionConflict
+    );
+    assert_not_completed(conflict.process_result());
+    let fresh = record(digest(0x62), "nonce-run-backwards", Revision::INITIAL);
+    let backwards = creator.create(&fresh, Revision::INITIAL, now(ISSUED - 1));
+    assert_eq!(
+        backwards.terminal_state(),
+        create_position_preview_flow::State::IllegalTransition
+    );
+    assert_not_completed(backwards.process_result());
     assert_eq!(fs::read(record_path(&temp.path, d)).unwrap(), before);
 }
 
@@ -777,10 +796,9 @@ fn preview_blocked_namespace_and_unwritable_dir_never_overwrite_existing_record(
     let blocked_root = blocked.path.join("not-a-directory");
     fs::write(&blocked_root, b"file").unwrap();
     let blocked_store = LocalStore::new(&blocked_root);
-    let blocked_task = PreviewStoreTask::new(&blocked_store);
     let d = digest(0x71);
     let available = record(d, "nonce-blocked", Revision::INITIAL);
-    assert_not_completed(blocked_task.create(&available, Revision::INITIAL, now(NOW)));
+    assert_not_completed(create(&blocked_store, &available, Revision::INITIAL, now(NOW)));
 
     // An insecure directory is refused and leaves the existing record intact.
     let temp = TempDir::new("blocked-write");
@@ -789,7 +807,7 @@ fn preview_blocked_namespace_and_unwritable_dir_never_overwrite_existing_record(
     let d = digest(0x72);
     let available = record(d, "nonce-blocked-write", Revision::INITIAL);
     assert_eq!(
-        task.create(&available, Revision::INITIAL, now(NOW)),
+        create(&store, &available, Revision::INITIAL, now(NOW)),
         ProcessResult::Completed(available)
     );
     let file = record_path(&temp.path, d);
@@ -815,7 +833,7 @@ fn preview_temp_collision_failure_never_reports_success_or_overwrites() {
     let d = digest(0x76);
     let available = record(d, "nonce-temp-collision", Revision::INITIAL);
     assert_eq!(
-        task.create(&available, Revision::INITIAL, now(NOW)),
+        create(&store, &available, Revision::INITIAL, now(NOW)),
         ProcessResult::Completed(available)
     );
     let file = record_path(&temp.path, d);
@@ -892,11 +910,10 @@ fn cross_process_claim_child() {
 fn preview_two_processes_racing_to_claim_have_exactly_one_winner() {
     let temp = TempDir::new("race");
     let store = temp.store();
-    let task = PreviewStoreTask::new(&store);
     let d = digest(0x81);
     let available = record(d, "nonce-race", Revision::INITIAL);
     assert_eq!(
-        task.create(&available, Revision::INITIAL, now(NOW)),
+        create(&store, &available, Revision::INITIAL, now(NOW)),
         ProcessResult::Completed(available)
     );
     let exe = std::env::current_exe().unwrap();
