@@ -41,11 +41,6 @@ pub use crate::position_policy::{
     assess_plan_flow, borrow_flow, deposit_collateral_flow, repay_flow, withdraw_collateral_flow,
 };
 
-/// Maximum number of pre-signature rebuilds allowed after a blockhash/height
-/// change. Each rebuild forces a fresh plan, compile, fee/rent check and
-/// resimulation; exceeding the bound returns `NeedsPreview`.
-pub const MAX_PRE_SIGN_REBUILDS: u32 = 2;
-
 uniclaviger_kernel::machine! {
     /// Preview, confirmation and original-record validation flow.
     /// This machine has no signer, submit or status event: a simulated
@@ -267,7 +262,6 @@ pub struct PositionTask {
     original_record: Option<PreviewRecord>,
     confirmation_window: Option<PositionConfirmationWindow>,
     signature: Option<SignatureBytes>,
-    pre_sign_rebuilds: u32,
     clock: Option<Timestamp>,
     last_error: Option<PositionError>,
     last_failure: Option<PositionFailure>,
@@ -299,7 +293,6 @@ impl PositionTask {
             original_record: None,
             confirmation_window: None,
             signature: None,
-            pre_sign_rebuilds: 0,
             clock: None,
             last_error: None,
             last_failure: None,
@@ -1733,10 +1726,16 @@ impl PositionTask {
         }
     }
 
-    /// A new blockhash/height arrived before signing. The only allowed edge
-    /// returns to `Replan`, forcing a fresh compile, fee/rent check and
-    /// resimulation; repeated rebuilds are bounded.
-    pub fn blockhash_changed_before_sign(&mut self) -> Result<PositionTaskStep, PositionError> {
+    /// A new blockhash/height arrived before signing. The Host runtime table
+    /// owns the rebuild counter/limit and passes whether another rebuild is
+    /// authorized; the component only answers the declared event. The only
+    /// allowed edge returns to `Replan`, forcing a fresh compile, fee/rent
+    /// check and resimulation; an unauthorized rebuild seals the unchanged
+    /// `needs_preview`/`BoundsExceeded` refusal with no signature.
+    pub fn blockhash_changed_before_sign(
+        &mut self,
+        rebuild_authorized: bool,
+    ) -> Result<PositionTaskStep, PositionError> {
         self.ensure_active()?;
         if !matches!(
             self.execution,
@@ -1745,7 +1744,7 @@ impl PositionTask {
         ) {
             return Err(self.record_contract_error());
         }
-        if self.pre_sign_rebuilds >= MAX_PRE_SIGN_REBUILDS {
+        if !rebuild_authorized {
             let error = PositionError::Write {
                 code: WriteErrorCode::BoundsExceeded,
             };
@@ -1763,7 +1762,6 @@ impl PositionTask {
                 mint_override: None,
             });
         }
-        self.pre_sign_rebuilds += 1;
         self.plan = None;
         self.plan_accepted = false;
         self.compiled = false;

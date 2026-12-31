@@ -165,6 +165,10 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
     assert!(!task_source.contains("MAX_SAME_BYTES_RESENDS"));
     assert!(!task_source.contains("ResendFrozenTransaction"));
     assert!(!task_source.contains("pub fn resend_same_bytes("));
+    assert!(!task_source.contains("pre_sign_rebuilds"));
+    assert!(!task_source.contains("MAX_PRE_SIGN_REBUILDS"));
+    assert!(task_source.contains("blockhash_changed_before_sign("));
+    assert!(task_source.contains("rebuild_authorized: bool,"));
 
     // Execution admission, one-time claim, post-sign irreversibility and
     // replan refusal are answered by the position execution task machine; no

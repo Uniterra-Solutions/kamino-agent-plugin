@@ -40,6 +40,7 @@ use uniclaviger_tx_submit::{
 };
 
 pub(super) const MAX_SAME_BYTES_RESENDS: u8 = 2;
+pub(super) const MAX_PRE_SIGN_REBUILDS: u8 = 2;
 pub(super) const MAX_STATUS_ATTEMPTS: usize = 3;
 
 fn raw(code: WriteErrorCode) -> PositionError {
@@ -60,13 +61,18 @@ fn contract() -> PositionError {
 /// - confirmed/finalized with no error is `Confirmed`, chain error `Failed`,
 ///   definite pre-send rejection `Rejected`, and exhausted/error/unknown
 ///   `Unknown` retaining the local signature.
-/// Time/attempt/delay scheduling never enters any component task machine state.
+/// It also owns the pre-sign blockhash-change rebuild budget (at most two
+/// rebuilds, shrinkable) so no rebuild counter lives in the component task.
+/// Time/attempt/delay/rebuild scheduling never enters any component task
+/// machine state.
 #[derive(Debug)]
 pub(super) struct PositionDelivery {
     status_attempts: usize,
     resend_limit: u8,
+    pre_sign_rebuild_limit: u8,
     status_queries: usize,
     resends: u8,
+    pre_sign_rebuilds: u8,
     contradictory_signature: bool,
     final_status: Option<PositionStatus>,
 }
@@ -76,8 +82,10 @@ impl Default for PositionDelivery {
         Self {
             status_attempts: MAX_STATUS_ATTEMPTS,
             resend_limit: MAX_SAME_BYTES_RESENDS,
+            pre_sign_rebuild_limit: MAX_PRE_SIGN_REBUILDS,
             status_queries: 0,
             resends: 0,
+            pre_sign_rebuilds: 0,
             contradictory_signature: false,
             final_status: None,
         }
@@ -103,6 +111,21 @@ impl PositionDelivery {
         self.status_attempts = status_attempts.max(1);
         self.resend_limit = resend_limit.min(MAX_SAME_BYTES_RESENDS);
         self
+    }
+
+    pub(super) fn with_pre_sign_rebuild_limit(mut self, rebuild_limit: u8) -> Self {
+        self.pre_sign_rebuild_limit = rebuild_limit.min(MAX_PRE_SIGN_REBUILDS);
+        self
+    }
+
+    /// Single runtime budget check for pre-sign blockhash-change rebuilds.
+    pub(super) fn has_pre_sign_rebuild_budget(&self) -> bool {
+        self.pre_sign_rebuilds < self.pre_sign_rebuild_limit
+    }
+
+    /// Consume one pre-sign rebuild sequence number from the runtime budget.
+    pub(super) fn take_pre_sign_rebuild_sequence(&mut self) {
+        self.pre_sign_rebuilds += 1;
     }
 
     fn has_status_budget(&self) -> bool {
@@ -179,6 +202,22 @@ impl PositionExecutionState {
     pub(super) fn with_attempts(mut self, status_attempts: usize, resend_limit: u8) -> Self {
         self.delivery = self.delivery.with_attempts(status_attempts, resend_limit);
         self
+    }
+
+    pub(super) fn with_pre_sign_rebuild_limit(mut self, rebuild_limit: u8) -> Self {
+        self.delivery = self.delivery.with_pre_sign_rebuild_limit(rebuild_limit);
+        self
+    }
+
+    /// Authorize one pre-sign blockhash-change rebuild through the runtime
+    /// table; an exhausted budget refuses locally with `BoundsExceeded` and
+    /// consumes no sequence.
+    pub(super) fn pre_sign_rebuild_authorized(&mut self) -> Result<(), PositionError> {
+        if !self.delivery.has_pre_sign_rebuild_budget() {
+            return Err(raw(WriteErrorCode::BoundsExceeded));
+        }
+        self.delivery.take_pre_sign_rebuild_sequence();
+        Ok(())
     }
 
     fn adopt_record(&mut self, record: PreviewRecord, now: Timestamp) {
