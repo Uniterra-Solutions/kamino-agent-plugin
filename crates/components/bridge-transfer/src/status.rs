@@ -534,57 +534,109 @@ impl BridgeAttestationSession {
     }
 }
 
-/// Explicit candidate selection for one source transaction that yields more
-/// than one transfer message. Multiple candidates never select a default.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BridgeCandidateSelection {
-    candidates: Vec<MessageId>,
+uniclaviger_kernel::machine! {
+    /// SelectMessage operation: Requested + Start runs the private candidate
+    /// selection judgement over zero/one/multiple recorded message candidates
+    /// and an explicit --message-id choice. Multiple candidates never select a
+    /// default. Every other cell is an explicit reject returning `None` with
+    /// no self-loop.
+    pub select_message_flow {
+        initial: Requested;
+        states { Requested, Selecting }
+        terminal { Selected, NoCandidate, SelectionRequired, WrongMessage }
+        events { Start, Selected, NoCandidate, SelectionRequired, WrongMessage }
+        open {}
+        transitions {
+            Requested { Start => Selecting }
+            Selecting {
+                Selected => Selected,
+                NoCandidate => NoCandidate,
+                SelectionRequired => SelectionRequired,
+                WrongMessage => WrongMessage,
+            }
+        }
+        reject {
+            Requested { Selected, NoCandidate, SelectionRequired, WrongMessage }
+            Selecting { Start }
+        }
+    }
 }
 
-impl BridgeCandidateSelection {
-    pub fn new(candidates: Vec<MessageId>) -> Self {
-        Self { candidates }
-    }
+/// Declared input for one SelectMessage call. `candidates` are the message
+/// identities offered by one source observation or record; `selected` is the
+/// caller's explicit `--message-id` choice when present.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectMessageInput {
+    pub candidates: Vec<MessageId>,
+    pub selected: Option<MessageId>,
+}
 
-    pub fn candidates(&self) -> &[MessageId] {
-        &self.candidates
-    }
+/// Typed answer of the single SelectMessage operation: one selected message,
+/// no candidate at all, multiple candidates requiring explicit selection, or
+/// an explicit selection that is not one of the offered candidates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SelectMessageOutcome {
+    Selected(MessageId),
+    NoCandidate,
+    SelectionRequired,
+    WrongMessage,
+}
 
-    pub fn requires_selection(&self) -> bool {
-        self.candidates.len() > 1
-    }
-
-    /// Select one candidate. Zero candidates and an unknown selection report
-    /// `NoMatchingTransfer`; multiple candidates without an explicit selection
-    /// report `MultipleCandidates` and never guess.
-    pub fn select(&self, selected: Option<MessageId>) -> Result<MessageId, BridgeError> {
-        match (self.candidates.len(), selected) {
-            (0, _) => Err(bridge_error(
-                BridgeErrorCode::NoMatchingTransfer,
-                BridgeStage::Status,
-                false,
-                "provide a source transaction or transfer id that has a recorded message",
-            )),
-            (1, None) => Ok(self.candidates[0]),
-            (_, Some(message_id)) => {
-                if self.candidates.contains(&message_id) {
-                    Ok(message_id)
-                } else {
-                    Err(bridge_error(
-                        BridgeErrorCode::NoMatchingTransfer,
-                        BridgeStage::Status,
-                        false,
-                        "select one message id from the recorded candidates",
-                    ))
-                }
-            }
-            (_, None) => Err(bridge_error(
-                BridgeErrorCode::MultipleCandidates,
-                BridgeStage::Status,
-                false,
-                "select one message id explicitly; multiple candidates are never guessed",
-            )),
+impl SelectMessageOutcome {
+    pub fn terminal_state(&self) -> select_message_flow::State {
+        match self {
+            Self::Selected(_) => select_message_flow::State::Selected,
+            Self::NoCandidate => select_message_flow::State::NoCandidate,
+            Self::SelectionRequired => select_message_flow::State::SelectionRequired,
+            Self::WrongMessage => select_message_flow::State::WrongMessage,
         }
+    }
+}
+
+/// The single public SelectMessage operation handle. Zero/one/multiple
+/// candidates and the explicit selection membership rule live only here.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SelectMessageTask;
+
+impl SelectMessageTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn run(&self, input: SelectMessageInput) -> SelectMessageOutcome {
+        let state = select_message_flow::State::Requested
+            .step(select_message_flow::Event::Start)
+            .expect("select_message_flow accepts Start from Requested");
+        let outcome = judge_select_message(input);
+        let event = match outcome.terminal_state() {
+            select_message_flow::State::Selected => select_message_flow::Event::Selected,
+            select_message_flow::State::NoCandidate => select_message_flow::Event::NoCandidate,
+            select_message_flow::State::SelectionRequired => {
+                select_message_flow::Event::SelectionRequired
+            }
+            select_message_flow::State::WrongMessage => select_message_flow::Event::WrongMessage,
+            other => panic!("unexpected SelectMessage terminal {other:?}"),
+        };
+        let terminal = state
+            .step(event)
+            .expect("select_message_flow declares the judged terminal");
+        debug_assert_eq!(terminal, outcome.terminal_state());
+        outcome
+    }
+}
+
+fn judge_select_message(input: SelectMessageInput) -> SelectMessageOutcome {
+    match (input.candidates.len(), input.selected) {
+        (0, _) => SelectMessageOutcome::NoCandidate,
+        (1, None) => SelectMessageOutcome::Selected(input.candidates[0]),
+        (_, Some(selected)) => {
+            if input.candidates.contains(&selected) {
+                SelectMessageOutcome::Selected(selected)
+            } else {
+                SelectMessageOutcome::WrongMessage
+            }
+        }
+        (_, None) => SelectMessageOutcome::SelectionRequired,
     }
 }
 
