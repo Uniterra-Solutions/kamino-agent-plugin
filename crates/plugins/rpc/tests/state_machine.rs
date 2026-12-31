@@ -4,8 +4,8 @@ use uniclaviger_data::contracts::StopReason;
 use uniclaviger_kernel::{IGNORE_TARGET, MachineSpec, REJECT_TARGET};
 use uniclaviger_rpc::read_account_flow::{Event, State};
 use uniclaviger_rpc::{
-    ReadAccountOutcome, ReadAccountResultClass, ScanAccountsResultClass, position_batch_flow,
-    position_read_flow, read_account_flow, scan_accounts_flow,
+    ReadAccountOutcome, ReadAccountResultClass, ReadBatchResultClass, ScanAccountsResultClass,
+    position_read_flow, read_account_flow, read_batch_flow, scan_accounts_flow,
 };
 
 fn state_by_name(name: &str) -> State {
@@ -205,14 +205,14 @@ fn every_result_class_survives_outcome_construction() {
 }
 
 #[test]
-fn t31_position_batch_machine_is_exhaustively_bounded_and_closed() {
-    use position_batch_flow::{Event as BatchEvent, State as BatchState};
+fn read_batch_machine_is_exhaustively_bounded_and_closed() {
+    use read_batch_flow::{Event as BatchEvent, State as BatchState};
 
-    let spec = &position_batch_flow::SPEC;
+    let spec = &read_batch_flow::SPEC;
     uniclaviger_kernel::validate_machine(spec).unwrap();
     assert!(
         spec.open.is_empty(),
-        "position_batch_flow must close open states"
+        "read_batch_flow must close open states"
     );
     // Exhaust the full finite state x event product against the declaration.
     for state in BatchState::ALL {
@@ -270,7 +270,7 @@ fn t31_position_batch_machine_is_exhaustively_bounded_and_closed() {
         terminal_paths: &mut usize,
         max_depth: &mut usize,
     ) {
-        let spec = &position_batch_flow::SPEC;
+        let spec = &read_batch_flow::SPEC;
         assert!(!path.contains(&state), "cycle detected at {}", state.name());
         if !visited.contains(&state) {
             visited.push(state);
@@ -318,8 +318,31 @@ fn t31_position_batch_machine_is_exhaustively_bounded_and_closed() {
     assert!(max_depth <= BatchState::ALL.len());
     assert!(
         spec.open.is_empty(),
-        "position_batch_flow must not use open states"
+        "read_batch_flow must not use open states"
     );
+
+    for class in [
+        ReadBatchResultClass::Complete,
+        ReadBatchResultClass::UnavailableTimeout,
+        ReadBatchResultClass::Refused,
+        ReadBatchResultClass::StoppedByBudget,
+        ReadBatchResultClass::StoppedDuplicateCursor,
+        ReadBatchResultClass::Failed,
+        ReadBatchResultClass::Unsupported,
+    ] {
+        let terminal = class.terminal_state();
+        assert_eq!(ReadBatchResultClass::from_terminal(terminal), Some(class));
+    }
+    for nonterminal_state in [
+        read_batch_flow::State::Accepted,
+        read_batch_flow::State::Validating,
+        read_batch_flow::State::Sending,
+        read_batch_flow::State::Receiving,
+        read_batch_flow::State::Decoding,
+        read_batch_flow::State::Finalizing,
+    ] {
+        assert_eq!(ReadBatchResultClass::from_terminal(nonterminal_state), None);
+    }
 
     // The read flow remains valid alongside the batch flow; result classes map
     // to their declared read terminals without overlap confusion.

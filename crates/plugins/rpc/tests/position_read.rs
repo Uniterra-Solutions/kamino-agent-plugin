@@ -12,10 +12,10 @@ use uniclaviger_data::position::{
 use uniclaviger_data::shapes::{AccountId, Network, Slot, WalletAddress};
 use uniclaviger_kernel::{MachineSpec, validate_machine};
 use uniclaviger_rpc::{
-    PositionBatchOutcome, PositionBatchTask, PositionReadEndpoint, PositionReadError,
-    PositionReadOutcome, PositionReadRequest, PositionReadResultClass, PositionReadTask,
-    RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTransportError, position_batch_flow,
-    position_read_flow,
+    PositionReadEndpoint, PositionReadError, PositionReadOutcome, PositionReadRequest,
+    PositionReadResultClass, PositionReadTask, ReadBatchError, ReadBatchOutcome, ReadBatchRequest,
+    ReadBatchResultClass, ReadBatchTask, RpcHttpRequest, RpcHttpResponse, RpcTransport,
+    RpcTransportError, position_read_flow, read_batch_flow,
 };
 
 const MAINNET_URL: &str = "https://rpc.position-test.invalid/rpc";
@@ -1354,17 +1354,17 @@ fn batch_account_json_exec(owner: &str, lamports: u64, executable: bool, data: &
     })
 }
 
-fn batch_terminal_for_test(class: PositionReadResultClass) -> position_batch_flow::State {
+fn batch_terminal_for_test(class: ReadBatchResultClass) -> read_batch_flow::State {
     match class {
-        PositionReadResultClass::Complete => position_batch_flow::State::Complete,
-        PositionReadResultClass::Unsupported => position_batch_flow::State::Unsupported,
-        PositionReadResultClass::Refused => position_batch_flow::State::Refused,
-        PositionReadResultClass::StoppedByBudget => position_batch_flow::State::StoppedByBudget,
-        PositionReadResultClass::StoppedDuplicateCursor => {
-            position_batch_flow::State::StoppedDuplicateCursor
+        ReadBatchResultClass::Complete => read_batch_flow::State::Complete,
+        ReadBatchResultClass::Unsupported => read_batch_flow::State::Unsupported,
+        ReadBatchResultClass::Refused => read_batch_flow::State::Refused,
+        ReadBatchResultClass::StoppedByBudget => read_batch_flow::State::StoppedByBudget,
+        ReadBatchResultClass::StoppedDuplicateCursor => {
+            read_batch_flow::State::StoppedDuplicateCursor
         }
-        PositionReadResultClass::UnavailableTimeout => position_batch_flow::State::Unavailable,
-        PositionReadResultClass::Failed => position_batch_flow::State::Failed,
+        ReadBatchResultClass::UnavailableTimeout => read_batch_flow::State::Unavailable,
+        ReadBatchResultClass::Failed => read_batch_flow::State::Failed,
     }
 }
 
@@ -1372,9 +1372,13 @@ fn run_batch(
     responses: impl IntoIterator<Item = Result<RpcHttpResponse, RpcTransportError>>,
     endpoint: &PositionReadEndpoint,
     input: &PositionBatchInput,
-) -> (PositionBatchOutcome, Vec<RpcHttpRequest>) {
+) -> (ReadBatchOutcome, Vec<RpcHttpRequest>) {
     let transport = ScriptedTransport::new(responses);
-    let outcome = PositionBatchTask::new(&transport).run(endpoint, input);
+    let request = ReadBatchRequest {
+        url: endpoint.as_str().to_string(),
+        input: input.clone(),
+    };
+    let outcome = ReadBatchTask::new(&transport).run(&request);
     let calls = transport.calls();
     assert!(
         calls.len() <= 1,
@@ -1395,7 +1399,7 @@ fn run_batch(
         outcome.terminal,
         batch_terminal_for_test(outcome.result_class)
     );
-    if outcome.result_class != PositionReadResultClass::Complete {
+    if outcome.result_class != ReadBatchResultClass::Complete {
         assert!(outcome.batch.is_none());
         assert!(outcome.error.is_some());
         assert!(outcome.stop_reason.is_some());
@@ -1476,8 +1480,8 @@ fn t31_final_batch_fixture_preserves_order_nulls_executable_owner_lamports_and_b
         &endpoint,
         &input,
     );
-    assert_eq!(outcome.result_class, PositionReadResultClass::Complete);
-    assert_eq!(outcome.terminal, position_batch_flow::State::Complete);
+    assert_eq!(outcome.result_class, ReadBatchResultClass::Complete);
+    assert_eq!(outcome.terminal, read_batch_flow::State::Complete);
     assert_eq!(outcome.context_slot, Some(Slot(batch_slot)));
     assert_eq!(outcome.min_context_slot, Slot(exploration));
     let batch = outcome.batch.as_ref().unwrap();
@@ -1555,7 +1559,7 @@ fn t31_floor_cases_cover_s_f_b_caller_floor_and_below_floor() {
         );
         assert_eq!(
             outcome.result_class,
-            PositionReadResultClass::Complete,
+            ReadBatchResultClass::Complete,
             "{scan_slot}/{exploration:?}/{caller:?}: {:?}",
             outcome.error
         );
@@ -1584,8 +1588,8 @@ fn t31_floor_cases_cover_s_f_b_caller_floor_and_below_floor() {
         &endpoint,
         &input,
     );
-    assert_eq!(below.result_class, PositionReadResultClass::Failed);
-    assert_eq!(below.error, Some(PositionReadError::SlotBelowFloor));
+    assert_eq!(below.result_class, ReadBatchResultClass::Failed);
+    assert_eq!(below.error, Some(ReadBatchError::SlotBelowFloor));
     assert_eq!(below.context_slot, Some(Slot(504)));
     assert_eq!(below.min_context_slot, Slot(505));
     assert_eq!(below.stop_reason, Some(StopReason::SourceFailed));
@@ -1622,8 +1626,8 @@ fn t31_batch_rejects_short_duplicate_missing_context_bad_accounts_and_data_limit
     ] {
         let (outcome, calls) =
             run_batch([batch_body_with_exec(Some(505), values)], &endpoint, &input);
-        assert_eq!(outcome.result_class, PositionReadResultClass::Failed);
-        assert_eq!(outcome.error, Some(PositionReadError::AccountMismatch));
+        assert_eq!(outcome.result_class, ReadBatchResultClass::Failed);
+        assert_eq!(outcome.error, Some(ReadBatchError::AccountMismatch));
         assert_eq!(outcome.context_slot, Some(Slot(505)));
         assert!(outcome.batch.is_none());
         assert_eq!(calls.len(), 1);
@@ -1638,7 +1642,7 @@ fn t31_batch_rejects_short_duplicate_missing_context_bad_accounts_and_data_limit
         &endpoint,
         &input,
     );
-    assert_eq!(short_body.error, Some(PositionReadError::MalformedResponse));
+    assert_eq!(short_body.error, Some(ReadBatchError::MalformedResponse));
     assert_eq!(calls.len(), 1);
 
     // Duplicate demand addresses cannot even form a PositionBatchInput and are
@@ -1656,8 +1660,8 @@ fn t31_batch_rejects_short_duplicate_missing_context_bad_accounts_and_data_limit
             &endpoint,
             &input,
         );
-        assert_eq!(outcome.result_class, PositionReadResultClass::Failed);
-        assert_eq!(outcome.error, Some(PositionReadError::SlotMissing));
+        assert_eq!(outcome.result_class, ReadBatchResultClass::Failed);
+        assert_eq!(outcome.error, Some(ReadBatchError::SlotMissing));
         assert_eq!(outcome.context_slot, None);
         assert_eq!(calls.len(), 1);
     }
@@ -1693,8 +1697,8 @@ fn t31_batch_rejects_short_duplicate_missing_context_bad_accounts_and_data_limit
     for values in malformed_values {
         let (outcome, calls) =
             run_batch([batch_body_with_exec(Some(505), values)], &endpoint, &input);
-        assert_eq!(outcome.result_class, PositionReadResultClass::Failed);
-        assert_eq!(outcome.error, Some(PositionReadError::MalformedResponse));
+        assert_eq!(outcome.result_class, ReadBatchResultClass::Failed);
+        assert_eq!(outcome.error, Some(ReadBatchError::MalformedResponse));
         assert_eq!(outcome.context_slot, Some(Slot(505)));
         assert!(outcome.batch.is_none());
         assert_eq!(calls.len(), 1);
@@ -1716,12 +1720,9 @@ fn t31_batch_rejects_short_duplicate_missing_context_bad_accounts_and_data_limit
     );
     assert_eq!(
         limit_outcome.result_class,
-        PositionReadResultClass::StoppedByBudget
+        ReadBatchResultClass::StoppedByBudget
     );
-    assert_eq!(
-        limit_outcome.error,
-        Some(PositionReadError::DataLimitExceeded)
-    );
+    assert_eq!(limit_outcome.error, Some(ReadBatchError::DataLimitExceeded));
     assert_eq!(limit_outcome.stop_reason, Some(StopReason::LimitReached));
     assert_eq!(limit_outcome.context_slot, Some(Slot(505)));
     assert!(limit_outcome.batch.is_none());
@@ -1736,7 +1737,7 @@ fn t31_batch_rejects_short_duplicate_missing_context_bad_accounts_and_data_limit
         &endpoint,
         &input,
     );
-    assert_eq!(all_null.result_class, PositionReadResultClass::Complete);
+    assert_eq!(all_null.result_class, ReadBatchResultClass::Complete);
     let batch = all_null.batch.unwrap();
     assert_eq!(batch.entries().len(), 2);
     assert!(batch.entries().iter().all(|entry| entry.is_absent()));
@@ -1753,7 +1754,7 @@ fn t31_batch_rejects_short_duplicate_missing_context_bad_accounts_and_data_limit
         &endpoint,
         &input_100,
     );
-    assert_eq!(ok_100.result_class, PositionReadResultClass::Complete);
+    assert_eq!(ok_100.result_class, ReadBatchResultClass::Complete);
     assert_eq!(ok_100.batch.unwrap().entries().len(), 100);
     assert_eq!(calls_100.len(), 1);
     assert_eq!(
@@ -1772,9 +1773,13 @@ fn t31_batch_rejects_short_duplicate_missing_context_bad_accounts_and_data_limit
         .collect();
     let input_101 = batch_input_with(500, None, None, hundred_one);
     let transport = PanicTransport;
-    let too_many = PositionBatchTask::new(&transport).run(&endpoint, &input_101);
-    assert_eq!(too_many.result_class, PositionReadResultClass::Unsupported);
-    assert_eq!(too_many.error, Some(PositionReadError::BatchLimitExceeded));
+    let too_many_request = ReadBatchRequest {
+        url: endpoint.as_str().to_string(),
+        input: input_101,
+    };
+    let too_many = ReadBatchTask::new(&transport).run(&too_many_request);
+    assert_eq!(too_many.result_class, ReadBatchResultClass::Unsupported);
+    assert_eq!(too_many.error, Some(ReadBatchError::BatchLimitExceeded));
     assert_eq!(too_many.stop_reason, Some(StopReason::Unsupported));
     assert!(too_many.batch.is_none());
     assert_eq!(too_many.context_slot, None);
@@ -1798,14 +1803,18 @@ fn t31_batch_distinguishes_unavailable_rate_limit_refused_and_unsupported_withou
             body: batch_body_with_slot(Some(500), vec![Value::Null]),
         }),
     ]);
-    let timeout = PositionBatchTask::new(&transport).run(&endpoint, &input);
+    let timeout_request = ReadBatchRequest {
+        url: endpoint.as_str().to_string(),
+        input: input.clone(),
+    };
+    let timeout = ReadBatchTask::new(&transport).run(&timeout_request);
     assert_eq!(
         timeout.result_class,
-        PositionReadResultClass::UnavailableTimeout
+        ReadBatchResultClass::UnavailableTimeout
     );
-    assert_eq!(timeout.error, Some(PositionReadError::TransportTimeout));
+    assert_eq!(timeout.error, Some(ReadBatchError::TransportTimeout));
     assert_eq!(timeout.stop_reason, Some(StopReason::Timeout));
-    assert_eq!(timeout.terminal, position_batch_flow::State::Unavailable);
+    assert_eq!(timeout.terminal, read_batch_flow::State::Unavailable);
     assert!(timeout.batch.is_none());
     assert_eq!(transport.calls().len(), 1);
     assert_eq!(transport.calls()[0].url, endpoint.as_str());
@@ -1818,20 +1827,20 @@ fn t31_batch_distinguishes_unavailable_rate_limit_refused_and_unsupported_withou
 
     let cases: Vec<(
         Result<RpcHttpResponse, RpcTransportError>,
-        PositionReadResultClass,
-        PositionReadError,
+        ReadBatchResultClass,
+        ReadBatchError,
         StopReason,
     )> = vec![
         (
             Err(RpcTransportError::ConnectionFailed),
-            PositionReadResultClass::Failed,
-            PositionReadError::TransportFailed,
+            ReadBatchResultClass::Failed,
+            ReadBatchError::TransportFailed,
             StopReason::SourceFailed,
         ),
         (
             http(429, "{}"),
-            PositionReadResultClass::StoppedByBudget,
-            PositionReadError::RateLimited,
+            ReadBatchResultClass::StoppedByBudget,
+            ReadBatchError::RateLimited,
             StopReason::LimitReached,
         ),
         (
@@ -1839,26 +1848,26 @@ fn t31_batch_distinguishes_unavailable_rate_limit_refused_and_unsupported_withou
                 status: 200,
                 body: r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32005,"message":"rate limit exceeded"}}"#.to_string(),
             }),
-            PositionReadResultClass::StoppedByBudget,
-            PositionReadError::RateLimited,
+            ReadBatchResultClass::StoppedByBudget,
+            ReadBatchError::RateLimited,
             StopReason::LimitReached,
         ),
         (
             http(503, "{}"),
-            PositionReadResultClass::Failed,
-            PositionReadError::ServerFailed,
+            ReadBatchResultClass::Failed,
+            ReadBatchError::ServerFailed,
             StopReason::SourceFailed,
         ),
         (
             http(302, "{}"),
-            PositionReadResultClass::Refused,
-            PositionReadError::Redirected,
+            ReadBatchResultClass::Refused,
+            ReadBatchError::Redirected,
             StopReason::Rejected,
         ),
         (
             http(400, "{}"),
-            PositionReadResultClass::Refused,
-            PositionReadError::HttpRejected,
+            ReadBatchResultClass::Refused,
+            ReadBatchError::HttpRejected,
             StopReason::Rejected,
         ),
         (
@@ -1866,8 +1875,8 @@ fn t31_batch_distinguishes_unavailable_rate_limit_refused_and_unsupported_withou
                 200,
                 r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Method not found"}}"#,
             ),
-            PositionReadResultClass::Unsupported,
-            PositionReadError::UnsupportedMethod,
+            ReadBatchResultClass::Unsupported,
+            ReadBatchError::UnsupportedMethod,
             StopReason::Unsupported,
         ),
         (
@@ -1875,8 +1884,8 @@ fn t31_batch_distinguishes_unavailable_rate_limit_refused_and_unsupported_withou
                 200,
                 r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"Invalid params"}}"#,
             ),
-            PositionReadResultClass::Refused,
-            PositionReadError::JsonRpcRejected,
+            ReadBatchResultClass::Refused,
+            ReadBatchError::JsonRpcRejected,
             StopReason::Rejected,
         ),
     ];

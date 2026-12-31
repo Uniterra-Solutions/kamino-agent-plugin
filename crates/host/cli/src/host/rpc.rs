@@ -5,8 +5,8 @@
 //! [`RpcTransport`] boundary so third-party client types never leak. Timeout,
 //! bounded retry and backoff live only here in the Host runner layer, outside
 //! every declared task machine. Each retry dispatches a fresh task handle.
-//! ScanAccounts and ReadAccount responses are mapped back to the KLend
-//! account-source declarations by value, preserving context slot, cursor,
+//! ScanAccounts, ReadAccount and ReadBatch responses are mapped back to the
+//! KLend account-source declarations by value, preserving context slot, cursor,
 //! result class, account/absence evidence and stop reason; the Host forwards
 //! each scan and account read event explicitly.
 
@@ -24,11 +24,12 @@ use uniclaviger_klend::{
     AccountResponse, AccountScanQuery, KlendAccountSource, KlendBatchSource, ScanPage,
 };
 use uniclaviger_rpc::{
-    PositionBatchTask, PositionReadEndpoint, PositionReadError, PositionReadOutcome,
-    PositionReadRequest, PositionReadResultClass, PositionReadTask, ReadAccountError,
-    ReadAccountOutcome, ReadAccountRequest, ReadAccountResultClass, ReadAccountTask,
-    RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTransportError, ScanAccount,
-    ScanAccountsOutcome, ScanAccountsRequest, ScanAccountsResultClass, ScanAccountsTask,
+    PositionReadEndpoint, PositionReadError, PositionReadOutcome, PositionReadRequest,
+    PositionReadResultClass, PositionReadTask, ReadAccountError, ReadAccountOutcome,
+    ReadAccountRequest, ReadAccountResultClass, ReadAccountTask, ReadBatchError, ReadBatchOutcome,
+    ReadBatchRequest, ReadBatchResultClass, ReadBatchTask, RpcHttpRequest, RpcHttpResponse,
+    RpcTransport, RpcTransportError, ScanAccount, ScanAccountsOutcome, ScanAccountsRequest,
+    ScanAccountsResultClass, ScanAccountsTask,
 };
 use uniclaviger_tx_submit::{
     Commitment, RpcHttpRequest as SolRpcHttpRequest, RpcHttpResponse as SolRpcHttpResponse,
@@ -333,8 +334,37 @@ fn retry_scan_accounts(outcome: &ScanAccountsOutcome) -> HostRpcRetry {
     }
 }
 
-/// Host retry table for the complete position read and single final batch
-/// outcomes. Both typed results share the same transient-failure classes.
+/// Host retry table for ReadBatch single-batch outcomes. Only plausibly
+/// transient failures are retried; refusals, unsupported batches, duplicate
+/// cursors and complete batches stop immediately.
+fn retry_read_batch(outcome: &ReadBatchOutcome) -> HostRpcRetry {
+    match outcome.result_class {
+        ReadBatchResultClass::Complete
+        | ReadBatchResultClass::Refused
+        | ReadBatchResultClass::StoppedDuplicateCursor
+        | ReadBatchResultClass::Unsupported => HostRpcRetry::Stop,
+        ReadBatchResultClass::UnavailableTimeout => HostRpcRetry::RetrySameEndpoint,
+        ReadBatchResultClass::StoppedByBudget => {
+            if matches!(outcome.error, Some(ReadBatchError::RateLimited)) {
+                HostRpcRetry::RetrySameEndpoint
+            } else {
+                HostRpcRetry::Stop
+            }
+        }
+        ReadBatchResultClass::Failed => {
+            if matches!(
+                outcome.error,
+                Some(ReadBatchError::TransportFailed | ReadBatchError::ServerFailed)
+            ) {
+                HostRpcRetry::RetrySameEndpoint
+            } else {
+                HostRpcRetry::Stop
+            }
+        }
+    }
+}
+
+/// Host retry table for the complete position read outcomes.
 fn retry_position_result(
     class: PositionReadResultClass,
     error: Option<PositionReadError>,
@@ -778,24 +808,24 @@ pub(super) struct HostPositionAccountSource<'a> {
     cache: std::cell::RefCell<std::collections::BTreeMap<String, AccountResponse>>,
 }
 
-/// Final single-batch port backed by Q's PositionBatchTask over the same
-/// immutable endpoint and transport. Only transient failures are retried
-/// within the Host policy bound; no endpoint fallback, splitting or cache fill
-/// exists.
+/// Final single-batch port backed by ReadBatchTask over the same immutable
+/// endpoint and transport. Only transient failures are retried within the Host
+/// policy bound; no endpoint fallback, splitting or cache fill exists.
 pub(super) struct HostPositionBatchSource<'a> {
     reader: &'a HostPositionReader,
 }
 
 impl KlendBatchSource for HostPositionBatchSource<'_> {
     fn read_batch(&mut self, input: PositionBatchInput) -> PositionTaskResult<ObservedBatch> {
+        let request = ReadBatchRequest {
+            url: self.reader.endpoint.as_str().to_string(),
+            input,
+        };
         let (outcome, _attempts) = schedule_retry(
             self.reader.retry_policy,
             self.reader.sleeper.as_ref(),
-            || {
-                PositionBatchTask::new(self.reader.transport.as_ref())
-                    .run(&self.reader.endpoint, &input)
-            },
-            |outcome| retry_position_result(outcome.result_class, outcome.error),
+            || ReadBatchTask::new(self.reader.transport.as_ref()).run(&request),
+            retry_read_batch,
         );
         outcome.task_result()
     }

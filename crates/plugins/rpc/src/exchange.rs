@@ -18,17 +18,25 @@
 
 use serde_json::{Map, Value, json};
 use uniclaviger_data::contracts::StopReason;
+use uniclaviger_data::position::{
+    MAX_ACCOUNT_DATA_BYTES, ObservedAccount, ObservedAccountEntry, ObservedBatch,
+    PositionAccountSnapshot, PositionBatchInput, PositionError, PositionFailure,
+    PositionTaskResult,
+};
 use uniclaviger_data::shapes::{AccountFilter, AccountId, ChainAccount, Slot, WalletAddress};
 
 use crate::task::{
-    ReadAccountResultClass, ScanAccountsResultClass, read_account_flow, scan_accounts_flow,
+    ReadAccountResultClass, ReadBatchResultClass, ScanAccountsResultClass, read_account_flow,
+    read_batch_flow, scan_accounts_flow,
 };
 use crate::{
-    ReadAccountError, ReadAccountRequest, RpcHttpRequest, RpcTransport, RpcTransportError,
-    ScanAccount, ScanAccountsError, ScanAccountsRequest, decode_base64, encode_base64,
+    ReadAccountError, ReadAccountRequest, ReadBatchError, ReadBatchRequest, RpcHttpRequest,
+    RpcTransport, RpcTransportError, ScanAccount, ScanAccountsError, ScanAccountsRequest,
+    decode_base64, encode_base64,
 };
 
 const RPC_ID: u64 = 1;
+const MAX_BATCH_ACCOUNTS: usize = 100;
 const TRUNCATED_KEYS: &[&str] = &[
     "truncated",
     "isTruncated",
@@ -255,6 +263,192 @@ impl<'a> ReadAccountTask<'a> {
     }
 }
 
+/// Complete or explicitly failed ReadBatch outcome. It carries the frozen
+/// single-batch observed value on success and the typed error/result class on
+/// failure without ever retrying, splitting or switching endpoints.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadBatchOutcome {
+    pub terminal: read_batch_flow::State,
+    pub result_class: ReadBatchResultClass,
+    pub context_slot: Option<Slot>,
+    pub min_context_slot: Slot,
+    pub batch: Option<ObservedBatch>,
+    pub stop_reason: Option<StopReason>,
+    pub error: Option<ReadBatchError>,
+}
+
+impl ReadBatchOutcome {
+    /// Typed single-batch result. Failure detail is preserved on this outcome;
+    /// this projection maps only the fixed class and named error into the
+    /// shared typed failure.
+    pub fn task_result(&self) -> PositionTaskResult<ObservedBatch> {
+        match &self.batch {
+            Some(batch) => PositionTaskResult::Completed(batch.clone()),
+            None => {
+                let class = self.result_class;
+                let error = self.error.unwrap_or(ReadBatchError::MalformedResponse);
+                PositionTaskResult::Failed(PositionFailure::new(position_error_for_batch(
+                    class, error,
+                )))
+            }
+        }
+    }
+}
+
+/// ReadBatch single final batch task wrapper over one injected transport. It
+/// accepts the retained scan evidence S, exploration high slot, caller floor
+/// and unique ordered demand, and makes exactly one confirmed
+/// `getMultipleAccounts` request at minContextSlot=F=max(callerFloor,S,
+/// explorationHighSlot). It never scans, calls getGenesisHash, retries, sleeps,
+/// switches endpoints or uses an exploration cache.
+pub struct ReadBatchTask<'a> {
+    transport: &'a dyn RpcTransport,
+}
+
+impl<'a> ReadBatchTask<'a> {
+    pub fn new(transport: &'a dyn RpcTransport) -> Self {
+        Self { transport }
+    }
+
+    /// Run one ReadBatch operation through its declared state machine.
+    pub fn run(&self, request: &ReadBatchRequest) -> ReadBatchOutcome {
+        let floor = request.input.min_context_slot();
+        let mut state = read_batch_step(
+            read_batch_flow::State::Accepted,
+            read_batch_flow::Event::Accept,
+        );
+        if request.input.demand().addresses().len() > MAX_BATCH_ACCOUNTS {
+            state = read_batch_step(state, read_batch_flow::Event::RequestInvalid);
+            return read_batch_finish(
+                state,
+                read_batch_failure_outcome(
+                    ReadBatchResultClass::Unsupported,
+                    ReadBatchError::BatchLimitExceeded,
+                    None,
+                    floor,
+                ),
+            );
+        }
+        state = read_batch_step(state, read_batch_flow::Event::RequestValid);
+
+        let body = match encode_read_batch_request(request, floor) {
+            Ok(body) => body,
+            Err(error) => {
+                let class = read_batch_class_for_error(error);
+                state = read_batch_step(state, read_batch_flow::Event::Send);
+                state = read_batch_step(state, read_batch_decoding_event(class));
+                state = read_batch_step(state, read_batch_flow::Event::DecodeFailed);
+                return read_batch_finish(
+                    state,
+                    read_batch_failure_from(class, error, None, floor),
+                );
+            }
+        };
+
+        let response = match self.transport.post(&RpcHttpRequest {
+            url: request.url.clone(),
+            body,
+        }) {
+            Ok(response) => {
+                state = read_batch_step(state, read_batch_flow::Event::Send);
+                response
+            }
+            Err(RpcTransportError::Timeout) => {
+                state = read_batch_step(state, read_batch_flow::Event::TransportTimedOut);
+                let failure = read_batch_failure_from(
+                    ReadBatchResultClass::UnavailableTimeout,
+                    ReadBatchError::TransportTimeout,
+                    None,
+                    floor,
+                );
+                state = read_batch_step(
+                    state,
+                    read_batch_decoding_event(ReadBatchResultClass::UnavailableTimeout),
+                );
+                state = read_batch_step(state, read_batch_flow::Event::DecodeFailed);
+                return read_batch_finish(state, failure);
+            }
+            Err(RpcTransportError::ConnectionFailed) => {
+                state = read_batch_step(state, read_batch_flow::Event::TransportFailed);
+                let failure = read_batch_failure_from(
+                    ReadBatchResultClass::Failed,
+                    ReadBatchError::TransportFailed,
+                    None,
+                    floor,
+                );
+                state = read_batch_step(
+                    state,
+                    read_batch_decoding_event(ReadBatchResultClass::Failed),
+                );
+                state = read_batch_step(state, read_batch_flow::Event::DecodeFailed);
+                return read_batch_finish(state, failure);
+            }
+        };
+
+        if let Some(error) = classify_scan_http_status(response.status) {
+            let error = read_batch_error_from_scan(error);
+            let class = read_batch_class_for_error(error);
+            state = read_batch_step(state, read_batch_decoding_event(class));
+            state = read_batch_step(state, read_batch_flow::Event::DecodeFailed);
+            return read_batch_finish(state, read_batch_failure_from(class, error, None, floor));
+        }
+
+        let parsed = match parse_rpc_response_detailed(&response.body, RPC_ID) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                let error = read_batch_error_from_scan(error);
+                let class = read_batch_class_for_error(error);
+                state = read_batch_step(state, read_batch_decoding_event(class));
+                state = read_batch_step(state, read_batch_flow::Event::DecodeFailed);
+                return read_batch_finish(
+                    state,
+                    read_batch_failure_from(class, error, None, floor),
+                );
+            }
+        };
+        if parsed.interrupted {
+            let class = ReadBatchResultClass::Failed;
+            state = read_batch_step(state, read_batch_decoding_event(class));
+            state = read_batch_step(state, read_batch_flow::Event::DecodeFailed);
+            return read_batch_finish(
+                state,
+                read_batch_failure_from(class, ReadBatchError::PaginationInterrupted, None, floor),
+            );
+        }
+        if parsed.truncated {
+            let class = ReadBatchResultClass::StoppedByBudget;
+            state = read_batch_step(state, read_batch_decoding_event(class));
+            state = read_batch_step(state, read_batch_flow::Event::DecodeFailed);
+            return read_batch_finish(
+                state,
+                read_batch_failure_from(class, ReadBatchError::Truncated, None, floor),
+            );
+        }
+
+        match decode_read_batch_reply(&request.input, floor, &parsed.result) {
+            Ok((batch, slot)) => {
+                state = read_batch_step(state, read_batch_flow::Event::Receive);
+                state = read_batch_step(state, read_batch_flow::Event::Decode);
+                let outcome = ReadBatchOutcome {
+                    terminal: read_batch_flow::State::Finalizing,
+                    result_class: ReadBatchResultClass::Complete,
+                    context_slot: Some(slot),
+                    min_context_slot: floor,
+                    batch: Some(batch),
+                    stop_reason: None,
+                    error: None,
+                };
+                read_batch_finish(state, outcome)
+            }
+            Err(failure) => {
+                state = read_batch_step(state, read_batch_decoding_event(failure.class));
+                state = read_batch_step(state, read_batch_flow::Event::DecodeFailed);
+                read_batch_finish(state, failure.into_outcome(floor))
+            }
+        }
+    }
+}
+
 /// ScanAccounts page task wrapper over an injected transport. One invocation
 /// performs one `getProgramAccounts` page exchange and returns the typed page,
 /// cursor, context slot/floor and complete or absent evidence classification.
@@ -374,6 +568,370 @@ impl<'a> ScanAccountsTask<'a> {
                     stop_reason,
                     error,
                 )
+            }
+        }
+    }
+}
+
+struct ReadBatchFailure {
+    class: ReadBatchResultClass,
+    error: ReadBatchError,
+    context_slot: Option<Slot>,
+}
+
+impl ReadBatchFailure {
+    fn new(class: ReadBatchResultClass, error: ReadBatchError, context_slot: Option<Slot>) -> Self {
+        Self {
+            class,
+            error,
+            context_slot,
+        }
+    }
+
+    fn into_outcome(self, min_context_slot: Slot) -> ReadBatchOutcome {
+        read_batch_failure_outcome(self.class, self.error, self.context_slot, min_context_slot)
+    }
+}
+
+fn read_batch_step(
+    state: read_batch_flow::State,
+    event: read_batch_flow::Event,
+) -> read_batch_flow::State {
+    state.step(event).unwrap_or_else(|| {
+        panic!(
+            "read_batch_flow has no cell from {:?} on {:?}",
+            state, event
+        )
+    })
+}
+
+fn read_batch_reach_event(class: ReadBatchResultClass) -> read_batch_flow::Event {
+    match class {
+        ReadBatchResultClass::Complete => read_batch_flow::Event::ReachComplete,
+        ReadBatchResultClass::Unsupported => read_batch_flow::Event::ReachUnsupported,
+        ReadBatchResultClass::Refused => read_batch_flow::Event::ReachRefused,
+        ReadBatchResultClass::StoppedByBudget => read_batch_flow::Event::ReachBudget,
+        ReadBatchResultClass::StoppedDuplicateCursor => {
+            read_batch_flow::Event::ReachDuplicateCursor
+        }
+        ReadBatchResultClass::UnavailableTimeout => read_batch_flow::Event::ReachUnavailable,
+        ReadBatchResultClass::Failed => read_batch_flow::Event::ReachFailed,
+    }
+}
+
+fn read_batch_terminal_for(class: ReadBatchResultClass) -> read_batch_flow::State {
+    match class {
+        ReadBatchResultClass::Complete => read_batch_flow::State::Complete,
+        ReadBatchResultClass::Unsupported => read_batch_flow::State::Unsupported,
+        ReadBatchResultClass::Refused => read_batch_flow::State::Refused,
+        ReadBatchResultClass::StoppedByBudget => read_batch_flow::State::StoppedByBudget,
+        ReadBatchResultClass::StoppedDuplicateCursor => {
+            read_batch_flow::State::StoppedDuplicateCursor
+        }
+        ReadBatchResultClass::UnavailableTimeout => read_batch_flow::State::Unavailable,
+        ReadBatchResultClass::Failed => read_batch_flow::State::Failed,
+    }
+}
+
+fn read_batch_decoding_event(class: ReadBatchResultClass) -> read_batch_flow::Event {
+    match class {
+        ReadBatchResultClass::Unsupported => read_batch_flow::Event::UnsupportedQuery,
+        ReadBatchResultClass::Refused | ReadBatchResultClass::StoppedByBudget => {
+            read_batch_flow::Event::HttpRefused
+        }
+        _ => read_batch_flow::Event::Receive,
+    }
+}
+
+fn read_batch_failure_outcome(
+    class: ReadBatchResultClass,
+    error: ReadBatchError,
+    context_slot: Option<Slot>,
+    min_context_slot: Slot,
+) -> ReadBatchOutcome {
+    ReadBatchOutcome {
+        terminal: read_batch_flow::State::Finalizing,
+        result_class: class,
+        context_slot,
+        min_context_slot,
+        batch: None,
+        stop_reason: Some(read_batch_stop_reason(class, error)),
+        error: Some(error),
+    }
+}
+
+fn read_batch_failure_from(
+    class: ReadBatchResultClass,
+    error: ReadBatchError,
+    context_slot: Option<Slot>,
+    floor: Slot,
+) -> ReadBatchOutcome {
+    read_batch_failure_outcome(class, error, context_slot, floor)
+}
+
+fn read_batch_finish(
+    finalizing: read_batch_flow::State,
+    mut outcome: ReadBatchOutcome,
+) -> ReadBatchOutcome {
+    let class = outcome.result_class;
+    let terminal = read_batch_step(finalizing, read_batch_reach_event(class));
+    debug_assert_eq!(terminal, read_batch_terminal_for(class));
+    outcome.terminal = terminal;
+    outcome
+}
+
+fn encode_read_batch_request(
+    request: &ReadBatchRequest,
+    floor: Slot,
+) -> Result<String, ReadBatchError> {
+    validate_url_detailed(&request.url).map_err(read_batch_error_from_scan)?;
+    let addresses: Vec<&str> = request
+        .input
+        .demand()
+        .addresses()
+        .iter()
+        .map(AccountId::as_str)
+        .collect();
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": RPC_ID,
+        "method": "getMultipleAccounts",
+        "params": [
+            addresses,
+            {
+                "encoding": "base64",
+                "commitment": "confirmed",
+                "minContextSlot": floor.get(),
+            }
+        ],
+    });
+    serde_json::to_string(&body).map_err(|_| ReadBatchError::MalformedResponse)
+}
+
+fn decode_read_batch_reply(
+    input: &PositionBatchInput,
+    floor: Slot,
+    result: &Value,
+) -> Result<(ObservedBatch, Slot), ReadBatchFailure> {
+    let result_object = result.as_object().ok_or_else(|| {
+        ReadBatchFailure::new(
+            ReadBatchResultClass::Failed,
+            ReadBatchError::MalformedResponse,
+            None,
+        )
+    })?;
+    let slot = extract_context_slot_detailed(result)
+        .map_err(|_| {
+            ReadBatchFailure::new(
+                ReadBatchResultClass::Failed,
+                ReadBatchError::MalformedResponse,
+                None,
+            )
+        })?
+        .ok_or_else(|| {
+            ReadBatchFailure::new(
+                ReadBatchResultClass::Failed,
+                ReadBatchError::SlotMissing,
+                None,
+            )
+        })?;
+    if slot < floor {
+        return Err(ReadBatchFailure::new(
+            ReadBatchResultClass::Failed,
+            ReadBatchError::SlotBelowFloor,
+            Some(slot),
+        ));
+    }
+    let values = result_object
+        .get("value")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            ReadBatchFailure::new(
+                ReadBatchResultClass::Failed,
+                ReadBatchError::MalformedResponse,
+                Some(slot),
+            )
+        })?;
+    if values.len() != input.demand().addresses().len() {
+        return Err(ReadBatchFailure::new(
+            ReadBatchResultClass::Failed,
+            ReadBatchError::AccountMismatch,
+            Some(slot),
+        ));
+    }
+    let mut observed = Vec::with_capacity(values.len());
+    for (address, value) in input.demand().addresses().iter().zip(values) {
+        if value.is_null() {
+            let observation = ObservedAccountEntry::absent(address.clone()).map_err(|_| {
+                ReadBatchFailure::new(
+                    ReadBatchResultClass::Failed,
+                    ReadBatchError::MalformedResponse,
+                    Some(slot),
+                )
+            })?;
+            observed.push(observation);
+            continue;
+        }
+        let snapshot = decode_read_batch_account(value, address.clone(), slot)?;
+        let observation =
+            ObservedAccountEntry::new(address.clone(), ObservedAccount::Present(snapshot))
+                .map_err(|_| {
+                    ReadBatchFailure::new(
+                        ReadBatchResultClass::Failed,
+                        ReadBatchError::MalformedResponse,
+                        Some(slot),
+                    )
+                })?;
+        observed.push(observation);
+    }
+    let draft = ObservedBatch::new(
+        input.demand().clone(),
+        input.scan().scan_slot(),
+        input.exploration_high_slot(),
+        slot,
+        floor,
+        observed,
+    )
+    .map_err(|_| {
+        ReadBatchFailure::new(
+            ReadBatchResultClass::Failed,
+            ReadBatchError::MalformedResponse,
+            Some(slot),
+        )
+    })?;
+    Ok((draft, slot))
+}
+
+fn decode_read_batch_account(
+    value: &Value,
+    address: AccountId,
+    slot: Slot,
+) -> Result<PositionAccountSnapshot, ReadBatchFailure> {
+    let malformed = || {
+        ReadBatchFailure::new(
+            ReadBatchResultClass::Failed,
+            ReadBatchError::MalformedResponse,
+            Some(slot),
+        )
+    };
+    let object = value.as_object().ok_or_else(malformed)?;
+    let owner_raw = object
+        .get("owner")
+        .and_then(Value::as_str)
+        .ok_or_else(malformed)?;
+    let owner = parse_address(owner_raw).map_err(|_| malformed())?;
+    let lamports = object
+        .get("lamports")
+        .and_then(Value::as_u64)
+        .ok_or_else(malformed)?;
+    let executable = object
+        .get("executable")
+        .and_then(Value::as_bool)
+        .ok_or_else(malformed)?;
+    let data = match object.get("data") {
+        Some(value) => decode_data_field_detailed(value).map_err(|error| {
+            let error = read_batch_error_from_scan(error);
+            ReadBatchFailure::new(read_batch_class_for_error(error), error, Some(slot))
+        })?,
+        None => return Err(malformed()),
+    };
+    if data.len() > MAX_ACCOUNT_DATA_BYTES {
+        return Err(ReadBatchFailure::new(
+            ReadBatchResultClass::StoppedByBudget,
+            ReadBatchError::DataLimitExceeded,
+            Some(slot),
+        ));
+    }
+    PositionAccountSnapshot::with_executable(address, owner, lamports, executable, data)
+        .map_err(|_| malformed())
+}
+
+fn read_batch_error_from_scan(error: ScanAccountsError) -> ReadBatchError {
+    match error {
+        ScanAccountsError::InvalidEndpoint => ReadBatchError::InvalidEndpoint,
+        ScanAccountsError::WrongNetwork => ReadBatchError::WrongNetwork,
+        ScanAccountsError::InvalidRequest => ReadBatchError::InvalidRequest,
+        ScanAccountsError::Redirected => ReadBatchError::Redirected,
+        ScanAccountsError::TransportTimeout => ReadBatchError::TransportTimeout,
+        ScanAccountsError::TransportFailed => ReadBatchError::TransportFailed,
+        ScanAccountsError::HttpRejected => ReadBatchError::HttpRejected,
+        ScanAccountsError::JsonRpcRejected => ReadBatchError::JsonRpcRejected,
+        ScanAccountsError::UnsupportedMethod => ReadBatchError::UnsupportedMethod,
+        ScanAccountsError::RateLimited => ReadBatchError::RateLimited,
+        ScanAccountsError::ServerFailed => ReadBatchError::ServerFailed,
+        ScanAccountsError::PaginationInterrupted => ReadBatchError::PaginationInterrupted,
+        ScanAccountsError::Truncated => ReadBatchError::Truncated,
+        ScanAccountsError::DuplicateCursor => ReadBatchError::MalformedResponse,
+        ScanAccountsError::SlotMissing => ReadBatchError::SlotMissing,
+        ScanAccountsError::SlotBelowFloor => ReadBatchError::SlotBelowFloor,
+        ScanAccountsError::MalformedResponse => ReadBatchError::MalformedResponse,
+    }
+}
+
+fn read_batch_class_for_error(error: ReadBatchError) -> ReadBatchResultClass {
+    match error {
+        ReadBatchError::InvalidEndpoint
+        | ReadBatchError::InvalidRequest
+        | ReadBatchError::Redirected
+        | ReadBatchError::HttpRejected
+        | ReadBatchError::JsonRpcRejected => ReadBatchResultClass::Refused,
+        ReadBatchError::WrongNetwork | ReadBatchError::UnsupportedMethod => {
+            ReadBatchResultClass::Unsupported
+        }
+        ReadBatchError::TransportTimeout => ReadBatchResultClass::UnavailableTimeout,
+        ReadBatchError::RateLimited | ReadBatchError::Truncated => {
+            ReadBatchResultClass::StoppedByBudget
+        }
+        ReadBatchError::BatchLimitExceeded => ReadBatchResultClass::Unsupported,
+        ReadBatchError::TransportFailed
+        | ReadBatchError::ServerFailed
+        | ReadBatchError::PaginationInterrupted
+        | ReadBatchError::SlotMissing
+        | ReadBatchError::SlotBelowFloor
+        | ReadBatchError::AccountMismatch
+        | ReadBatchError::MalformedResponse => ReadBatchResultClass::Failed,
+        ReadBatchError::DataLimitExceeded => ReadBatchResultClass::StoppedByBudget,
+    }
+}
+
+fn read_batch_stop_reason(class: ReadBatchResultClass, error: ReadBatchError) -> StopReason {
+    match error {
+        ReadBatchError::TransportTimeout => StopReason::Timeout,
+        ReadBatchError::RateLimited
+        | ReadBatchError::Truncated
+        | ReadBatchError::DataLimitExceeded => StopReason::LimitReached,
+        ReadBatchError::PaginationInterrupted => StopReason::PaginationInterrupted,
+        ReadBatchError::InvalidEndpoint
+        | ReadBatchError::Redirected
+        | ReadBatchError::HttpRejected
+        | ReadBatchError::JsonRpcRejected => StopReason::Rejected,
+        ReadBatchError::WrongNetwork
+        | ReadBatchError::UnsupportedMethod
+        | ReadBatchError::BatchLimitExceeded => StopReason::Unsupported,
+        _ => match class {
+            ReadBatchResultClass::UnavailableTimeout => StopReason::Timeout,
+            ReadBatchResultClass::StoppedByBudget => StopReason::LimitReached,
+            ReadBatchResultClass::StoppedDuplicateCursor => StopReason::DuplicateCursor,
+            ReadBatchResultClass::Refused => StopReason::Rejected,
+            ReadBatchResultClass::Unsupported => StopReason::Unsupported,
+            ReadBatchResultClass::Complete | ReadBatchResultClass::Failed => {
+                StopReason::SourceFailed
+            }
+        },
+    }
+}
+
+fn position_error_for_batch(class: ReadBatchResultClass, error: ReadBatchError) -> PositionError {
+    match error {
+        ReadBatchError::InvalidEndpoint => PositionError::InvalidRpcUrl,
+        ReadBatchError::WrongNetwork | ReadBatchError::UnsupportedMethod => {
+            PositionError::UnsupportedConfiguration
+        }
+        _ => {
+            if class == ReadBatchResultClass::Unsupported {
+                PositionError::UnsupportedConfiguration
+            } else {
+                PositionError::SnapshotIncomplete
             }
         }
     }

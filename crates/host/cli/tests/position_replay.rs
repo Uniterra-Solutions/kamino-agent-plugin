@@ -65,7 +65,7 @@ use uniclaviger_host::{
 };
 use uniclaviger_klend::PositionPlannerTask as KlendPlannerTask;
 use uniclaviger_rpc::{
-    PositionBatchTask, PositionReadEndpoint, PositionReadResultClass, RpcHttpRequest,
+    PositionReadEndpoint, ReadBatchRequest, ReadBatchResultClass, ReadBatchTask, RpcHttpRequest,
     RpcHttpResponse, RpcTransport, RpcTransportError,
 };
 use uniclaviger_scope::DecodeScopePricesTask as ScopeDecodePricesTask;
@@ -1227,11 +1227,15 @@ fn t29_layered_final_gma_replays_q_o_k_without_splicing_old_cli() {
         calls: Rc::clone(&calls),
     };
     let q_endpoint = PositionReadEndpoint::parse(endpoint).expect("Q endpoint");
-    let q_outcome = PositionBatchTask::new(&transport).run(&q_endpoint, &batch_input);
-    assert_eq!(q_outcome.result_class, PositionReadResultClass::Complete);
+    let q_request = ReadBatchRequest {
+        url: q_endpoint.as_str().to_string(),
+        input: batch_input.clone(),
+    };
+    let q_outcome = ReadBatchTask::new(&transport).run(&q_request);
+    assert_eq!(q_outcome.result_class, ReadBatchResultClass::Complete);
     assert_eq!(
         q_outcome.terminal,
-        uniclaviger_rpc::position_batch_flow::State::Complete
+        uniclaviger_rpc::read_batch_flow::State::Complete
     );
     assert_eq!(calls.get(), 1);
     let batch = match q_outcome.task_result() {
