@@ -20,16 +20,16 @@ mod server;
 
 pub use engine::{
     AuditEvent, DEFAULT_COOLDOWN_SECS, DEFAULT_IDLE_TIMEOUT_SECS, DEFAULT_MAX_FRAME_BYTES,
-    DEFAULT_MAX_UNLOCK_ATTEMPTS, DEFAULT_SOCKET_TIMEOUT_SECS, LockReason, MAX_COOLDOWN_SECS,
-    MAX_IDLE_TIMEOUT_SECS, MAX_MAX_FRAME_BYTES, MAX_MAX_UNLOCK_ATTEMPTS, MAX_SOCKET_TIMEOUT_SECS,
-    MIN_COOLDOWN_SECS, MIN_IDLE_TIMEOUT_SECS, MIN_MAX_FRAME_BYTES, MIN_MAX_UNLOCK_ATTEMPTS,
-    MIN_SOCKET_TIMEOUT_SECS, SignerEngine, SignerHostConfig, UnlockInput, UnlockOutcome,
-    UnlockTask, unlock_flow,
+    DEFAULT_MAX_UNLOCK_ATTEMPTS, DEFAULT_SOCKET_TIMEOUT_SECS, LockInput, LockOutcome, LockReason,
+    LockTarget, LockTask, MAX_COOLDOWN_SECS, MAX_IDLE_TIMEOUT_SECS, MAX_MAX_FRAME_BYTES,
+    MAX_MAX_UNLOCK_ATTEMPTS, MAX_SOCKET_TIMEOUT_SECS, MIN_COOLDOWN_SECS, MIN_IDLE_TIMEOUT_SECS,
+    MIN_MAX_FRAME_BYTES, MIN_MAX_UNLOCK_ATTEMPTS, MIN_SOCKET_TIMEOUT_SECS, SignerEngine,
+    SignerHostConfig, UnlockInput, UnlockOutcome, UnlockTask, lock_flow, unlock_flow,
 };
 pub use server::{
-    CONTROL_FRAME_VERSION, CONTROL_FRAME_VERSION_V2, CONTROL_MAX_FRAME_BYTES, SIGN_FRAME_VERSION,
-    SIGN_FRAME_VERSION_V2, SlotControlError, SlotControlResponse, UnlockCommandOutcome,
-    lock_command, lock_slot_command, serve, serve_flow, status_command, status_slot_command,
+    CONTROL_FRAME_VERSION, CONTROL_FRAME_VERSION_V2, CONTROL_MAX_FRAME_BYTES, LockCommandOutcome,
+    SIGN_FRAME_VERSION, SIGN_FRAME_VERSION_V2, SlotControlError, SlotControlResponse,
+    UnlockCommandOutcome, lock_command, serve, serve_flow, status_command, status_slot_command,
     unlock_command,
 };
 
@@ -43,7 +43,8 @@ pub const SIGNER_HOST_TASKS: &[&str] = &["GetIdentity", "SignMessage", "Unlock",
 
 uniclaviger_kernel::machine! {
     /// Signer Host cached-unlock lifecycle skeleton. Idle timeout is an
-    /// external timer event; no scheduling state lives in the table.
+    /// external timer event; no scheduling state lives in the table. Lock
+    /// transitions are owned by the `lock_flow`/`LockTask` operation.
     pub signer_unlock_flow {
         initial: Locked;
         states { Locked, Unlocked }

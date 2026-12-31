@@ -206,6 +206,8 @@ fn cli_binary_and_sources_contain_no_key_parsing_or_control_protocol() {
         "generate_event_account_key",
         "unlock_evm_key",
         "sign_evm_digest",
+        "DestroyKeyTask",
+        "destroy_key_flow",
         "--evm-key",
         "--evm-public-key",
         "--evm-address",
@@ -255,6 +257,8 @@ fn cli_binary_and_sources_contain_no_key_parsing_or_control_protocol() {
         "generate_event_account_key",
         "unlock_evm_key",
         "sign_evm_digest",
+        "DestroyKeyTask",
+        "destroy_key_flow",
     ] {
         assert!(
             !contains_bytes(&binary, token.as_bytes()),

@@ -17,7 +17,8 @@ use uniclaviger_data::signer::{
 };
 use uniclaviger_data::write::{MessageDigest, SignerPublicKey};
 use uniclaviger_host_signer::{
-    LockReason, SignerEngine, UnlockInput, UnlockOutcome, UnlockTask, signer_unlock_flow,
+    LockInput, LockOutcome, LockReason, LockTarget, LockTask, SignerEngine, UnlockInput,
+    UnlockOutcome, UnlockTask, lock_flow, signer_unlock_flow,
 };
 use uniclaviger_openssl_signer::{PassphraseBytes, verify_message};
 
@@ -339,10 +340,17 @@ fn unlock_separation_both_directions_with_main_slot_and_event_capability() {
     );
 
     // Direction 2: locking main slot does not revoke/authorize event capability.
-    assert_eq!(
-        engine.lock(90, LockReason::Explicit),
-        uniclaviger_openssl_signer::ControlResponse::Locked
-    );
+    assert!(matches!(
+        LockTask::new().lock(
+            &mut engine,
+            LockInput {
+                target: LockTarget::Slot(SignerKeySlot::SolanaEd25519),
+                now_ms: 90,
+                reason: LockReason::Explicit,
+            },
+        ),
+        LockOutcome::Locked(_)
+    ));
     let third = allocate(&mut engine, "bridge-event-sep-3", 100);
     let third_request = sign_request(&third, "req-sep-3", "bridge-event-sep-3", message);
     assert!(matches!(
@@ -468,7 +476,19 @@ fn retire_expiry_and_process_end_block_signing_and_wipe_key() {
     // Process end wipes any unspent capability key too.
     let fourth = allocate(&mut engine, "bridge-event-retire-4", 3_000);
     let fourth_request = sign_request(&fourth, "req-retire-4", "bridge-event-retire-4", message);
-    engine.lock_all(3_500, LockReason::ProcessEnd);
+    assert_eq!(
+        LockTask::new()
+            .lock(
+                &mut engine,
+                LockInput {
+                    target: LockTarget::AllConfigured,
+                    now_ms: 3_500,
+                    reason: LockReason::ProcessEnd,
+                },
+            )
+            .terminal_state(),
+        lock_flow::State::Locked
+    );
     assert!(engine.audit_events().iter().any(|event| {
         event.is_event_account()
             && event.event() == "event_account_wipe"

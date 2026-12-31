@@ -194,6 +194,75 @@ machine! {
     }
 }
 
+machine! {
+    /// DestroyKey operation: consume one cached unlocked slot key so OpenSSL
+    /// frees its private material. Every other cell is an explicit reject
+    /// returning `None`.
+    pub destroy_key_flow {
+        initial: Requested;
+        states { Requested, Destroying }
+        terminal { Destroyed }
+        events { Start, KeyDestroyed }
+        open {}
+        transitions {
+            Requested { Start => Destroying }
+            Destroying { KeyDestroyed => Destroyed }
+        }
+        reject {
+            Requested { KeyDestroyed }
+            Destroying { Start }
+        }
+    }
+}
+
+/// Typed input of the single `DestroyKey` operation. The two slot key types
+/// stay distinct so one slot's key cannot be destroyed as the other.
+#[derive(Debug)]
+pub enum DestroyKeyInput {
+    Primary(UnlockedKey),
+    Secondary(UnlockedEvmKey),
+}
+
+/// Typed answer of the single `DestroyKey` operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DestroyKeyOutcome {
+    Destroyed,
+}
+
+impl DestroyKeyOutcome {
+    pub fn terminal_state(self) -> destroy_key_flow::State {
+        match self {
+            Self::Destroyed => destroy_key_flow::State::Destroyed,
+        }
+    }
+}
+
+/// The single public `DestroyKey` operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct DestroyKeyTask;
+
+impl DestroyKeyTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn destroy(&self, input: DestroyKeyInput) -> DestroyKeyOutcome {
+        let mut state = destroy_key_flow::State::Requested;
+        state = state
+            .step(destroy_key_flow::Event::Start)
+            .expect("destroy_key_flow accepts Start from Requested");
+        match input {
+            DestroyKeyInput::Primary(key) => key.wipe(),
+            DestroyKeyInput::Secondary(key) => key.wipe(),
+        }
+        let terminal = state
+            .step(destroy_key_flow::Event::KeyDestroyed)
+            .expect("destroy_key_flow declares Destroyed");
+        debug_assert_eq!(terminal, destroy_key_flow::State::Destroyed);
+        DestroyKeyOutcome::Destroyed
+    }
+}
+
 /// Typed answer of the single `UnlockPrimary` operation.
 pub enum UnlockPrimaryOutcome {
     Unlocked(UnlockedKey),

@@ -14,9 +14,10 @@ use uniclaviger_data::signer::SignerProvider;
 use uniclaviger_data::write::{SignatureBytes, SignerPublicKey, WriteErrorCode};
 use uniclaviger_kernel::validate_machine;
 use uniclaviger_openssl_signer::{
-    HardenTask, InspectKeyTask, KeyFileSnapshot, MIN_OPENSSL_NUMBER, PassphraseBytes, ProbeInput,
-    ProbeTask, UnlockPrimaryTask, harden_flow, inspect_key_flow, probe_flow,
-    unlock_primary_flow, unlock_secondary_flow, sign_message, verify_message,
+    DestroyKeyInput, DestroyKeyTask, HardenTask, InspectKeyTask, KeyFileSnapshot,
+    MIN_OPENSSL_NUMBER, PassphraseBytes, ProbeInput, ProbeTask, UnlockPrimaryTask,
+    destroy_key_flow, harden_flow, inspect_key_flow, probe_flow, sign_message,
+    unlock_primary_flow, unlock_secondary_flow, verify_message,
 };
 
 fn unlock_primary(
@@ -145,6 +146,14 @@ fn correct_passphrase_unlocks_signs_and_zeroizes_passphrase() {
     // Oversized or empty message input fails closed.
     assert!(sign_message(&unlocked, &[]).is_err());
     assert!(sign_message(&unlocked, &vec![1u8; 2_000]).is_err());
+
+    // Locking destroys the cached key through the single operation machine.
+    assert_eq!(
+        DestroyKeyTask::new()
+            .destroy(DestroyKeyInput::Primary(unlocked))
+            .terminal_state(),
+        destroy_key_flow::State::Destroyed
+    );
 }
 
 #[test]
@@ -358,6 +367,8 @@ fn openssl_probe_and_provider_pre_reserve_fail_closed() {
     assert!(unlock_primary_flow::SPEC.open.is_empty());
     assert_eq!(validate_machine(&unlock_secondary_flow::SPEC), Ok(()));
     assert!(unlock_secondary_flow::SPEC.open.is_empty());
+    assert_eq!(validate_machine(&destroy_key_flow::SPEC), Ok(()));
+    assert!(destroy_key_flow::SPEC.open.is_empty());
 
     HardenTask::new().harden().into_result().unwrap();
 
