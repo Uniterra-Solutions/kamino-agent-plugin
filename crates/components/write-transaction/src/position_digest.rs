@@ -21,7 +21,8 @@ use sha2::{Digest, Sha256};
 use uniclaviger_data::position::*;
 use uniclaviger_data::shapes::{AccountId, ExactDecimal, MintId, Timestamp, WalletAddress};
 use uniclaviger_data::write::{
-    AccountMetaPlan, ConfirmationDigest, InstructionPlan, WriteErrorCode,
+    AccountMetaPlan, ConfirmationDigest, InstructionPlan, MAX_TRANSACTION_BYTES, PolicyVersion,
+    WriteErrorCode,
 };
 
 fn write_value(buffer: &mut Vec<u8>, name: &str, value: &[u8]) {
@@ -408,9 +409,70 @@ fn risk_fields(plan: &PositionPlan, out: &mut Vec<u8>) {
     risk_value_fields("after", plan.risk().after(), out);
 }
 
+/// Semantic contract for a v2 confirmation binding: the frozen plan fields,
+/// the confirmation purpose (domain plus action/unit), and the authorization
+/// policy binding (policy version, fee/rent bounds, transaction size, preview
+/// TTL, nonce and issue/expiry window) are fixed and encoded only here. The
+/// field order below is the frozen wire order; callers construct previews only
+/// through `PositionTask`/`PositionPreview` and never assemble a bare digest.
+pub(crate) struct PositionConfirmationBinding<'a> {
+    plan: &'a PositionPlan,
+    nonce: &'a str,
+    issued_at: Timestamp,
+    expires_at: Timestamp,
+}
+
+impl<'a> PositionConfirmationBinding<'a> {
+    pub(crate) fn new(
+        plan: &'a PositionPlan,
+        nonce: &'a str,
+        issued_at: Timestamp,
+        expires_at: Timestamp,
+    ) -> Result<Self, PositionError> {
+        if issued_at.as_millis() < 0 {
+            return Err(invalid_digest_input());
+        }
+        let expected_expiry = issued_at
+            .as_millis()
+            .checked_add(PREVIEW_TTL_MILLIS)
+            .ok_or_else(invalid_digest_input)?;
+        if expires_at.as_millis() != expected_expiry {
+            return Err(PositionError::Write {
+                code: WriteErrorCode::ConfirmationExpired,
+            });
+        }
+        let policy = plan.policy();
+        if policy.policy_version() != PolicyVersion(POSITION_POLICY_VERSION)
+            || policy.preview_ttl_millis() as i64 != PREVIEW_TTL_MILLIS
+            || policy.max_transaction_bytes() as usize != MAX_TRANSACTION_BYTES
+        {
+            return Err(invalid_digest_input());
+        }
+        Ok(Self {
+            plan,
+            nonce,
+            issued_at,
+            expires_at,
+        })
+    }
+
+    pub(crate) fn canonical_payload(&self) -> Result<Vec<u8>, PositionError> {
+        encode_confirmation_binding(self.plan, self.nonce, self.issued_at, self.expires_at)
+    }
+}
+
 /// Encode the complete frozen plan plus preview time/nonce window into the
-/// canonical v2 payload bytes.
+/// canonical v2 payload bytes through the single confirmation field contract.
 pub(crate) fn canonical_payload(
+    plan: &PositionPlan,
+    nonce: &str,
+    issued_at: Timestamp,
+    expires_at: Timestamp,
+) -> Result<Vec<u8>, PositionError> {
+    PositionConfirmationBinding::new(plan, nonce, issued_at, expires_at)?.canonical_payload()
+}
+
+fn encode_confirmation_binding(
     plan: &PositionPlan,
     nonce: &str,
     issued_at: Timestamp,

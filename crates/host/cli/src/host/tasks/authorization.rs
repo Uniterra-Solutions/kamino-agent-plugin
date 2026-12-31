@@ -10,7 +10,7 @@
 #![allow(dead_code)]
 
 use uniclaviger_component_write_transaction::PositionExecutionAuthority;
-use uniclaviger_data::position::POSITION_POLICY_VERSION;
+use uniclaviger_data::position::{POSITION_POLICY_VERSION, PositionError};
 
 /// Policy version bound to the reviewed execution wiring. It must track the
 /// frozen v2 position policy version.
@@ -37,12 +37,6 @@ pub(super) enum FormalExecutionWiring {
 }
 
 impl FormalExecutionWiring {
-    /// The reviewed formal wiring for the recorded D1 B approval. Callers must
-    /// choose this variant explicitly in source; no runtime switch exists.
-    pub(super) const fn reviewed_d1_b() -> Self {
-        Self::ReviewedD1B
-    }
-
     /// Reviewed production D1 B wiring constructor. This is the single
     /// explicit production source path that selects `ReviewedD1B`; it is used
     /// by the reviewed production `RealTaskRunner::production_d1_b`
@@ -69,6 +63,15 @@ impl FormalExecutionWiring {
                     PositionExecutionAuthority::Disabled
                 }
             }
+        }
+    }
+
+    /// Single effect gate shared by every execution port: a closed formal
+    /// wiring refuses before touching store, signer or RPC.
+    pub(super) fn require_authorized(self) -> Result<(), PositionError> {
+        match self.authority() {
+            PositionExecutionAuthority::ExplicitlyAuthorized => Ok(()),
+            PositionExecutionAuthority::Disabled => Err(PositionError::ExecutionDisabled),
         }
     }
 }

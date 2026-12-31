@@ -459,9 +459,7 @@ impl HostTasks for RealTaskRunner {
         digest: ConfirmationDigest,
         now: Timestamp,
     ) -> Result<PreviewRecord, PositionError> {
-        if self.position_execution_authority() != PositionExecutionAuthority::ExplicitlyAuthorized {
-            return Err(PositionError::ExecutionDisabled);
-        }
+        self.execution_wiring.require_authorized()?;
         execution::load_preview(&self.store, task, digest, now, &mut self.execution)
     }
 
@@ -472,9 +470,7 @@ impl HostTasks for RealTaskRunner {
         expected_revision: Revision,
         now: Timestamp,
     ) -> Result<PreviewRecord, PositionError> {
-        if self.position_execution_authority() != PositionExecutionAuthority::ExplicitlyAuthorized {
-            return Err(PositionError::ExecutionDisabled);
-        }
+        self.execution_wiring.require_authorized()?;
         execution::claim_preview(
             &self.store,
             task,
@@ -489,9 +485,7 @@ impl HostTasks for RealTaskRunner {
         &mut self,
         task: TaskDescriptor,
     ) -> Result<SignerPublicKey, PositionError> {
-        if self.position_execution_authority() != PositionExecutionAuthority::ExplicitlyAuthorized {
-            return Err(PositionError::ExecutionDisabled);
-        }
+        self.execution_wiring.require_authorized()?;
         execution::signer_identity(task, self.signer_socket.as_ref())
     }
 
@@ -500,9 +494,7 @@ impl HostTasks for RealTaskRunner {
         task: TaskDescriptor,
         input: (UnsignedMessage, RequestId, String),
     ) -> Result<uniclaviger_data::signer::SignMessageRequest, PositionError> {
-        if self.position_execution_authority() != PositionExecutionAuthority::ExplicitlyAuthorized {
-            return Err(PositionError::ExecutionDisabled);
-        }
+        self.execution_wiring.require_authorized()?;
         execution::prepare_signer_request(task, input)
     }
 
@@ -512,9 +504,7 @@ impl HostTasks for RealTaskRunner {
         request: uniclaviger_data::signer::SignMessageRequest,
         expected_signer: &SignerPublicKey,
     ) -> Result<SignedMessage, PositionError> {
-        if self.position_execution_authority() != PositionExecutionAuthority::ExplicitlyAuthorized {
-            return Err(PositionError::ExecutionDisabled);
-        }
+        self.execution_wiring.require_authorized()?;
         execution::sign_message(task, self.signer_socket.as_ref(), request, expected_signer)
     }
 
@@ -524,9 +514,7 @@ impl HostTasks for RealTaskRunner {
         message: &UnsignedMessage,
         signed: &SignedMessage,
     ) -> Result<SignedTransaction, PositionError> {
-        if self.position_execution_authority() != PositionExecutionAuthority::ExplicitlyAuthorized {
-            return Err(PositionError::ExecutionDisabled);
-        }
+        self.execution_wiring.require_authorized()?;
         execution::assemble_signed(task, message, signed, &mut self.execution)
     }
 
@@ -540,9 +528,7 @@ impl HostTasks for RealTaskRunner {
         stage: uniclaviger_store::PreviewSignatureStage,
         now: Timestamp,
     ) -> Result<PreviewRecord, PositionError> {
-        if self.position_execution_authority() != PositionExecutionAuthority::ExplicitlyAuthorized {
-            return Err(PositionError::ExecutionDisabled);
-        }
+        self.execution_wiring.require_authorized()?;
         execution::record_signature(
             &self.store,
             task,
@@ -560,9 +546,7 @@ impl HostTasks for RealTaskRunner {
         task: TaskDescriptor,
         signed: &SignedTransaction,
     ) -> Result<SendOutcome, PositionError> {
-        if self.position_execution_authority() != PositionExecutionAuthority::ExplicitlyAuthorized {
-            return Err(PositionError::ExecutionDisabled);
-        }
+        self.execution_wiring.require_authorized()?;
         execution::broadcast(
             &mut self.execution,
             &self.store,
@@ -578,9 +562,7 @@ impl HostTasks for RealTaskRunner {
         task: TaskDescriptor,
         signed: &SignedTransaction,
     ) -> Result<SendOutcome, PositionError> {
-        if self.position_execution_authority() != PositionExecutionAuthority::ExplicitlyAuthorized {
-            return Err(PositionError::ExecutionDisabled);
-        }
+        self.execution_wiring.require_authorized()?;
         execution::resend(
             &mut self.execution,
             task,
@@ -595,9 +577,7 @@ impl HostTasks for RealTaskRunner {
         task: TaskDescriptor,
         signature: &SignatureBytes,
     ) -> Result<PositionStatus, PositionError> {
-        if self.position_execution_authority() != PositionExecutionAuthority::ExplicitlyAuthorized {
-            return Err(PositionError::ExecutionDisabled);
-        }
+        self.execution_wiring.require_authorized()?;
         execution::signature_status(
             &mut self.execution,
             &self.store,
@@ -609,9 +589,7 @@ impl HostTasks for RealTaskRunner {
     }
 
     fn position_block_height(&mut self, task: TaskDescriptor) -> Result<u64, PositionError> {
-        if self.position_execution_authority() != PositionExecutionAuthority::ExplicitlyAuthorized {
-            return Err(PositionError::ExecutionDisabled);
-        }
+        self.execution_wiring.require_authorized()?;
         execution::block_height(
             task,
             self.write_transport.as_ref(),

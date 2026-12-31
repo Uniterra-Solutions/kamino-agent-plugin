@@ -546,8 +546,11 @@ fn parse_inner(
     let request = PositionRequest::new(scope, wallet, market, obligation, reserve, action, mode)
         .map_err(|_| "invalid position request")?;
     let rpc_url = resolve_rpc_url(rpc_flag.as_deref(), env_rpc_url)?;
-    let signer_socket =
-        super::resolve_signer_socket(signer_socket, env_signer_socket, mode.is_execute())?;
+    let signer_socket = super::resolve_signer_socket(
+        signer_socket,
+        env_signer_socket,
+        matches!(mode, PositionMode::Execute(_)),
+    )?;
     Ok(Outcome::Parsed(ParsedPositionCommand {
         request,
         rpc_url,

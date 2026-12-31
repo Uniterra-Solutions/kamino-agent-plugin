@@ -686,7 +686,7 @@ fn request_modes_versions_and_digest_case_are_frozen() {
         &FormatVersion::new(POSITION_REQUEST_VERSION)
     );
     assert_eq!(simulate.mode(), PositionMode::Simulate);
-    assert!(!simulate.mode().is_execute());
+    assert!(matches!(simulate.mode(), PositionMode::Simulate));
     let json = serde_json::to_string(&simulate).unwrap();
     assert_eq!(
         serde_json::from_str::<PositionRequest>(&json).unwrap(),
@@ -703,7 +703,7 @@ fn request_modes_versions_and_digest_case_are_frozen() {
         serde_json::from_str::<PositionRequest>(&execute_json).unwrap(),
         execute
     );
-    assert_eq!(execute.mode().confirmation_digest(), Some(digest_lower));
+    assert!(matches!(execute.mode(), PositionMode::Execute(digest) if digest == digest_lower));
     assert_eq!(execute.mode().as_str(), "execute");
 
     assert!(

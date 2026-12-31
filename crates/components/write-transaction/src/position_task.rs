@@ -18,7 +18,8 @@ use uniclaviger_data::write::{
 };
 
 use crate::position_digest::{
-    canonical_payload, digest_from_payload, extract_liquidity_mint, sha256_message,
+    PositionConfirmationBinding, canonical_payload, digest_from_payload, extract_liquidity_mint,
+    sha256_message,
 };
 use crate::position_execution::valid_execution_self_transition;
 use crate::position_policy::{contract_violation, validate_plan};
@@ -56,132 +57,60 @@ uniclaviger_kernel::machine! {
             Simulated, Confirmed, Refused, NeedsPreview, SimulationFailed
         }
         events {
-            PolicyPermitted,
-            PolicyRefused,
-            SimulationAccepted,
-            SimulationRejected,
-            PreviewStored,
-            PreviewStoreUnavailable,
-            SimulateFinished,
-            OriginalPresented,
-            OriginalValid,
-            OriginalInvalid,
-            OriginalExpired,
-            ClockRegressed,
-            Confirmed,
-            ConfirmMismatch,
-            ExecutionDisabled,
-            RestrictedSimulationAccepted
+            PolicyPermitted, PolicyRefused, SimulationAccepted, SimulationRejected, PreviewStored, PreviewStoreUnavailable, SimulateFinished, OriginalPresented, OriginalValid, OriginalInvalid, OriginalExpired, ClockRegressed, Confirmed, ConfirmMismatch, ExecutionDisabled, RestrictedSimulationAccepted
         }
         open {}
         transitions {
             Draft {
                 PolicyPermitted => Permitted,
                 PolicyRefused => Refused,
-                SimulationAccepted => Draft,
-                SimulationRejected => Draft,
-                PreviewStored => Draft,
-                PreviewStoreUnavailable => Draft,
-                SimulateFinished => Draft,
-                OriginalPresented => Draft,
-                OriginalValid => Draft,
-                OriginalInvalid => Draft,
-                OriginalExpired => Draft,
-                ClockRegressed => Draft,
-                Confirmed => Draft,
-                ConfirmMismatch => Draft,
                 ExecutionDisabled => Refused,
-                RestrictedSimulationAccepted => Draft,
             }
             Permitted {
-                PolicyPermitted => Permitted,
                 PolicyRefused => Refused,
                 SimulationAccepted => PreviewReady,
                 SimulationRejected => SimulationFailed,
-                PreviewStored => Permitted,
-                PreviewStoreUnavailable => Permitted,
-                SimulateFinished => Permitted,
                 OriginalPresented => OriginalLoaded,
-                OriginalValid => Permitted,
-                OriginalInvalid => Permitted,
-                OriginalExpired => Permitted,
-                ClockRegressed => Permitted,
-                Confirmed => Permitted,
-                ConfirmMismatch => Permitted,
-                ExecutionDisabled => Permitted,
                 RestrictedSimulationAccepted => Simulated,
             }
             PreviewReady {
-                PolicyPermitted => PreviewReady,
-                PolicyRefused => PreviewReady,
-                SimulationAccepted => PreviewReady,
-                SimulationRejected => PreviewReady,
                 PreviewStored => Stored,
                 PreviewStoreUnavailable => Simulated,
-                SimulateFinished => PreviewReady,
-                OriginalPresented => PreviewReady,
-                OriginalValid => PreviewReady,
-                OriginalInvalid => PreviewReady,
-                OriginalExpired => PreviewReady,
-                ClockRegressed => PreviewReady,
-                Confirmed => PreviewReady,
-                ConfirmMismatch => PreviewReady,
-                ExecutionDisabled => PreviewReady,
-                RestrictedSimulationAccepted => PreviewReady,
             }
             Stored {
-                PolicyPermitted => Stored,
-                PolicyRefused => Stored,
-                SimulationAccepted => Stored,
-                SimulationRejected => Stored,
-                PreviewStored => Stored,
-                PreviewStoreUnavailable => Stored,
                 SimulateFinished => Simulated,
-                OriginalPresented => Stored,
-                OriginalValid => Stored,
-                OriginalInvalid => Stored,
-                OriginalExpired => Stored,
-                ClockRegressed => Stored,
-                Confirmed => Stored,
-                ConfirmMismatch => Stored,
-                ExecutionDisabled => Stored,
-                RestrictedSimulationAccepted => Stored,
             }
             OriginalLoaded {
-                PolicyPermitted => OriginalLoaded,
-                PolicyRefused => OriginalLoaded,
-                SimulationAccepted => OriginalLoaded,
-                SimulationRejected => OriginalLoaded,
-                PreviewStored => OriginalLoaded,
-                PreviewStoreUnavailable => OriginalLoaded,
-                SimulateFinished => OriginalLoaded,
-                OriginalPresented => OriginalLoaded,
                 OriginalValid => OriginalValidated,
                 OriginalInvalid => NeedsPreview,
                 OriginalExpired => NeedsPreview,
                 ClockRegressed => NeedsPreview,
-                Confirmed => OriginalLoaded,
-                ConfirmMismatch => OriginalLoaded,
-                ExecutionDisabled => OriginalLoaded,
-                RestrictedSimulationAccepted => OriginalLoaded,
             }
             OriginalValidated {
-                PolicyPermitted => OriginalValidated,
                 PolicyRefused => Refused,
-                SimulationAccepted => OriginalValidated,
                 SimulationRejected => SimulationFailed,
-                PreviewStored => OriginalValidated,
-                PreviewStoreUnavailable => OriginalValidated,
-                SimulateFinished => OriginalValidated,
-                OriginalPresented => OriginalValidated,
-                OriginalValid => OriginalValidated,
-                OriginalInvalid => OriginalValidated,
-                OriginalExpired => OriginalValidated,
-                ClockRegressed => OriginalValidated,
                 Confirmed => Confirmed,
                 ConfirmMismatch => NeedsPreview,
-                ExecutionDisabled => OriginalValidated,
-                RestrictedSimulationAccepted => OriginalValidated,
+            }
+        }
+        reject {
+            Draft {
+                SimulationAccepted, SimulationRejected, PreviewStored, PreviewStoreUnavailable, SimulateFinished, OriginalPresented, OriginalValid, OriginalInvalid, OriginalExpired, ClockRegressed, Confirmed, ConfirmMismatch, RestrictedSimulationAccepted
+            }
+            Permitted {
+                PolicyPermitted, PreviewStored, PreviewStoreUnavailable, SimulateFinished, OriginalValid, OriginalInvalid, OriginalExpired, ClockRegressed, Confirmed, ConfirmMismatch, ExecutionDisabled
+            }
+            PreviewReady {
+                PolicyPermitted, PolicyRefused, SimulationAccepted, SimulationRejected, SimulateFinished, OriginalPresented, OriginalValid, OriginalInvalid, OriginalExpired, ClockRegressed, Confirmed, ConfirmMismatch, ExecutionDisabled, RestrictedSimulationAccepted
+            }
+            Stored {
+                PolicyPermitted, PolicyRefused, SimulationAccepted, SimulationRejected, PreviewStored, PreviewStoreUnavailable, OriginalPresented, OriginalValid, OriginalInvalid, OriginalExpired, ClockRegressed, Confirmed, ConfirmMismatch, ExecutionDisabled, RestrictedSimulationAccepted
+            }
+            OriginalLoaded {
+                PolicyPermitted, PolicyRefused, SimulationAccepted, SimulationRejected, PreviewStored, PreviewStoreUnavailable, SimulateFinished, OriginalPresented, Confirmed, ConfirmMismatch, ExecutionDisabled, RestrictedSimulationAccepted
+            }
+            OriginalValidated {
+                PolicyPermitted, SimulationAccepted, PreviewStored, PreviewStoreUnavailable, SimulateFinished, OriginalPresented, OriginalValid, OriginalInvalid, OriginalExpired, ClockRegressed, ExecutionDisabled, RestrictedSimulationAccepted
             }
         }
     }
@@ -208,19 +137,8 @@ impl PositionPreview {
         issued_at: Timestamp,
         expires_at: Timestamp,
     ) -> Result<Self, PositionError> {
-        if issued_at.as_millis() < 0 {
-            return Err(contract_violation());
-        }
-        let expected_expiry = issued_at
-            .as_millis()
-            .checked_add(PREVIEW_TTL_MILLIS)
-            .ok_or_else(contract_violation)?;
-        if expires_at.as_millis() != expected_expiry {
-            return Err(PositionError::Write {
-                code: WriteErrorCode::ConfirmationExpired,
-            });
-        }
-        let payload = canonical_payload(plan, nonce, issued_at, expires_at)?;
+        let binding = PositionConfirmationBinding::new(plan, nonce, issued_at, expires_at)?;
+        let payload = binding.canonical_payload()?;
         if payload.is_empty() || payload.len() > MAX_PREVIEW_PAYLOAD_BYTES {
             return Err(contract_violation());
         }
@@ -736,7 +654,11 @@ impl PositionTask {
             Some(PositionPolicyDecision::Simulate) => Ok(PositionTaskStep::NextTask(
                 PositionTaskRequirement::PlanPosition,
             )),
-            Some(PositionPolicyDecision::Execute(digest)) => {
+            Some(PositionPolicyDecision::Execute) => {
+                let digest = match self.request.mode() {
+                    PositionMode::Execute(digest) => digest,
+                    PositionMode::Simulate => return Err(self.record_contract_error()),
+                };
                 self.advance_execution(position_execution_flow::Event::StartOriginalLoad, None)?;
                 Ok(PositionTaskStep::NextTask(
                     PositionTaskRequirement::LoadOriginalPreview { digest },
@@ -885,7 +807,7 @@ impl PositionTask {
                     PositionTaskRequirement::CompilePositionPlan,
                 ))
             }
-            Some(PositionPolicyDecision::Execute(_)) => {
+            Some(PositionPolicyDecision::Execute) => {
                 if self.execution != position_execution_flow::State::Replan
                     || self.confirmation != position_confirmation_flow::State::OriginalValidated
                 {
@@ -941,7 +863,7 @@ impl PositionTask {
             Some(PositionPolicyDecision::Simulate) => {
                 self.confirmation == position_confirmation_flow::State::Permitted
             }
-            Some(PositionPolicyDecision::Execute(_)) => {
+            Some(PositionPolicyDecision::Execute) => {
                 self.execution == position_execution_flow::State::Replan
                     && self.confirmation == position_confirmation_flow::State::OriginalValidated
             }
@@ -964,7 +886,7 @@ impl PositionTask {
         }
         let error = failure.error();
         self.set_last_failure(failure);
-        if self.request.mode().is_execute() {
+        if matches!(self.request.mode(), PositionMode::Execute(_)) {
             self.advance_execution(position_execution_flow::Event::PlanRejected, Some(error))?;
             self.advance_confirmation(
                 position_confirmation_flow::Event::PolicyRefused,
@@ -1021,7 +943,7 @@ impl PositionTask {
                     Some(error),
                 )?;
             }
-            Some(PositionPolicyDecision::Execute(_))
+            Some(PositionPolicyDecision::Execute)
                 if self.execution == position_execution_flow::State::Resimulate
                     && self.confirmation
                         == position_confirmation_flow::State::OriginalValidated =>
@@ -1111,7 +1033,7 @@ impl PositionTask {
         issued_at: Timestamp,
     ) -> Result<PositionTaskStep, PositionError> {
         self.ensure_active()?;
-        if self.request.mode().is_execute()
+        if matches!(self.request.mode(), PositionMode::Execute(_))
             || self.confirmation != position_confirmation_flow::State::Permitted
             || !self.plan_accepted
             || !self.compiled
@@ -1235,7 +1157,7 @@ impl PositionTask {
                     Some(error),
                 )?;
             }
-            Some(PositionPolicyDecision::Execute(_))
+            Some(PositionPolicyDecision::Execute)
                 if self.execution == position_execution_flow::State::Resimulate
                     && self.confirmation
                         == position_confirmation_flow::State::OriginalValidated
@@ -1371,7 +1293,10 @@ impl PositionTask {
                 position_confirmation_flow::Event::OriginalInvalid,
             ));
         }
-        let expected_digest = self.request.mode().confirmation_digest();
+        let expected_digest = match self.request.mode() {
+            PositionMode::Execute(digest) => Some(digest),
+            PositionMode::Simulate => None,
+        };
         if expected_digest != Some(record.digest()) {
             return Some((
                 PositionError::Write {
@@ -1439,7 +1364,7 @@ impl PositionTask {
         now: Timestamp,
     ) -> Result<PositionTaskStep, PositionError> {
         self.ensure_active()?;
-        if !self.request.mode().is_execute()
+        if !matches!(self.request.mode(), PositionMode::Execute(_))
             || self.execution != position_execution_flow::State::LoadOriginal
             || self.confirmation != position_confirmation_flow::State::Permitted
         {
@@ -1493,7 +1418,7 @@ impl PositionTask {
         failure: PositionFailure,
     ) -> Result<PositionTaskStep, PositionError> {
         self.ensure_active()?;
-        if !self.request.mode().is_execute()
+        if !matches!(self.request.mode(), PositionMode::Execute(_))
             || self.execution != position_execution_flow::State::LoadOriginal
             || self.confirmation != position_confirmation_flow::State::Permitted
         {
@@ -1525,7 +1450,7 @@ impl PositionTask {
         now: Timestamp,
     ) -> Result<PositionTaskStep, PositionError> {
         self.ensure_active()?;
-        if !self.request.mode().is_execute()
+        if !matches!(self.request.mode(), PositionMode::Execute(_))
             || self.execution != position_execution_flow::State::Resimulate
             || self.confirmation != position_confirmation_flow::State::OriginalValidated
             || !self.plan_accepted
