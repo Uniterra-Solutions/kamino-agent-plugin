@@ -288,6 +288,467 @@ machine! {
     }
 }
 
+machine! {
+    /// VerifyNetwork operation: one profile-bound `eth_chainId` exchange answering the observed chain id or wrong-chain/rate-limit/RPC refusal. Local validation happens before any dispatch; every other cell is an explicit reject returning `None` with no self-loop.
+    pub verify_network_flow {
+        initial: Accepted;
+        states { Accepted, Validating, Dispatching, Receiving, Decoding, Finalizing }
+        terminal { Network, WrongNetwork, RateLimited, Unavailable, Refused, Malformed, Failed }
+        events {
+            Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+            EndpointInvalid, EndpointProfileInvalid, Dispatch, Refuse,
+            TransportTimeout, TransportFailed, TransportReset, Receive,
+            HttpRateLimited, HttpServerFailed, HttpRefused, DecodeOk, DecodeFailed,
+            ChainMismatch, ReachNetwork, ReachWrongNetwork, ReachRateLimited,
+            ReachUnavailable, ReachRefused, ReachMalformed, ReachFailed
+        }
+        open {}
+        transitions {
+            Accepted {
+                Accept => Validating,
+            }
+            Validating {
+                RequestValid => Dispatching,
+                RequestInvalid => Finalizing,
+                Unsupported => Finalizing,
+                ProfileInvalid => Finalizing,
+                EndpointInvalid => Finalizing,
+                EndpointProfileInvalid => Finalizing,
+            }
+            Dispatching {
+                Dispatch => Receiving,
+                Refuse => Finalizing,
+                TransportTimeout => Finalizing,
+                TransportFailed => Finalizing,
+                TransportReset => Finalizing,
+            }
+            Receiving {
+                Receive => Decoding,
+                HttpRateLimited => Finalizing,
+                HttpServerFailed => Finalizing,
+                HttpRefused => Finalizing,
+            }
+            Decoding {
+                DecodeOk => Finalizing,
+                DecodeFailed => Finalizing,
+                ChainMismatch => Finalizing,
+            }
+            Finalizing {
+                ReachNetwork => Network,
+                ReachWrongNetwork => WrongNetwork,
+                ReachRateLimited => RateLimited,
+                ReachUnavailable => Unavailable,
+                ReachRefused => Refused,
+                ReachMalformed => Malformed,
+                ReachFailed => Failed,
+            }
+        }
+        reject {
+            Accepted {
+                RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Dispatch, Refuse,
+                TransportTimeout, TransportFailed, TransportReset, Receive,
+                HttpRateLimited, HttpServerFailed, HttpRefused, DecodeOk, DecodeFailed,
+                ChainMismatch, ReachNetwork, ReachWrongNetwork, ReachRateLimited,
+                ReachUnavailable, ReachRefused, ReachMalformed, ReachFailed
+            }
+            Validating {
+                Accept, Dispatch, Refuse, TransportTimeout, TransportFailed,
+                TransportReset, Receive, HttpRateLimited, HttpServerFailed,
+                HttpRefused, DecodeOk, DecodeFailed, ChainMismatch, ReachNetwork,
+                ReachWrongNetwork, ReachRateLimited, ReachUnavailable, ReachRefused,
+                ReachMalformed, ReachFailed
+            }
+            Dispatching {
+                Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Receive, HttpRateLimited,
+                HttpServerFailed, HttpRefused, DecodeOk, DecodeFailed, ChainMismatch,
+                ReachNetwork, ReachWrongNetwork, ReachRateLimited, ReachUnavailable,
+                ReachRefused, ReachMalformed, ReachFailed
+            }
+            Receiving {
+                Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Dispatch, Refuse,
+                TransportTimeout, TransportFailed, TransportReset, DecodeOk,
+                DecodeFailed, ChainMismatch, ReachNetwork, ReachWrongNetwork,
+                ReachRateLimited, ReachUnavailable, ReachRefused, ReachMalformed,
+                ReachFailed
+            }
+            Decoding {
+                Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Dispatch, Refuse,
+                TransportTimeout, TransportFailed, TransportReset, Receive,
+                HttpRateLimited, HttpServerFailed, HttpRefused, ReachNetwork,
+                ReachWrongNetwork, ReachRateLimited, ReachUnavailable, ReachRefused,
+                ReachMalformed, ReachFailed
+            }
+            Finalizing {
+                Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Dispatch, Refuse,
+                TransportTimeout, TransportFailed, TransportReset, Receive,
+                HttpRateLimited, HttpServerFailed, HttpRefused, DecodeOk, DecodeFailed,
+                ChainMismatch
+            }
+        }
+    }
+}
+
+machine! {
+    /// ReadNonce operation: one profile-bound pending-nonce exchange answering the account nonce or wrong-chain/rate-limit/RPC refusal. Local validation happens before any dispatch; every other cell is an explicit reject returning `None` with no self-loop.
+    pub read_nonce_flow {
+        initial: Accepted;
+        states { Accepted, Validating, Dispatching, Receiving, Decoding, Finalizing }
+        terminal { Nonce, WrongNetwork, RateLimited, Unavailable, Refused, Malformed, Failed }
+        events {
+            Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+            EndpointInvalid, EndpointProfileInvalid, Dispatch, Refuse,
+            TransportTimeout, TransportFailed, TransportReset, Receive,
+            HttpRateLimited, HttpServerFailed, HttpRefused, DecodeOk, DecodeFailed,
+            ChainMismatch, ReachNonce, ReachWrongNetwork, ReachRateLimited,
+            ReachUnavailable, ReachRefused, ReachMalformed, ReachFailed
+        }
+        open {}
+        transitions {
+            Accepted {
+                Accept => Validating,
+            }
+            Validating {
+                RequestValid => Dispatching,
+                RequestInvalid => Finalizing,
+                Unsupported => Finalizing,
+                ProfileInvalid => Finalizing,
+                EndpointInvalid => Finalizing,
+                EndpointProfileInvalid => Finalizing,
+            }
+            Dispatching {
+                Dispatch => Receiving,
+                Refuse => Finalizing,
+                TransportTimeout => Finalizing,
+                TransportFailed => Finalizing,
+                TransportReset => Finalizing,
+            }
+            Receiving {
+                Receive => Decoding,
+                HttpRateLimited => Finalizing,
+                HttpServerFailed => Finalizing,
+                HttpRefused => Finalizing,
+            }
+            Decoding {
+                DecodeOk => Finalizing,
+                DecodeFailed => Finalizing,
+                ChainMismatch => Finalizing,
+            }
+            Finalizing {
+                ReachNonce => Nonce,
+                ReachWrongNetwork => WrongNetwork,
+                ReachRateLimited => RateLimited,
+                ReachUnavailable => Unavailable,
+                ReachRefused => Refused,
+                ReachMalformed => Malformed,
+                ReachFailed => Failed,
+            }
+        }
+        reject {
+            Accepted {
+                RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Dispatch, Refuse,
+                TransportTimeout, TransportFailed, TransportReset, Receive,
+                HttpRateLimited, HttpServerFailed, HttpRefused, DecodeOk, DecodeFailed,
+                ChainMismatch, ReachNonce, ReachWrongNetwork, ReachRateLimited,
+                ReachUnavailable, ReachRefused, ReachMalformed, ReachFailed
+            }
+            Validating {
+                Accept, Dispatch, Refuse, TransportTimeout, TransportFailed,
+                TransportReset, Receive, HttpRateLimited, HttpServerFailed,
+                HttpRefused, DecodeOk, DecodeFailed, ChainMismatch, ReachNonce,
+                ReachWrongNetwork, ReachRateLimited, ReachUnavailable, ReachRefused,
+                ReachMalformed, ReachFailed
+            }
+            Dispatching {
+                Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Receive, HttpRateLimited,
+                HttpServerFailed, HttpRefused, DecodeOk, DecodeFailed, ChainMismatch,
+                ReachNonce, ReachWrongNetwork, ReachRateLimited, ReachUnavailable,
+                ReachRefused, ReachMalformed, ReachFailed
+            }
+            Receiving {
+                Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Dispatch, Refuse,
+                TransportTimeout, TransportFailed, TransportReset, DecodeOk,
+                DecodeFailed, ChainMismatch, ReachNonce, ReachWrongNetwork,
+                ReachRateLimited, ReachUnavailable, ReachRefused, ReachMalformed,
+                ReachFailed
+            }
+            Decoding {
+                Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Dispatch, Refuse,
+                TransportTimeout, TransportFailed, TransportReset, Receive,
+                HttpRateLimited, HttpServerFailed, HttpRefused, ReachNonce,
+                ReachWrongNetwork, ReachRateLimited, ReachUnavailable, ReachRefused,
+                ReachMalformed, ReachFailed
+            }
+            Finalizing {
+                Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Dispatch, Refuse,
+                TransportTimeout, TransportFailed, TransportReset, Receive,
+                HttpRateLimited, HttpServerFailed, HttpRefused, DecodeOk, DecodeFailed,
+                ChainMismatch
+            }
+        }
+    }
+}
+
+machine! {
+    /// EstimateGas operation: one profile-bound gas estimate exchange for one fixed allowed bridge call, answering the estimate or wrong-chain/rate-limit/refusal. Local validation happens before any dispatch; every other cell is an explicit reject returning `None` with no self-loop.
+    pub estimate_gas_flow {
+        initial: Accepted;
+        states { Accepted, Validating, Dispatching, Receiving, Decoding, Finalizing }
+        terminal { Estimate, WrongNetwork, RateLimited, Unavailable, Refused, Malformed, Failed }
+        events {
+            Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+            EndpointInvalid, EndpointProfileInvalid, Dispatch, Refuse,
+            TransportTimeout, TransportFailed, TransportReset, Receive,
+            HttpRateLimited, HttpServerFailed, HttpRefused, DecodeOk, DecodeFailed,
+            ChainMismatch, ReachEstimate, ReachWrongNetwork, ReachRateLimited,
+            ReachUnavailable, ReachRefused, ReachMalformed, ReachFailed
+        }
+        open {}
+        transitions {
+            Accepted {
+                Accept => Validating,
+            }
+            Validating {
+                RequestValid => Dispatching,
+                RequestInvalid => Finalizing,
+                Unsupported => Finalizing,
+                ProfileInvalid => Finalizing,
+                EndpointInvalid => Finalizing,
+                EndpointProfileInvalid => Finalizing,
+            }
+            Dispatching {
+                Dispatch => Receiving,
+                Refuse => Finalizing,
+                TransportTimeout => Finalizing,
+                TransportFailed => Finalizing,
+                TransportReset => Finalizing,
+            }
+            Receiving {
+                Receive => Decoding,
+                HttpRateLimited => Finalizing,
+                HttpServerFailed => Finalizing,
+                HttpRefused => Finalizing,
+            }
+            Decoding {
+                DecodeOk => Finalizing,
+                DecodeFailed => Finalizing,
+                ChainMismatch => Finalizing,
+            }
+            Finalizing {
+                ReachEstimate => Estimate,
+                ReachWrongNetwork => WrongNetwork,
+                ReachRateLimited => RateLimited,
+                ReachUnavailable => Unavailable,
+                ReachRefused => Refused,
+                ReachMalformed => Malformed,
+                ReachFailed => Failed,
+            }
+        }
+        reject {
+            Accepted {
+                RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Dispatch, Refuse,
+                TransportTimeout, TransportFailed, TransportReset, Receive,
+                HttpRateLimited, HttpServerFailed, HttpRefused, DecodeOk, DecodeFailed,
+                ChainMismatch, ReachEstimate, ReachWrongNetwork, ReachRateLimited,
+                ReachUnavailable, ReachRefused, ReachMalformed, ReachFailed
+            }
+            Validating {
+                Accept, Dispatch, Refuse, TransportTimeout, TransportFailed,
+                TransportReset, Receive, HttpRateLimited, HttpServerFailed,
+                HttpRefused, DecodeOk, DecodeFailed, ChainMismatch, ReachEstimate,
+                ReachWrongNetwork, ReachRateLimited, ReachUnavailable, ReachRefused,
+                ReachMalformed, ReachFailed
+            }
+            Dispatching {
+                Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Receive, HttpRateLimited,
+                HttpServerFailed, HttpRefused, DecodeOk, DecodeFailed, ChainMismatch,
+                ReachEstimate, ReachWrongNetwork, ReachRateLimited, ReachUnavailable,
+                ReachRefused, ReachMalformed, ReachFailed
+            }
+            Receiving {
+                Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Dispatch, Refuse,
+                TransportTimeout, TransportFailed, TransportReset, DecodeOk,
+                DecodeFailed, ChainMismatch, ReachEstimate, ReachWrongNetwork,
+                ReachRateLimited, ReachUnavailable, ReachRefused, ReachMalformed,
+                ReachFailed
+            }
+            Decoding {
+                Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Dispatch, Refuse,
+                TransportTimeout, TransportFailed, TransportReset, Receive,
+                HttpRateLimited, HttpServerFailed, HttpRefused, ReachEstimate,
+                ReachWrongNetwork, ReachRateLimited, ReachUnavailable, ReachRefused,
+                ReachMalformed, ReachFailed
+            }
+            Finalizing {
+                Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Dispatch, Refuse,
+                TransportTimeout, TransportFailed, TransportReset, Receive,
+                HttpRateLimited, HttpServerFailed, HttpRefused, DecodeOk, DecodeFailed,
+                ChainMismatch
+            }
+        }
+    }
+}
+
+machine! {
+    /// ReadFeeQuote operation: read the latest block base fee and priority fee and apply EIP-1559 headroom (`maxFeePerGas = 2 * baseFee + priorityFee`) without hand defaults or duplicate base-fee checks. Transport, HTTP, JSON-RPC and decode failures terminate with the original typed classification; every other cell is an explicit reject returning `None` with no self-loop.
+    pub read_fee_quote_flow {
+        initial: Accepted;
+        states { Accepted, Validating, DispatchingBase, ReceivingBase, DecodingBase, DispatchingPriority, ReceivingPriority, DecodingPriority, Finalizing }
+        terminal { Fee, WrongNetwork, RateLimited, Unavailable, Refused, Malformed, Failed }
+        events {
+            Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+            EndpointInvalid, EndpointProfileInvalid, Dispatch, Refuse,
+            TransportTimeout, TransportFailed, TransportReset, Receive,
+            HttpRateLimited, HttpServerFailed, HttpRefused, DecodeOk, DecodeFailed,
+            ChainMismatch, ReachFee, ReachWrongNetwork, ReachRateLimited,
+            ReachUnavailable, ReachRefused, ReachMalformed, ReachFailed
+        }
+        open {}
+        transitions {
+            Accepted {
+                Accept => Validating,
+            }
+            Validating {
+                RequestValid => DispatchingBase,
+                RequestInvalid => Finalizing,
+                Unsupported => Finalizing,
+                ProfileInvalid => Finalizing,
+                EndpointInvalid => Finalizing,
+                EndpointProfileInvalid => Finalizing,
+            }
+            DispatchingBase {
+                Dispatch => ReceivingBase,
+                Refuse => Finalizing,
+                TransportTimeout => Finalizing,
+                TransportFailed => Finalizing,
+                TransportReset => Finalizing,
+            }
+            ReceivingBase {
+                Receive => DecodingBase,
+                HttpRateLimited => Finalizing,
+                HttpServerFailed => Finalizing,
+                HttpRefused => Finalizing,
+            }
+            DecodingBase {
+                DecodeOk => DispatchingPriority,
+                DecodeFailed => Finalizing,
+                ChainMismatch => Finalizing,
+            }
+            DispatchingPriority {
+                Dispatch => ReceivingPriority,
+                Refuse => Finalizing,
+                TransportTimeout => Finalizing,
+                TransportFailed => Finalizing,
+                TransportReset => Finalizing,
+            }
+            ReceivingPriority {
+                Receive => DecodingPriority,
+                HttpRateLimited => Finalizing,
+                HttpServerFailed => Finalizing,
+                HttpRefused => Finalizing,
+            }
+            DecodingPriority {
+                DecodeOk => Finalizing,
+                DecodeFailed => Finalizing,
+                ChainMismatch => Finalizing,
+            }
+            Finalizing {
+                ReachFee => Fee,
+                ReachWrongNetwork => WrongNetwork,
+                ReachRateLimited => RateLimited,
+                ReachUnavailable => Unavailable,
+                ReachRefused => Refused,
+                ReachMalformed => Malformed,
+                ReachFailed => Failed,
+            }
+        }
+        reject {
+            Accepted {
+                RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Dispatch, Refuse,
+                TransportTimeout, TransportFailed, TransportReset, Receive,
+                HttpRateLimited, HttpServerFailed, HttpRefused, DecodeOk, DecodeFailed,
+                ChainMismatch, ReachFee, ReachWrongNetwork, ReachRateLimited,
+                ReachUnavailable, ReachRefused, ReachMalformed, ReachFailed
+            }
+            Validating {
+                Accept, Dispatch, Refuse, TransportTimeout, TransportFailed,
+                TransportReset, Receive, HttpRateLimited, HttpServerFailed,
+                HttpRefused, DecodeOk, DecodeFailed, ChainMismatch, ReachFee,
+                ReachWrongNetwork, ReachRateLimited, ReachUnavailable, ReachRefused,
+                ReachMalformed, ReachFailed
+            }
+            DispatchingBase {
+                Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Receive, HttpRateLimited,
+                HttpServerFailed, HttpRefused, DecodeOk, DecodeFailed, ChainMismatch,
+                ReachFee, ReachWrongNetwork, ReachRateLimited, ReachUnavailable,
+                ReachRefused, ReachMalformed, ReachFailed
+            }
+            ReceivingBase {
+                Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Dispatch, Refuse,
+                TransportTimeout, TransportFailed, TransportReset, DecodeOk,
+                DecodeFailed, ChainMismatch, ReachFee, ReachWrongNetwork,
+                ReachRateLimited, ReachUnavailable, ReachRefused, ReachMalformed,
+                ReachFailed
+            }
+            DecodingBase {
+                Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Dispatch, Refuse,
+                TransportTimeout, TransportFailed, TransportReset, Receive,
+                HttpRateLimited, HttpServerFailed, HttpRefused, ReachFee,
+                ReachWrongNetwork, ReachRateLimited, ReachUnavailable, ReachRefused,
+                ReachMalformed, ReachFailed
+            }
+            DispatchingPriority {
+                Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Receive, HttpRateLimited,
+                HttpServerFailed, HttpRefused, DecodeOk, DecodeFailed, ChainMismatch,
+                ReachFee, ReachWrongNetwork, ReachRateLimited, ReachUnavailable,
+                ReachRefused, ReachMalformed, ReachFailed
+            }
+            ReceivingPriority {
+                Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Dispatch, Refuse,
+                TransportTimeout, TransportFailed, TransportReset, DecodeOk,
+                DecodeFailed, ChainMismatch, ReachFee, ReachWrongNetwork,
+                ReachRateLimited, ReachUnavailable, ReachRefused, ReachMalformed,
+                ReachFailed
+            }
+            DecodingPriority {
+                Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Dispatch, Refuse,
+                TransportTimeout, TransportFailed, TransportReset, Receive,
+                HttpRateLimited, HttpServerFailed, HttpRefused, ReachFee,
+                ReachWrongNetwork, ReachRateLimited, ReachUnavailable, ReachRefused,
+                ReachMalformed, ReachFailed
+            }
+            Finalizing {
+                Accept, RequestValid, RequestInvalid, Unsupported, ProfileInvalid,
+                EndpointInvalid, EndpointProfileInvalid, Dispatch, Refuse,
+                TransportTimeout, TransportFailed, TransportReset, Receive,
+                HttpRateLimited, HttpServerFailed, HttpRefused, DecodeOk, DecodeFailed,
+                ChainMismatch
+            }
+        }
+    }
+}
+
 /// Terminal result classes for one profile-bound EVM RPC call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EvmResultClass {
@@ -539,18 +1000,6 @@ fn finish<T>(
         result,
         error,
         error_detail,
-    }
-}
-
-fn clone_failure_outcome<T, U>(outcome: &EvmOutcome<T>) -> EvmOutcome<U> {
-    EvmOutcome {
-        terminal: outcome.terminal,
-        result_class: outcome.result_class,
-        chain: outcome.chain,
-        progress: outcome.progress,
-        result: None,
-        error: outcome.error,
-        error_detail: outcome.error_detail.clone(),
     }
 }
 
@@ -915,6 +1364,929 @@ impl<'a> ReadAllowanceTask<'a> {
     }
 }
 
+macro_rules! evm_operation_outcome {
+    ($outcome:ident, $flow:ident, $success:ty) => {
+        /// Outcome of one profile-bound EVM operation. Success carries the
+        /// typed result; failure carries the original typed error detail; both
+        /// keep the exact result class, chain and progress for the Host table.
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct $outcome {
+            pub terminal: $flow::State,
+            pub result_class: EvmResultClass,
+            pub chain: BridgeChain,
+            pub progress: EvmProgress,
+            pub result: Option<$success>,
+            pub error: Option<EvmError>,
+            pub error_detail: Option<EvmErrorDetail>,
+        }
+
+        impl $outcome {
+            pub fn terminal_state(&self) -> $flow::State {
+                self.terminal
+            }
+
+            pub fn into_result(self) -> Result<$success, EvmError> {
+                match (self.result, self.error) {
+                    (Some(result), _) => Ok(result),
+                    (None, Some(error)) => Err(error),
+                    (None, None) => Err(EvmError::MalformedResponse),
+                }
+            }
+        }
+    };
+}
+
+evm_operation_outcome!(VerifyNetworkOutcome, verify_network_flow, u64);
+evm_operation_outcome!(ReadNonceOutcome, read_nonce_flow, u64);
+evm_operation_outcome!(ReadFeeQuoteOutcome, read_fee_quote_flow, EvmFeeQuote);
+evm_operation_outcome!(EstimateGasOutcome, estimate_gas_flow, u64);
+
+macro_rules! evm_exchange_operation_helpers {
+    (
+        $flow:ident, $outcome:ident, $success:ty, $step:ident,
+        $validation:ident, $http:ident, $reach:ident, $finish:ident,
+        $success_event:ident, $success_state:ident
+    ) => {
+        fn $step(state: $flow::State, event: $flow::Event) -> $flow::State {
+            state.step(event).unwrap_or_else(|| {
+                panic!(
+                    "{} has no cell from {:?} on {:?}",
+                    stringify!($flow),
+                    state,
+                    event
+                )
+            })
+        }
+
+        #[allow(dead_code)]
+        fn $validation(error: EvmError) -> $flow::Event {
+            use $flow::Event;
+            match error {
+                EvmError::UnsupportedNetwork => Event::Unsupported,
+                EvmError::ProfileMismatch => Event::ProfileInvalid,
+                EvmError::EndpointRejected => Event::EndpointInvalid,
+                EvmError::EndpointProfileMismatch | EvmError::EndpointSourceNotAllowed => {
+                    Event::EndpointProfileInvalid
+                }
+                _ => Event::RequestInvalid,
+            }
+        }
+
+        fn $http(
+            response: &EvmHttpResponse,
+        ) -> Option<($flow::Event, EvmResultClass, EvmError)> {
+            use $flow::Event;
+            let (class, error) = classify_http_failure(response)?;
+            let event = match class {
+                EvmResultClass::RateLimited => Event::HttpRateLimited,
+                EvmResultClass::ServerError => Event::HttpServerFailed,
+                _ => Event::HttpRefused,
+            };
+            Some((event, class, error))
+        }
+
+        fn $reach(class: EvmResultClass) -> ($flow::Event, $flow::State) {
+            use $flow::{Event, State};
+            match class {
+                EvmResultClass::Complete => (Event::$success_event, State::$success_state),
+                EvmResultClass::UnsupportedNetwork
+                | EvmResultClass::ProfileMismatch
+                | EvmResultClass::WrongNetwork => (Event::ReachWrongNetwork, State::WrongNetwork),
+                EvmResultClass::RateLimited => (Event::ReachRateLimited, State::RateLimited),
+                EvmResultClass::ServerError
+                | EvmResultClass::TimedOut
+                | EvmResultClass::ConnectionFailed
+                | EvmResultClass::ConnectionReset => {
+                    (Event::ReachUnavailable, State::Unavailable)
+                }
+                EvmResultClass::InvalidRequest
+                | EvmResultClass::EndpointRejected
+                | EvmResultClass::EndpointProfileMismatch
+                | EvmResultClass::HttpRejected
+                | EvmResultClass::JsonRpcError
+                | EvmResultClass::Refused => (Event::ReachRefused, State::Refused),
+                EvmResultClass::MalformedResponse => (Event::ReachMalformed, State::Malformed),
+                EvmResultClass::Failed => (Event::ReachFailed, State::Failed),
+            }
+        }
+
+        fn $finish(
+            finalizing: $flow::State,
+            class: EvmResultClass,
+            chain: BridgeChain,
+            progress: EvmProgress,
+            result: Option<$success>,
+            error: Option<EvmError>,
+            error_detail: Option<EvmErrorDetail>,
+        ) -> $outcome {
+            let (reach, expected) = $reach(class);
+            let terminal = $step(finalizing, reach);
+            debug_assert_eq!(terminal, expected);
+            $outcome {
+                terminal,
+                result_class: class,
+                chain,
+                progress,
+                result,
+                error,
+                error_detail,
+            }
+        }
+    };
+}
+
+evm_exchange_operation_helpers!(
+    verify_network_flow,
+    VerifyNetworkOutcome,
+    u64,
+    verify_network_step,
+    verify_network_validation_event,
+    verify_network_http_status,
+    verify_network_reach,
+    finish_verify_network,
+    ReachNetwork,
+    Network
+);
+evm_exchange_operation_helpers!(
+    read_nonce_flow,
+    ReadNonceOutcome,
+    u64,
+    read_nonce_step,
+    read_nonce_validation_event,
+    read_nonce_http_status,
+    read_nonce_reach,
+    finish_read_nonce,
+    ReachNonce,
+    Nonce
+);
+evm_exchange_operation_helpers!(
+    read_fee_quote_flow,
+    ReadFeeQuoteOutcome,
+    EvmFeeQuote,
+    read_fee_quote_step,
+    read_fee_quote_validation_event,
+    read_fee_quote_http_status,
+    read_fee_quote_reach,
+    finish_read_fee_quote,
+    ReachFee,
+    Fee
+);
+evm_exchange_operation_helpers!(
+    estimate_gas_flow,
+    EstimateGasOutcome,
+    u64,
+    estimate_gas_step,
+    estimate_gas_validation_event,
+    estimate_gas_http_status,
+    estimate_gas_reach,
+    finish_estimate_gas,
+    ReachEstimate,
+    Estimate
+);
+
+fn transport_failure(error: EvmTransportError) -> (EvmResultClass, EvmError) {
+    match error {
+        EvmTransportError::Timeout => (EvmResultClass::TimedOut, EvmError::TimedOut),
+        EvmTransportError::ConnectionFailed => {
+            (EvmResultClass::ConnectionFailed, EvmError::ConnectionFailed)
+        }
+        EvmTransportError::ConnectionReset => {
+            (EvmResultClass::ConnectionReset, EvmError::ConnectionReset)
+        }
+    }
+}
+
+fn classify_http_failure(response: &EvmHttpResponse) -> Option<(EvmResultClass, EvmError)> {
+    match response.status {
+        200..=299 => None,
+        429 => Some((EvmResultClass::RateLimited, EvmError::RateLimited)),
+        500..=599 => Some((EvmResultClass::ServerError, EvmError::ServerError)),
+        status => Some((
+            EvmResultClass::HttpRejected,
+            EvmError::HttpRejected { status },
+        )),
+    }
+}
+
+fn decode_rpc_value(
+    response: &EvmHttpResponse,
+) -> Result<Value, (EvmResultClass, EvmError, Option<EvmErrorDetail>)> {
+    let root: Value = match serde_json::from_str(&response.body) {
+        Ok(root) => root,
+        Err(_) => {
+            return Err((
+                EvmResultClass::MalformedResponse,
+                EvmError::MalformedResponse,
+                Some(EvmErrorDetail {
+                    message: Some("RPC response is not valid JSON".to_string()),
+                    ..EvmErrorDetail::default()
+                }),
+            ));
+        }
+    };
+    match extract_jsonrpc_result_detailed(&root) {
+        Ok(result) => Ok(result.clone()),
+        Err((error, detail)) => Err((class_for_error(error), error, detail)),
+    }
+}
+
+fn http_error_detail(response: &EvmHttpResponse) -> EvmErrorDetail {
+    EvmErrorDetail {
+        rpc_code: None,
+        http_status: Some(response.status),
+        message: bounded_error_text(&response.body),
+        data: None,
+    }
+}
+
+/// The single public VerifyNetwork operation handle: one closed machine
+/// performs one `eth_chainId` exchange over the profile-bound endpoint.
+pub struct VerifyNetworkTask<'a> {
+    transport: &'a dyn EvmRpcTransport,
+    profile: &'static EvmProfile,
+    endpoint: ResolvedEndpoint,
+}
+
+impl<'a> VerifyNetworkTask<'a> {
+    pub fn new(
+        transport: &'a dyn EvmRpcTransport,
+        profile: &'static EvmProfile,
+        endpoint: ResolvedEndpoint,
+    ) -> Result<Self, EvmError> {
+        endpoint.verify_profile(profile)?;
+        Ok(Self {
+            transport,
+            profile,
+            endpoint,
+        })
+    }
+
+    pub fn profile(&self) -> &'static EvmProfile {
+        self.profile
+    }
+
+    pub fn endpoint(&self) -> &ResolvedEndpoint {
+        &self.endpoint
+    }
+
+    /// Verify the RPC endpoint reports the profile chain id.
+    pub fn run(&self) -> VerifyNetworkOutcome {
+        let profile = self.profile;
+        let chain = profile.chain();
+        let mut state = verify_network_step(
+            verify_network_flow::State::Accepted,
+            verify_network_flow::Event::Accept,
+        );
+        state = verify_network_step(state, verify_network_flow::Event::RequestValid);
+        let request = EvmHttpRequest {
+            url: self.endpoint.url().to_string(),
+            body: encode_request("eth_chainId", json!([])),
+        };
+        let response = match self.transport.post(&request) {
+            Ok(response) => response,
+            Err(error) => {
+                let (class, mapped) = transport_failure(error);
+                let event = match mapped {
+                    EvmError::TimedOut => verify_network_flow::Event::TransportTimeout,
+                    EvmError::ConnectionFailed => verify_network_flow::Event::TransportFailed,
+                    EvmError::ConnectionReset => verify_network_flow::Event::TransportReset,
+                    _ => unreachable!("transport failure maps to a transport event"),
+                };
+                state = verify_network_step(state, event);
+                return finish_verify_network(
+                    state,
+                    class,
+                    chain,
+                    EvmProgress::Dispatched,
+                    None,
+                    Some(mapped),
+                    None,
+                );
+            }
+        };
+        state = verify_network_step(state, verify_network_flow::Event::Dispatch);
+        let progress = EvmProgress::ResponseReceived;
+        if let Some((event, class, error)) = verify_network_http_status(&response) {
+            state = verify_network_step(state, event);
+            return finish_verify_network(
+                state,
+                class,
+                chain,
+                progress,
+                None,
+                Some(error),
+                Some(http_error_detail(&response)),
+            );
+        }
+        state = verify_network_step(state, verify_network_flow::Event::Receive);
+        let value = match decode_rpc_value(&response) {
+            Ok(value) => value,
+            Err((class, error, detail)) => {
+                state = verify_network_step(state, verify_network_flow::Event::DecodeFailed);
+                return finish_verify_network(
+                    state,
+                    class,
+                    chain,
+                    progress,
+                    None,
+                    Some(error),
+                    detail,
+                );
+            }
+        };
+        let observed = match value
+            .as_str()
+            .ok_or(EvmError::MalformedResponse)
+            .and_then(parse_hex_quantity_u64)
+        {
+            Ok(observed) => observed,
+            Err(error) => {
+                state = verify_network_step(state, verify_network_flow::Event::DecodeFailed);
+                let class = class_for_error(error);
+                return finish_verify_network(
+                    state,
+                    class,
+                    chain,
+                    progress,
+                    None,
+                    Some(error),
+                    local_validation_detail(error),
+                );
+            }
+        };
+        let progress = EvmProgress::Decoded;
+        let observed = match profile
+            .verify_chain_id(observed)
+            .map_err(|_| EvmError::WrongNetwork)
+            .map(|_| observed)
+        {
+            Ok(observed) => observed,
+            Err(error) => {
+                state = verify_network_step(state, verify_network_flow::Event::ChainMismatch);
+                let class = class_for_error(error);
+                return finish_verify_network(
+                    state,
+                    class,
+                    chain,
+                    progress,
+                    None,
+                    Some(error),
+                    local_validation_detail(error),
+                );
+            }
+        };
+        state = verify_network_step(state, verify_network_flow::Event::DecodeOk);
+        finish_verify_network(
+            state,
+            EvmResultClass::Complete,
+            chain,
+            EvmProgress::ChainVerified,
+            Some(observed),
+            None,
+            None,
+        )
+    }
+}
+
+/// The single public ReadNonce operation handle: one closed machine performs
+/// one pending-nonce exchange over the profile-bound endpoint.
+pub struct ReadNonceTask<'a> {
+    transport: &'a dyn EvmRpcTransport,
+    profile: &'static EvmProfile,
+    endpoint: ResolvedEndpoint,
+}
+
+impl<'a> ReadNonceTask<'a> {
+    pub fn new(
+        transport: &'a dyn EvmRpcTransport,
+        profile: &'static EvmProfile,
+        endpoint: ResolvedEndpoint,
+    ) -> Result<Self, EvmError> {
+        endpoint.verify_profile(profile)?;
+        Ok(Self {
+            transport,
+            profile,
+            endpoint,
+        })
+    }
+
+    pub fn profile(&self) -> &'static EvmProfile {
+        self.profile
+    }
+
+    pub fn endpoint(&self) -> &ResolvedEndpoint {
+        &self.endpoint
+    }
+
+    /// Read the pending nonce for one owner address.
+    pub fn run(&self, owner: &EvmAddress) -> ReadNonceOutcome {
+        let profile = self.profile;
+        let chain = profile.chain();
+        let mut state = read_nonce_step(
+            read_nonce_flow::State::Accepted,
+            read_nonce_flow::Event::Accept,
+        );
+        state = read_nonce_step(state, read_nonce_flow::Event::RequestValid);
+        let params = json!([owner.as_str(), "pending"]);
+        let request = EvmHttpRequest {
+            url: self.endpoint.url().to_string(),
+            body: encode_request("eth_getTransactionCount", params),
+        };
+        let response = match self.transport.post(&request) {
+            Ok(response) => response,
+            Err(error) => {
+                let (class, mapped) = transport_failure(error);
+                let event = match mapped {
+                    EvmError::TimedOut => read_nonce_flow::Event::TransportTimeout,
+                    EvmError::ConnectionFailed => read_nonce_flow::Event::TransportFailed,
+                    EvmError::ConnectionReset => read_nonce_flow::Event::TransportReset,
+                    _ => unreachable!("transport failure maps to a transport event"),
+                };
+                state = read_nonce_step(state, event);
+                return finish_read_nonce(
+                    state,
+                    class,
+                    chain,
+                    EvmProgress::Dispatched,
+                    None,
+                    Some(mapped),
+                    None,
+                );
+            }
+        };
+        state = read_nonce_step(state, read_nonce_flow::Event::Dispatch);
+        let progress = EvmProgress::ResponseReceived;
+        if let Some((event, class, error)) = read_nonce_http_status(&response) {
+            state = read_nonce_step(state, event);
+            return finish_read_nonce(
+                state,
+                class,
+                chain,
+                progress,
+                None,
+                Some(error),
+                Some(http_error_detail(&response)),
+            );
+        }
+        state = read_nonce_step(state, read_nonce_flow::Event::Receive);
+        let value = match decode_rpc_value(&response) {
+            Ok(value) => value,
+            Err((class, error, detail)) => {
+                state = read_nonce_step(state, read_nonce_flow::Event::DecodeFailed);
+                return finish_read_nonce(
+                    state,
+                    class,
+                    chain,
+                    progress,
+                    None,
+                    Some(error),
+                    detail,
+                );
+            }
+        };
+        let nonce = match value
+            .as_str()
+            .ok_or(EvmError::MalformedResponse)
+            .and_then(parse_hex_quantity_u64)
+        {
+            Ok(nonce) => nonce,
+            Err(error) => {
+                state = read_nonce_step(state, read_nonce_flow::Event::DecodeFailed);
+                let class = class_for_error(error);
+                return finish_read_nonce(
+                    state,
+                    class,
+                    chain,
+                    progress,
+                    None,
+                    Some(error),
+                    local_validation_detail(error),
+                );
+            }
+        };
+        state = read_nonce_step(state, read_nonce_flow::Event::DecodeOk);
+        finish_read_nonce(
+            state,
+            EvmResultClass::Complete,
+            chain,
+            EvmProgress::Decoded,
+            Some(nonce),
+            None,
+            None,
+        )
+    }
+}
+
+/// The single public ReadFeeQuote operation handle: one closed machine reads
+/// the latest base fee and priority fee and applies EIP-1559 headroom.
+pub struct ReadFeeQuoteTask<'a> {
+    transport: &'a dyn EvmRpcTransport,
+    profile: &'static EvmProfile,
+    endpoint: ResolvedEndpoint,
+}
+
+impl<'a> ReadFeeQuoteTask<'a> {
+    pub fn new(
+        transport: &'a dyn EvmRpcTransport,
+        profile: &'static EvmProfile,
+        endpoint: ResolvedEndpoint,
+    ) -> Result<Self, EvmError> {
+        endpoint.verify_profile(profile)?;
+        Ok(Self {
+            transport,
+            profile,
+            endpoint,
+        })
+    }
+
+    pub fn profile(&self) -> &'static EvmProfile {
+        self.profile
+    }
+
+    pub fn endpoint(&self) -> &ResolvedEndpoint {
+        &self.endpoint
+    }
+
+    /// Read the latest block base fee and priority fee and apply EIP-1559
+    /// headroom (`maxFeePerGas = 2 * baseFee + priorityFee`).
+    pub fn run(&self) -> ReadFeeQuoteOutcome {
+        let chain = self.profile.chain();
+        let mut state = read_fee_quote_step(
+            read_fee_quote_flow::State::Accepted,
+            read_fee_quote_flow::Event::Accept,
+        );
+        state = read_fee_quote_step(state, read_fee_quote_flow::Event::RequestValid);
+        let base_request = EvmHttpRequest {
+            url: self.endpoint.url().to_string(),
+            body: encode_request("eth_getBlockByNumber", json!(["latest", false])),
+        };
+        let base_response = match self.transport.post(&base_request) {
+            Ok(response) => response,
+            Err(error) => {
+                let (class, mapped) = transport_failure(error);
+                let event = match mapped {
+                    EvmError::TimedOut => read_fee_quote_flow::Event::TransportTimeout,
+                    EvmError::ConnectionFailed => read_fee_quote_flow::Event::TransportFailed,
+                    EvmError::ConnectionReset => read_fee_quote_flow::Event::TransportReset,
+                    _ => unreachable!("transport failure maps to a transport event"),
+                };
+                state = read_fee_quote_step(state, event);
+                return finish_read_fee_quote(
+                    state,
+                    class,
+                    chain,
+                    EvmProgress::Dispatched,
+                    None,
+                    Some(mapped),
+                    None,
+                );
+            }
+        };
+        state = read_fee_quote_step(state, read_fee_quote_flow::Event::Dispatch);
+        let progress = EvmProgress::ResponseReceived;
+        if let Some((event, class, error)) = read_fee_quote_http_status(&base_response) {
+            state = read_fee_quote_step(state, event);
+            return finish_read_fee_quote(
+                state,
+                class,
+                chain,
+                progress,
+                None,
+                Some(error),
+                Some(http_error_detail(&base_response)),
+            );
+        }
+        state = read_fee_quote_step(state, read_fee_quote_flow::Event::Receive);
+        let base_value = match decode_rpc_value(&base_response) {
+            Ok(value) => value,
+            Err((class, error, detail)) => {
+                state = read_fee_quote_step(state, read_fee_quote_flow::Event::DecodeFailed);
+                return finish_read_fee_quote(
+                    state,
+                    class,
+                    chain,
+                    progress,
+                    None,
+                    Some(error),
+                    detail,
+                );
+            }
+        };
+        let base_fee = match base_value
+            .as_object()
+            .and_then(|object| object.get("baseFeePerGas"))
+            .and_then(Value::as_str)
+            .ok_or(EvmError::MalformedResponse)
+            .and_then(parse_hex_quantity_u128)
+        {
+            Ok(base_fee) => base_fee,
+            Err(error) => {
+                state = read_fee_quote_step(state, read_fee_quote_flow::Event::DecodeFailed);
+                let class = class_for_error(error);
+                return finish_read_fee_quote(
+                    state,
+                    class,
+                    chain,
+                    progress,
+                    None,
+                    Some(error),
+                    local_validation_detail(error),
+                );
+            }
+        };
+        let base_fee = match EvmFeeQuote::checked_base_fee(base_fee) {
+            Ok(base_fee) => base_fee,
+            Err(error) => {
+                state = read_fee_quote_step(state, read_fee_quote_flow::Event::DecodeFailed);
+                let class = class_for_error(error);
+                return finish_read_fee_quote(
+                    state,
+                    class,
+                    chain,
+                    EvmProgress::Decoded,
+                    None,
+                    Some(error),
+                    local_validation_detail(error),
+                );
+            }
+        };
+        state = read_fee_quote_step(state, read_fee_quote_flow::Event::DecodeOk);
+        let priority_request = EvmHttpRequest {
+            url: self.endpoint.url().to_string(),
+            body: encode_request("eth_maxPriorityFeePerGas", json!([])),
+        };
+        let priority_response = match self.transport.post(&priority_request) {
+            Ok(response) => response,
+            Err(error) => {
+                let (class, mapped) = transport_failure(error);
+                let event = match mapped {
+                    EvmError::TimedOut => read_fee_quote_flow::Event::TransportTimeout,
+                    EvmError::ConnectionFailed => read_fee_quote_flow::Event::TransportFailed,
+                    EvmError::ConnectionReset => read_fee_quote_flow::Event::TransportReset,
+                    _ => unreachable!("transport failure maps to a transport event"),
+                };
+                state = read_fee_quote_step(state, event);
+                return finish_read_fee_quote(
+                    state,
+                    class,
+                    chain,
+                    EvmProgress::Dispatched,
+                    None,
+                    Some(mapped),
+                    None,
+                );
+            }
+        };
+        state = read_fee_quote_step(state, read_fee_quote_flow::Event::Dispatch);
+        let progress = EvmProgress::ResponseReceived;
+        if let Some((event, class, error)) = read_fee_quote_http_status(&priority_response) {
+            state = read_fee_quote_step(state, event);
+            return finish_read_fee_quote(
+                state,
+                class,
+                chain,
+                progress,
+                None,
+                Some(error),
+                Some(http_error_detail(&priority_response)),
+            );
+        }
+        state = read_fee_quote_step(state, read_fee_quote_flow::Event::Receive);
+        let priority_value = match decode_rpc_value(&priority_response) {
+            Ok(value) => value,
+            Err((class, error, detail)) => {
+                state = read_fee_quote_step(state, read_fee_quote_flow::Event::DecodeFailed);
+                return finish_read_fee_quote(
+                    state,
+                    class,
+                    chain,
+                    progress,
+                    None,
+                    Some(error),
+                    detail,
+                );
+            }
+        };
+        let priority_fee = match priority_value
+            .as_str()
+            .ok_or(EvmError::MalformedResponse)
+            .and_then(parse_hex_quantity_u128)
+        {
+            Ok(priority_fee) => priority_fee,
+            Err(error) => {
+                state = read_fee_quote_step(state, read_fee_quote_flow::Event::DecodeFailed);
+                let class = class_for_error(error);
+                return finish_read_fee_quote(
+                    state,
+                    class,
+                    chain,
+                    progress,
+                    None,
+                    Some(error),
+                    local_validation_detail(error),
+                );
+            }
+        };
+        let quote = match EvmFeeQuote::from_base_fee_and_priority(base_fee, priority_fee) {
+            Ok(quote) => quote,
+            Err(error) => {
+                state = read_fee_quote_step(state, read_fee_quote_flow::Event::DecodeFailed);
+                let class = class_for_error(error);
+                return finish_read_fee_quote(
+                    state,
+                    class,
+                    chain,
+                    EvmProgress::Decoded,
+                    None,
+                    Some(error),
+                    local_validation_detail(error),
+                );
+            }
+        };
+        state = read_fee_quote_step(state, read_fee_quote_flow::Event::DecodeOk);
+        finish_read_fee_quote(
+            state,
+            EvmResultClass::Complete,
+            chain,
+            EvmProgress::Decoded,
+            Some(quote),
+            None,
+            None,
+        )
+    }
+}
+
+/// The single public EstimateGas operation handle: one closed machine
+/// estimates gas for one fixed allowed bridge call over the profile endpoint.
+pub struct EstimateGasTask<'a> {
+    transport: &'a dyn EvmRpcTransport,
+    profile: &'static EvmProfile,
+    endpoint: ResolvedEndpoint,
+}
+
+impl<'a> EstimateGasTask<'a> {
+    pub fn new(
+        transport: &'a dyn EvmRpcTransport,
+        profile: &'static EvmProfile,
+        endpoint: ResolvedEndpoint,
+    ) -> Result<Self, EvmError> {
+        endpoint.verify_profile(profile)?;
+        Ok(Self {
+            transport,
+            profile,
+            endpoint,
+        })
+    }
+
+    pub fn profile(&self) -> &'static EvmProfile {
+        self.profile
+    }
+
+    pub fn endpoint(&self) -> &ResolvedEndpoint {
+        &self.endpoint
+    }
+
+    /// Estimate gas for one fixed bridge call from one owner address.
+    pub fn run(&self, from: &EvmAddress, call: &crate::EvmCall) -> EstimateGasOutcome {
+        let profile = self.profile;
+        let chain = profile.chain();
+        let mut state = estimate_gas_step(
+            estimate_gas_flow::State::Accepted,
+            estimate_gas_flow::Event::Accept,
+        );
+        let from_text = from.as_str().to_string();
+        let call_clone = call.clone();
+        let prepared = validate_call_for_profile(profile, &call_clone).map(|()| {
+            let params = json!([
+                {
+                    "from": from_text,
+                    "to": call_clone.to().as_str(),
+                    "value": "0x0",
+                    "data": encode_hex_prefixed(call_clone.data()),
+                }
+            ]);
+            ("eth_estimateGas", params)
+        });
+        let (method, params) = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                state = estimate_gas_step(state, estimate_gas_validation_event(error));
+                let class = class_for_error(error);
+                return finish_estimate_gas(
+                    state,
+                    class,
+                    chain,
+                    EvmProgress::Accepted,
+                    None,
+                    Some(error),
+                    local_validation_detail(error),
+                );
+            }
+        };
+        state = estimate_gas_step(state, estimate_gas_flow::Event::RequestValid);
+        let request = EvmHttpRequest {
+            url: self.endpoint.url().to_string(),
+            body: encode_request(method, params),
+        };
+        let response = match self.transport.post(&request) {
+            Ok(response) => response,
+            Err(error) => {
+                let (class, mapped) = transport_failure(error);
+                let event = match mapped {
+                    EvmError::TimedOut => estimate_gas_flow::Event::TransportTimeout,
+                    EvmError::ConnectionFailed => estimate_gas_flow::Event::TransportFailed,
+                    EvmError::ConnectionReset => estimate_gas_flow::Event::TransportReset,
+                    _ => unreachable!("transport failure maps to a transport event"),
+                };
+                state = estimate_gas_step(state, event);
+                return finish_estimate_gas(
+                    state,
+                    class,
+                    chain,
+                    EvmProgress::Dispatched,
+                    None,
+                    Some(mapped),
+                    None,
+                );
+            }
+        };
+        state = estimate_gas_step(state, estimate_gas_flow::Event::Dispatch);
+        let progress = EvmProgress::ResponseReceived;
+        if let Some((event, class, error)) = estimate_gas_http_status(&response) {
+            state = estimate_gas_step(state, event);
+            return finish_estimate_gas(
+                state,
+                class,
+                chain,
+                progress,
+                None,
+                Some(error),
+                Some(http_error_detail(&response)),
+            );
+        }
+        state = estimate_gas_step(state, estimate_gas_flow::Event::Receive);
+        let value = match decode_rpc_value(&response) {
+            Ok(value) => value,
+            Err((class, error, detail)) => {
+                state = estimate_gas_step(state, estimate_gas_flow::Event::DecodeFailed);
+                return finish_estimate_gas(
+                    state,
+                    class,
+                    chain,
+                    progress,
+                    None,
+                    Some(error),
+                    detail,
+                );
+            }
+        };
+        let gas = match value
+            .as_str()
+            .ok_or(EvmError::MalformedResponse)
+            .and_then(parse_hex_quantity_u64)
+        {
+            Ok(gas) => gas,
+            Err(error) => {
+                state = estimate_gas_step(state, estimate_gas_flow::Event::DecodeFailed);
+                let class = class_for_error(error);
+                return finish_estimate_gas(
+                    state,
+                    class,
+                    chain,
+                    progress,
+                    None,
+                    Some(error),
+                    local_validation_detail(error),
+                );
+            }
+        };
+        if gas == 0 {
+            let error = EvmError::GasEstimateUnavailable;
+            state = estimate_gas_step(state, estimate_gas_flow::Event::DecodeFailed);
+            let class = class_for_error(error);
+            return finish_estimate_gas(
+                state,
+                class,
+                chain,
+                EvmProgress::Decoded,
+                None,
+                Some(error),
+                local_validation_detail(error),
+            );
+        }
+        state = estimate_gas_step(state, estimate_gas_flow::Event::DecodeOk);
+        finish_estimate_gas(
+            state,
+            EvmResultClass::Complete,
+            chain,
+            EvmProgress::Decoded,
+            Some(gas),
+            None,
+            None,
+        )
+    }
+}
+
 /// One profile-bound EVM RPC task over an injected transport. Construction
 /// rejects an endpoint resolved for the other EVM profile.
 pub struct EvmTask<'a> {
@@ -943,141 +2315,6 @@ impl<'a> EvmTask<'a> {
 
     pub fn endpoint(&self) -> &ResolvedEndpoint {
         &self.endpoint
-    }
-
-    /// Verify the RPC endpoint reports the profile chain id.
-    pub fn verify_chain_id(&self) -> EvmOutcome<u64> {
-        let profile = self.profile;
-        self.run_call(
-            || Ok(("eth_chainId", json!([]))),
-            |result| {
-                let text = result.as_str().ok_or(EvmError::MalformedResponse)?;
-                parse_hex_quantity_u64(text)
-            },
-            |observed| {
-                profile
-                    .verify_chain_id(observed)
-                    .map_err(|_| EvmError::WrongNetwork)
-                    .map(|_| observed)
-            },
-            EvmProgress::ChainVerified,
-        )
-    }
-
-    /// Read the pending nonce for one owner address. This is the single
-    /// pending-nonce request answered by the EVM adapter; the Host runtime
-    /// configures the returned value unchanged into one transaction.
-    pub fn read_nonce(&self, owner: &EvmAddress) -> EvmOutcome<u64> {
-        self.run_call(
-            || {
-                Ok((
-                    "eth_getTransactionCount",
-                    json!([owner.as_str(), "pending"]),
-                ))
-            },
-            |result| {
-                let text = result.as_str().ok_or(EvmError::MalformedResponse)?;
-                parse_hex_quantity_u64(text)
-            },
-            |nonce| Ok(nonce),
-            EvmProgress::Decoded,
-        )
-    }
-
-    /// Read the latest block base fee and priority fee and apply EIP-1559
-    /// headroom (`maxFeePerGas = 2 * baseFee + priorityFee`). This avoids
-    /// submitting a transaction whose fee cap is already below the next block
-    /// base fee on chains such as Arbitrum One where `eth_gasPrice` can lag or
-    /// sit below the current base fee.
-    pub fn read_fee_quote(&self) -> EvmOutcome<EvmFeeQuote> {
-        let base = self.run_call(
-            || Ok(("eth_getBlockByNumber", json!(["latest", false]))),
-            |result| {
-                let object = result.as_object().ok_or(EvmError::MalformedResponse)?;
-                let text = object
-                    .get("baseFeePerGas")
-                    .and_then(Value::as_str)
-                    .ok_or(EvmError::MalformedResponse)?;
-                parse_hex_quantity_u128(text)
-            },
-            |base| {
-                if base == 0 {
-                    Err(EvmError::FeeUnavailable)
-                } else {
-                    Ok(base)
-                }
-            },
-            EvmProgress::Decoded,
-        );
-        if base.result_class != EvmResultClass::Complete {
-            return clone_failure_outcome(&base);
-        }
-        let base_fee = base.result.unwrap_or(0);
-        let priority = self.run_call(
-            || Ok(("eth_maxPriorityFeePerGas", json!([]))),
-            |result| {
-                let text = result.as_str().ok_or(EvmError::MalformedResponse)?;
-                parse_hex_quantity_u128(text)
-            },
-            Ok,
-            EvmProgress::Decoded,
-        );
-        if priority.result_class != EvmResultClass::Complete {
-            return clone_failure_outcome(&priority);
-        }
-        let priority_fee = priority.result.unwrap_or(0);
-        match EvmFeeQuote::from_base_fee_and_priority(base_fee, priority_fee) {
-            Ok(quote) => finish(
-                evm_rpc_flow::State::Finalizing,
-                EvmResultClass::Complete,
-                self.profile.chain(),
-                EvmProgress::Decoded,
-                Some(quote),
-                None,
-                None,
-            ),
-            Err(error) => finish(
-                evm_rpc_flow::State::Finalizing,
-                EvmResultClass::Failed,
-                self.profile.chain(),
-                EvmProgress::Decoded,
-                None,
-                Some(error),
-                None,
-            ),
-        }
-    }
-
-    /// Estimate gas for one fixed bridge call from one owner address.
-    pub fn estimate_gas(&self, from: &EvmAddress, call: &crate::EvmCall) -> EvmOutcome<u64> {
-        let profile = self.profile;
-        let from_text = from.as_str().to_string();
-        let call_clone = call.clone();
-        self.run_call(
-            move || {
-                validate_call_for_profile(profile, &call_clone)?;
-                let params = json!([
-                    {
-                        "from": from_text,
-                        "to": call_clone.to().as_str(),
-                        "value": "0x0",
-                        "data": encode_hex_prefixed(call_clone.data()),
-                    }
-                ]);
-                Ok(("eth_estimateGas", params))
-            },
-            |result| {
-                let text = result.as_str().ok_or(EvmError::MalformedResponse)?;
-                let gas = parse_hex_quantity_u64(text)?;
-                if gas == 0 {
-                    Err(EvmError::GasEstimateUnavailable)
-                } else {
-                    Ok(gas)
-                }
-            },
-            |gas| Ok(gas),
-            EvmProgress::Decoded,
-        )
     }
 
     /// Broadcast one frozen signed transaction after validating its profile

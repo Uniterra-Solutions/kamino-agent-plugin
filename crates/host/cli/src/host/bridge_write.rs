@@ -50,16 +50,18 @@ use uniclaviger_tx_submit::{
 
 use super::bridge_read::{
     MESSAGE_TRANSMITTER_PROGRAM, TOKEN_MESSENGER_PROGRAM, USDC_MINT, derive_usdc_ata,
-    effective_message_id, evm_task, fact_value, load_record_by_id, native_usdc_asset,
-    persist_record, read_allowance_task, read_evm_transaction_nonce, read_mint_account,
-    read_solana_account, read_solana_recipient, recipient_from_input, retry_evm, retry_solana,
-    solana_rent_fact, solana_tx_config,
+    effective_message_id, estimate_gas_task, evm_task, fact_value, load_record_by_id,
+    native_usdc_asset, persist_record, read_allowance_task, read_evm_transaction_nonce,
+    read_fee_quote_task, read_mint_account, read_nonce_task, read_solana_account,
+    read_solana_recipient, recipient_from_input, retry_evm, retry_solana, solana_rent_fact,
+    solana_tx_config, verify_network_task,
 };
 use super::{
-    BridgeDependencies, ReportParts, RuntimeNow, bridge_error, bridge_evm_diagnostics,
-    bridge_simulation_diagnostics_from_tx_error, bridge_simulation_diagnostics_from_write_error,
-    bridge_submit_solana_diagnostics, evm_error, from_safe_result, parts_from_record,
-    seal_report, solana_event_message_matches_template, tx_error, verify_evm_signature,
+    BridgeDependencies, EvmOutcomeInfo, EvmResultOutcome, ReportParts, RuntimeNow, bridge_error,
+    bridge_evm_diagnostics, bridge_simulation_diagnostics_from_tx_error,
+    bridge_simulation_diagnostics_from_write_error, bridge_submit_solana_diagnostics, evm_error,
+    from_safe_result, parts_from_record, seal_report, solana_event_message_matches_template,
+    tx_error, verify_evm_signature,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -506,15 +508,17 @@ fn record_preview_outcome(
     )
 }
 
-fn evm_plan_outcome<T>(
-    outcome: uniclaviger_evm::EvmOutcome<T>,
+fn evm_plan_outcome<O: EvmOutcomeInfo + EvmResultOutcome>(
+    outcome: O,
     stage: BridgeStage,
-) -> Result<T, SimulationFailure> {
+) -> Result<O::Output, SimulationFailure> {
     let diagnostics = bridge_evm_diagnostics(&outcome);
-    outcome.into_result().map_err(|error| SimulationFailure {
-        error: evm_error(error, stage),
-        diagnostics,
-    })
+    outcome
+        .into_evm_result()
+        .map_err(|error| SimulationFailure {
+            error: evm_error(error, stage),
+            diagnostics,
+        })
 }
 
 fn evm_plan_and_receipt(
@@ -529,20 +533,23 @@ fn evm_plan_and_receipt(
     step_account: &ChainAccountAddress,
     now: Timestamp,
 ) -> Result<SimulatedPlan, SimulationFailure> {
-    let (task, _) = evm_task(deps, chain)?;
+    let verify_task = verify_network_task(deps, chain)?;
     let _ = evm_plan_outcome(
-        retry_evm(deps, || task.verify_chain_id()),
+        retry_evm(deps, || verify_task.run()),
         BridgeStage::Simulate,
     )?;
+    let nonce_task = read_nonce_task(deps, chain)?;
     let nonce = evm_plan_outcome(
-        read_evm_transaction_nonce(deps, &task, from),
+        read_evm_transaction_nonce(deps, &nonce_task, from),
         BridgeStage::Simulate,
     )?;
+    let fee_task = read_fee_quote_task(deps, chain)?;
     let quote = evm_plan_outcome(
-        retry_evm(deps, || task.read_fee_quote()),
+        retry_evm(deps, || fee_task.run()),
         BridgeStage::Simulate,
     )?;
-    let gas = evm_plan_outcome(task.estimate_gas(from, call), BridgeStage::Simulate)?;
+    let gas_task = estimate_gas_task(deps, chain)?;
+    let gas = evm_plan_outcome(gas_task.run(from, call), BridgeStage::Simulate)?;
     let transaction = EvmTransaction::new(chain, nonce, &quote, gas, call)
         .map_err(|error| evm_error(error, BridgeStage::Simulate))?;
     let unsigned_bytes = encode_unsigned_transaction(&transaction);
@@ -576,9 +583,9 @@ fn evm_plan_and_receipt(
     })
 }
 
-fn evm_outcome<T>(outcome: uniclaviger_evm::EvmOutcome<T>) -> Result<T, BridgeError> {
+fn evm_outcome<O: EvmResultOutcome>(outcome: O) -> Result<O::Output, BridgeError> {
     outcome
-        .into_result()
+        .into_evm_result()
         .map_err(|error| evm_error(error, BridgeStage::Simulate))
 }
 
@@ -3230,8 +3237,8 @@ fn run_approve(
     let mode = match parsed.execution() {
         BridgeExecutionMode::Simulate => {
             // Observe allowance first: sufficient allowance skips approval.
-            let (task, _) = evm_task(deps, source)?;
-            let _ = evm_outcome(retry_evm(deps, || task.verify_chain_id()))?;
+            let verify_task = verify_network_task(deps, source)?;
+            let _ = evm_outcome(retry_evm(deps, || verify_task.run()))?;
             let owner = match payer.address() {
                 ChainAddress::Evm(address) => address.clone(),
                 ChainAddress::Solana(_) => return Err(unsupported_stage(BridgeStage::Approve)),
@@ -3343,8 +3350,8 @@ fn run_burn(
         BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne => {
             let profile = EvmProfile::select(route.source())
                 .map_err(|error| evm_error(error, BridgeStage::Burn))?;
-            let (task, _) = evm_task(deps, route.source())?;
-            let _ = evm_outcome(retry_evm(deps, || task.verify_chain_id()))?;
+            let verify_task = verify_network_task(deps, route.source())?;
+            let _ = evm_outcome(retry_evm(deps, || verify_task.run()))?;
             let owner = match payer.address() {
                 ChainAddress::Evm(address) => address.clone(),
                 ChainAddress::Solana(_) => return Err(unsupported_stage(BridgeStage::Burn)),

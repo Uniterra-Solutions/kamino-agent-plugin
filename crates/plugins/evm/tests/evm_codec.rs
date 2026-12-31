@@ -10,13 +10,14 @@ use uniclaviger_data::bridge::{
 };
 use uniclaviger_data::shapes::{MintId, WalletAddress};
 use uniclaviger_evm::{
-    DecodedEvmTransaction, EvmError, EvmFeeBound, EvmFeeQuote, EvmHttpRequest, EvmHttpResponse,
-    EvmProfile, EvmProgress, EvmResultClass, EvmRpcTransport, EvmTask, EvmTransaction,
-    EvmTransportError, EvmU256, SELECTOR_ALLOWANCE, SELECTOR_APPROVE, SELECTOR_DEPOSIT_FOR_BURN,
-    SELECTOR_RECEIVE_MESSAGE, build_approve_call, build_deposit_for_burn_call,
-    build_receive_message_call, decode_transaction, encode_signed_transaction,
-    encode_unsigned_transaction, keccak256, keccak256_hex, resolve_endpoint, signing_digest,
-    transaction_hash, validate_call_for_profile, validate_signed_transaction_for_profile,
+    DecodedEvmTransaction, EstimateGasTask, EvmError, EvmFeeBound, EvmFeeQuote, EvmHttpRequest,
+    EvmHttpResponse, EvmProfile, EvmProgress, EvmResultClass, EvmRpcTransport, EvmTask,
+    EvmTransaction, EvmTransportError, EvmU256, ReadFeeQuoteTask, ReadNonceTask,
+    SELECTOR_ALLOWANCE, SELECTOR_APPROVE, SELECTOR_DEPOSIT_FOR_BURN, SELECTOR_RECEIVE_MESSAGE,
+    build_approve_call, build_deposit_for_burn_call, build_receive_message_call,
+    decode_transaction, encode_signed_transaction, encode_unsigned_transaction, keccak256,
+    keccak256_hex, resolve_endpoint, signing_digest, transaction_hash, validate_call_for_profile,
+    validate_signed_transaction_for_profile,
 };
 
 const BURN_MESSAGES: &str = include_str!("../../../../fixtures/bridge/messages/burn-messages.json");
@@ -593,15 +594,15 @@ fn fee_quote_and_fee_bound_enforce_limits() {
         EvmFeeQuote::from_base_fee_and_priority(0, 10),
         Err(EvmError::FeeUnavailable)
     );
+    assert_eq!(EvmFeeQuote::checked_base_fee(0), Err(EvmError::FeeUnavailable));
     assert_eq!(
-        EvmFeeQuote::from_gas_price(0),
-        Err(EvmError::FeeUnavailable)
-    );
-    assert_eq!(
-        EvmFeeQuote::from_gas_price(1_000_000_000)
-            .unwrap()
-            .max_priority_fee_per_gas(),
+        EvmFeeQuote::checked_base_fee(1_000_000_000).unwrap(),
         1_000_000_000
+    );
+    assert_eq!(quote.estimated_total_fee_wei(21_000), Ok(630_000));
+    assert_eq!(
+        quote.estimated_total_fee_wei(0),
+        Err(EvmError::FeeUnavailable)
     );
 
     let bound = EvmFeeBound::new(21_000, 30, 10, 630_000).unwrap();
@@ -647,8 +648,8 @@ fn task_reads_nonce_fee_and_gas_through_fixed_jsonrpc_methods() {
     let endpoint = resolve_endpoint(eth, eth.public_rpc_default()).unwrap();
 
     let transport = FakeTransport::ok(Value::String("0x1a".to_string()));
-    let task = EvmTask::new(&transport, eth, endpoint.clone()).unwrap();
-    let outcome = task.read_nonce(&owner());
+    let task = ReadNonceTask::new(&transport, eth, endpoint.clone()).unwrap();
+    let outcome = task.run(&owner());
     assert_eq!(outcome.result_class, EvmResultClass::Complete);
     assert_eq!(outcome.result, Some(26));
     assert_eq!(outcome.chain, BridgeChain::EthereumMainnet);
@@ -666,8 +667,8 @@ fn task_reads_nonce_fee_and_gas_through_fixed_jsonrpc_methods() {
         serde_json::json!({"baseFeePerGas": "0x3b9aca00"}),
         Value::String("0x1a".to_string()),
     ]);
-    let task = EvmTask::new(&transport, eth, endpoint.clone()).unwrap();
-    let outcome = task.read_fee_quote();
+    let task = ReadFeeQuoteTask::new(&transport, eth, endpoint.clone()).unwrap();
+    let outcome = task.run();
     assert_eq!(outcome.result_class, EvmResultClass::Complete);
     let quote = outcome.result.unwrap();
     assert_eq!(quote.max_fee_per_gas(), 2_000_000_026);
@@ -689,8 +690,8 @@ fn task_reads_nonce_fee_and_gas_through_fixed_jsonrpc_methods() {
         serde_json::json!({"baseFeePerGas": "0x1312d00"}),
         Value::String("0x0".to_string()),
     ]);
-    let task = EvmTask::new(&transport, arb, arb_endpoint).unwrap();
-    let outcome = task.read_fee_quote();
+    let task = ReadFeeQuoteTask::new(&transport, arb, arb_endpoint).unwrap();
+    let outcome = task.run();
     assert_eq!(outcome.result_class, EvmResultClass::Complete);
     let quote = outcome.result.unwrap();
     assert_eq!(quote.max_priority_fee_per_gas(), 0);
@@ -698,8 +699,8 @@ fn task_reads_nonce_fee_and_gas_through_fixed_jsonrpc_methods() {
 
     let call = build_approve_call(eth, &spender(), UsdcAmount::new(100_000_000).unwrap()).unwrap();
     let transport = FakeTransport::ok(Value::String("0x5208".to_string()));
-    let task = EvmTask::new(&transport, eth, endpoint).unwrap();
-    let outcome = task.estimate_gas(&owner(), &call);
+    let task = EstimateGasTask::new(&transport, eth, endpoint).unwrap();
+    let outcome = task.run(&owner(), &call);
     assert_eq!(outcome.result_class, EvmResultClass::Complete);
     assert_eq!(outcome.result, Some(21_000));
     let body: Value = serde_json::from_str(&transport.requests()[0].body).unwrap();
@@ -787,8 +788,8 @@ fn pending_nonce_read_is_single_request_and_encodes_unchanged() {
     let eth = EvmProfile::ethereum_mainnet();
     let endpoint = resolve_endpoint(eth, eth.public_rpc_default()).unwrap();
     let transport = FakeTransport::ok(Value::String("0x1a".to_string()));
-    let task = EvmTask::new(&transport, eth, endpoint).unwrap();
-    let outcome = task.read_nonce(&owner());
+    let task = ReadNonceTask::new(&transport, eth, endpoint).unwrap();
+    let outcome = task.run(&owner());
     assert_eq!(outcome.result_class, EvmResultClass::Complete);
     let nonce = outcome.result.unwrap();
     assert_eq!(nonce, 26);

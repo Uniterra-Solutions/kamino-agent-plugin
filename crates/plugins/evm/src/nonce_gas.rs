@@ -25,10 +25,13 @@ impl EvmFeeQuote {
         })
     }
 
-    /// Interpret one `eth_gasPrice` quantity as an EIP-1559 bound where the
-    /// priority fee equals the quoted cap.
-    pub fn from_gas_price(gas_price: u128) -> Result<Self, EvmError> {
-        Self::new(gas_price, gas_price)
+    /// Reject a zero or unusable block base fee before the priority-fee read.
+    pub fn checked_base_fee(base_fee_per_gas: u128) -> Result<u128, EvmError> {
+        if base_fee_per_gas == 0 {
+            Err(EvmError::FeeUnavailable)
+        } else {
+            Ok(base_fee_per_gas)
+        }
     }
 
     /// Build `maxFeePerGas = 2 * baseFee + priorityFee`.
@@ -36,14 +39,24 @@ impl EvmFeeQuote {
         base_fee_per_gas: u128,
         max_priority_fee_per_gas: u128,
     ) -> Result<Self, EvmError> {
-        if base_fee_per_gas == 0 {
-            return Err(EvmError::FeeUnavailable);
-        }
+        let base_fee_per_gas = Self::checked_base_fee(base_fee_per_gas)?;
         let max_fee_per_gas = base_fee_per_gas
             .checked_mul(2)
             .and_then(|value| value.checked_add(max_priority_fee_per_gas))
             .ok_or(EvmError::FeeUnavailable)?;
         Self::new(max_fee_per_gas, max_priority_fee_per_gas)
+    }
+
+    /// Estimate the total wei cost for a gas amount with the owner's checked
+    /// arithmetic; zero gas is unavailable and overflow/range is out of bound.
+    pub fn estimated_total_fee_wei(&self, gas_units: u64) -> Result<u64, EvmError> {
+        if gas_units == 0 {
+            return Err(EvmError::FeeUnavailable);
+        }
+        let total = u128::from(gas_units)
+            .checked_mul(self.max_fee_per_gas)
+            .ok_or(EvmError::FeeBoundExceeded)?;
+        u64::try_from(total).map_err(|_| EvmError::FeeBoundExceeded)
     }
 
     pub fn max_fee_per_gas(&self) -> u128 {
@@ -96,14 +109,6 @@ impl EvmFeeBound {
             max_priority_fee_per_gas,
             max_total_fee_wei,
         })
-    }
-
-    pub fn from_quote(
-        gas_limit: u64,
-        quote: &EvmFeeQuote,
-        max_total_fee_wei: u128,
-    ) -> Result<Self, EvmError> {
-        quote.bind(gas_limit, max_total_fee_wei)
     }
 
     pub fn gas_limit(&self) -> u64 {

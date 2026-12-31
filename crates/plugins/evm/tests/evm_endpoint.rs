@@ -3,11 +3,11 @@
 use serde_json::Value;
 use std::cell::RefCell;
 use uniclaviger_data::bridge::BridgeChain;
-use uniclaviger_evm::evm_rpc_flow::{Event, State};
 use uniclaviger_evm::{
     EndpointPolicyMetadata, EvmError, EvmHttpRequest, EvmHttpResponse, EvmProfile, EvmProgress,
-    EvmResultClass, EvmRpcTransport, EvmTask, EvmTransportError, evm_rpc_flow, resolve_endpoint,
-    verify_endpoint_policy,
+    EvmResultClass, EvmRpcTransport, EvmTransportError, VerifyNetworkTask, estimate_gas_flow,
+    evm_rpc_flow, read_allowance_flow, read_fee_quote_flow, read_nonce_flow, resolve_endpoint,
+    verify_endpoint_policy, verify_network_flow,
 };
 use uniclaviger_kernel::{IGNORE_TARGET, MachineSpec, REJECT_TARGET};
 
@@ -175,7 +175,11 @@ fn task_rejects_endpoint_resolved_for_the_other_network() {
         EvmProfile::arbitrum_one().public_rpc_default(),
     )
     .unwrap();
-    let error = match EvmTask::new(&transport, EvmProfile::ethereum_mainnet(), arb_endpoint) {
+    let error = match VerifyNetworkTask::new(
+        &transport,
+        EvmProfile::ethereum_mainnet(),
+        arb_endpoint,
+    ) {
         Ok(_) => panic!("cross-profile endpoint must be rejected"),
         Err(error) => error,
     };
@@ -187,7 +191,8 @@ fn task_rejects_endpoint_resolved_for_the_other_network() {
         EvmProfile::ethereum_mainnet().public_rpc_default(),
     )
     .unwrap();
-    let error = match EvmTask::new(&transport, EvmProfile::arbitrum_one(), eth_endpoint) {
+    let error = match VerifyNetworkTask::new(&transport, EvmProfile::arbitrum_one(), eth_endpoint)
+    {
         Ok(_) => panic!("cross-profile endpoint must be rejected"),
         Err(error) => error,
     };
@@ -198,13 +203,13 @@ fn task_rejects_endpoint_resolved_for_the_other_network() {
 #[test]
 fn chain_id_verification_succeeds_and_uses_resolved_endpoint() {
     let transport = FakeTransport::ok(Value::String("0x1".to_string()));
-    let task = EvmTask::new(
+    let task = VerifyNetworkTask::new(
         &transport,
         EvmProfile::ethereum_mainnet(),
         resolve_endpoint(EvmProfile::ethereum_mainnet(), "https://flag.example/eth").unwrap(),
     )
     .unwrap();
-    let outcome = task.verify_chain_id();
+    let outcome = task.run();
     assert_eq!(outcome.result_class, EvmResultClass::Complete);
     assert_eq!(outcome.chain, BridgeChain::EthereumMainnet);
     assert_eq!(outcome.progress, EvmProgress::ChainVerified);
@@ -221,7 +226,7 @@ fn chain_id_verification_succeeds_and_uses_resolved_endpoint() {
 #[test]
 fn wrong_rpc_network_is_rejected_and_preserves_network_and_progress() {
     let transport = FakeTransport::ok(Value::String("0x1".to_string()));
-    let task = EvmTask::new(
+    let task = VerifyNetworkTask::new(
         &transport,
         EvmProfile::arbitrum_one(),
         resolve_endpoint(
@@ -231,10 +236,10 @@ fn wrong_rpc_network_is_rejected_and_preserves_network_and_progress() {
         .unwrap(),
     )
     .unwrap();
-    let outcome = task.verify_chain_id();
+    let outcome = task.run();
     assert_eq!(
         outcome.terminal,
-        uniclaviger_evm::evm_rpc_flow::State::WrongNetwork
+        verify_network_flow::State::WrongNetwork
     );
     assert_eq!(outcome.result_class, EvmResultClass::WrongNetwork);
     assert_eq!(outcome.error, Some(EvmError::WrongNetwork));
@@ -253,8 +258,13 @@ fn rate_limit_server_error_malformed_and_timeout_preserve_network_and_progress()
     .unwrap();
 
     let transport = FakeTransport::status(429);
-    let task = EvmTask::new(&transport, EvmProfile::ethereum_mainnet(), endpoint.clone()).unwrap();
-    let outcome = task.verify_chain_id();
+    let task = VerifyNetworkTask::new(
+        &transport,
+        EvmProfile::ethereum_mainnet(),
+        endpoint.clone(),
+    )
+    .unwrap();
+    let outcome = task.run();
     assert_eq!(outcome.result_class, EvmResultClass::RateLimited);
     assert_eq!(outcome.error, Some(EvmError::RateLimited));
     assert_eq!(outcome.chain, BridgeChain::EthereumMainnet);
@@ -262,8 +272,13 @@ fn rate_limit_server_error_malformed_and_timeout_preserve_network_and_progress()
     assert_eq!(transport.requests().len(), 1);
 
     let transport = FakeTransport::status(503);
-    let task = EvmTask::new(&transport, EvmProfile::ethereum_mainnet(), endpoint.clone()).unwrap();
-    let outcome = task.verify_chain_id();
+    let task = VerifyNetworkTask::new(
+        &transport,
+        EvmProfile::ethereum_mainnet(),
+        endpoint.clone(),
+    )
+    .unwrap();
+    let outcome = task.run();
     assert_eq!(outcome.result_class, EvmResultClass::ServerError);
     assert_eq!(outcome.error, Some(EvmError::ServerError));
     assert_eq!(outcome.chain, BridgeChain::EthereumMainnet);
@@ -273,8 +288,13 @@ fn rate_limit_server_error_malformed_and_timeout_preserve_network_and_progress()
         status: 200,
         body: "not json".to_string(),
     }));
-    let task = EvmTask::new(&transport, EvmProfile::ethereum_mainnet(), endpoint.clone()).unwrap();
-    let outcome = task.verify_chain_id();
+    let task = VerifyNetworkTask::new(
+        &transport,
+        EvmProfile::ethereum_mainnet(),
+        endpoint.clone(),
+    )
+    .unwrap();
+    let outcome = task.run();
     assert_eq!(outcome.result_class, EvmResultClass::MalformedResponse);
     assert_eq!(outcome.error, Some(EvmError::MalformedResponse));
     assert_eq!(outcome.chain, BridgeChain::EthereumMainnet);
@@ -289,8 +309,13 @@ fn rate_limit_server_error_malformed_and_timeout_preserve_network_and_progress()
         })
         .to_string(),
     }));
-    let task = EvmTask::new(&transport, EvmProfile::ethereum_mainnet(), endpoint.clone()).unwrap();
-    let outcome = task.verify_chain_id();
+    let task = VerifyNetworkTask::new(
+        &transport,
+        EvmProfile::ethereum_mainnet(),
+        endpoint.clone(),
+    )
+    .unwrap();
+    let outcome = task.run();
     assert_eq!(outcome.result_class, EvmResultClass::JsonRpcError);
     assert_eq!(outcome.error, Some(EvmError::JsonRpcError { code: -32005 }));
     let detail = outcome.error_detail.clone().expect("rpc error detail");
@@ -302,8 +327,9 @@ fn rate_limit_server_error_malformed_and_timeout_preserve_network_and_progress()
     assert_eq!(outcome.progress, EvmProgress::ResponseReceived);
 
     let transport = FakeTransport::new(Err(EvmTransportError::Timeout));
-    let task = EvmTask::new(&transport, EvmProfile::ethereum_mainnet(), endpoint).unwrap();
-    let outcome = task.verify_chain_id();
+    let task =
+        VerifyNetworkTask::new(&transport, EvmProfile::ethereum_mainnet(), endpoint).unwrap();
+    let outcome = task.run();
     assert_eq!(outcome.result_class, EvmResultClass::TimedOut);
     assert_eq!(outcome.error, Some(EvmError::TimedOut));
     assert_eq!(outcome.chain, BridgeChain::EthereumMainnet);
@@ -323,16 +349,26 @@ fn invalid_jsonrpc_envelope_and_http_rejection_are_fixed_errors() {
         status: 200,
         body: serde_json::json!({"jsonrpc": "2.0", "id": 2, "result": "0x1"}).to_string(),
     }));
-    let task = EvmTask::new(&transport, EvmProfile::ethereum_mainnet(), endpoint.clone()).unwrap();
-    let outcome = task.verify_chain_id();
+    let task = VerifyNetworkTask::new(
+        &transport,
+        EvmProfile::ethereum_mainnet(),
+        endpoint.clone(),
+    )
+    .unwrap();
+    let outcome = task.run();
     assert_eq!(outcome.result_class, EvmResultClass::MalformedResponse);
     assert_eq!(outcome.error, Some(EvmError::MalformedResponse));
     assert_eq!(outcome.chain, BridgeChain::EthereumMainnet);
     assert_eq!(outcome.progress, EvmProgress::ResponseReceived);
 
     let transport = FakeTransport::status(403);
-    let task = EvmTask::new(&transport, EvmProfile::ethereum_mainnet(), endpoint.clone()).unwrap();
-    let outcome = task.verify_chain_id();
+    let task = VerifyNetworkTask::new(
+        &transport,
+        EvmProfile::ethereum_mainnet(),
+        endpoint.clone(),
+    )
+    .unwrap();
+    let outcome = task.run();
     assert_eq!(outcome.result_class, EvmResultClass::HttpRejected);
     assert_eq!(outcome.error, Some(EvmError::HttpRejected { status: 403 }));
     let detail = outcome.error_detail.clone().expect("http error detail");
@@ -353,8 +389,9 @@ fn invalid_jsonrpc_envelope_and_http_rejection_are_fixed_errors() {
         })
         .to_string(),
     }));
-    let task = EvmTask::new(&transport, EvmProfile::ethereum_mainnet(), endpoint).unwrap();
-    let outcome = task.verify_chain_id();
+    let task =
+        VerifyNetworkTask::new(&transport, EvmProfile::ethereum_mainnet(), endpoint).unwrap();
+    let outcome = task.run();
     assert_eq!(outcome.result_class, EvmResultClass::JsonRpcError);
     let detail = outcome.error_detail.unwrap();
     assert_eq!(detail.rpc_code, Some(-32000));
@@ -383,41 +420,55 @@ fn declared_step(target: &str) -> Option<&str> {
     }
 }
 
-#[test]
-fn evm_rpc_flow_closes_open_states_with_explicit_reject_cells() {
-    let spec = &evm_rpc_flow::SPEC;
-    uniclaviger_kernel::validate_machine(spec).unwrap();
-    assert!(
-        spec.open.is_empty(),
-        "evm_rpc_flow must close open states with explicit reject cells"
-    );
-    for state in State::ALL {
-        for event in Event::ALL {
-            let declared = declared_target(spec, state.name(), event.name());
-            if !spec.terminal.contains(&state.name()) {
-                assert!(
-                    declared.is_some(),
-                    "missing explicit cell ({}, {})",
-                    state.name(),
-                    event.name()
-                );
-            }
-            assert_eq!(
-                state.step(*event).map(State::name),
-                declared.and_then(declared_step),
-                "cell ({}, {}) disagrees with declaration",
-                state.name(),
-                event.name()
-            );
-            if spec.terminal.contains(&state.name()) {
+macro_rules! assert_flow_closed {
+    ($flow:ident) => {{
+        let spec = &$flow::SPEC;
+        uniclaviger_kernel::validate_machine(spec).unwrap();
+        assert!(
+            spec.open.is_empty(),
+            concat!(
+                stringify!($flow),
+                " must close open states with explicit reject cells"
+            )
+        );
+        for state in $flow::State::ALL {
+            for event in $flow::Event::ALL {
+                let declared = declared_target(spec, state.name(), event.name());
+                if !spec.terminal.contains(&state.name()) {
+                    assert!(
+                        declared.is_some(),
+                        "missing explicit cell ({}, {})",
+                        state.name(),
+                        event.name()
+                    );
+                }
                 assert_eq!(
-                    state.step(*event),
-                    None,
-                    "terminal state {} must not accept {}",
+                    state.step(*event).map($flow::State::name),
+                    declared.and_then(declared_step),
+                    "cell ({}, {}) disagrees with declaration",
                     state.name(),
                     event.name()
                 );
+                if spec.terminal.contains(&state.name()) {
+                    assert_eq!(
+                        state.step(*event),
+                        None,
+                        "terminal state {} must not accept {}",
+                        state.name(),
+                        event.name()
+                    );
+                }
             }
         }
-    }
+    }};
+}
+
+#[test]
+fn evm_flows_close_open_states_with_explicit_reject_cells() {
+    assert_flow_closed!(evm_rpc_flow);
+    assert_flow_closed!(verify_network_flow);
+    assert_flow_closed!(read_nonce_flow);
+    assert_flow_closed!(read_fee_quote_flow);
+    assert_flow_closed!(estimate_gas_flow);
+    assert_flow_closed!(read_allowance_flow);
 }

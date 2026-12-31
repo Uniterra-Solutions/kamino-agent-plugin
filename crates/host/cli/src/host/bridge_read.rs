@@ -24,9 +24,9 @@ use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::shapes::{AccountId, MintId, Revision, Timestamp, WalletAddress};
 use uniclaviger_data::write::MessageDigest;
 use uniclaviger_evm::{
-    DecideApprovalInput, DecideApprovalOutcome, DecideApprovalTask, EvmOutcome, EvmProfile,
-    EvmResultClass, EvmTask, ReadAllowanceOutcome, ReadAllowanceTask, ReceiptStatus,
-    extract_burn_message,
+    DecideApprovalInput, DecideApprovalOutcome, DecideApprovalTask, EstimateGasTask, EvmError,
+    EvmProfile, EvmTask, ReadAllowanceTask, ReadFeeQuoteTask, ReadNonceTask, ReceiptStatus,
+    VerifyNetworkTask, extract_burn_message,
 };
 use uniclaviger_rpc::{
     ReadAccountRequest, ReadAccountResultClass, ReadAccountTask, ReadTransactionError,
@@ -42,9 +42,10 @@ use uniclaviger_tx_submit::{
 
 use super::bridge_write::verify_solana_attested_template;
 use super::{
-    BridgeDependencies, BridgeRunConfig, ReportParts, RuntimeNow, bridge_error,
-    evm_error, from_safe_result, parts_from_record, record_with_attested_message_fact,
-    retry_evm_outcome, retry_solana_outcome, seal_report, tx_error,
+    BridgeDependencies, BridgeRunConfig, EvmOutcomeInfo, EvmResultOutcome, ReportParts,
+    RuntimeNow, bridge_error, evm_error, from_safe_result, parts_from_record,
+    record_with_attested_message_fact, retry_evm_outcome, retry_solana_outcome, seal_report,
+    tx_error,
 };
 
 pub(crate) const USDC_MINT: &str = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
@@ -117,29 +118,64 @@ pub(crate) fn read_allowance_task<'a>(
         .map_err(|error| evm_error(error, BridgeStage::Resolve))
 }
 
-fn evm_outcome<T>(outcome: EvmOutcome<T>, stage: BridgeStage) -> Result<T, BridgeError> {
+pub(crate) fn verify_network_task<'a>(
+    deps: &'a BridgeDependencies<'_>,
+    chain: BridgeChain,
+) -> Result<VerifyNetworkTask<'a>, BridgeError> {
+    let profile =
+        EvmProfile::select(chain).map_err(|error| evm_error(error, BridgeStage::Resolve))?;
+    let endpoint = deps.endpoints.evm(chain)?.clone();
+    let transport = evm_transport(deps, chain)?;
+    VerifyNetworkTask::new(transport, profile, endpoint)
+        .map_err(|error| evm_error(error, BridgeStage::Resolve))
+}
+
+pub(crate) fn read_nonce_task<'a>(
+    deps: &'a BridgeDependencies<'_>,
+    chain: BridgeChain,
+) -> Result<ReadNonceTask<'a>, BridgeError> {
+    let profile =
+        EvmProfile::select(chain).map_err(|error| evm_error(error, BridgeStage::Resolve))?;
+    let endpoint = deps.endpoints.evm(chain)?.clone();
+    let transport = evm_transport(deps, chain)?;
+    ReadNonceTask::new(transport, profile, endpoint)
+        .map_err(|error| evm_error(error, BridgeStage::Resolve))
+}
+
+pub(crate) fn read_fee_quote_task<'a>(
+    deps: &'a BridgeDependencies<'_>,
+    chain: BridgeChain,
+) -> Result<ReadFeeQuoteTask<'a>, BridgeError> {
+    let profile =
+        EvmProfile::select(chain).map_err(|error| evm_error(error, BridgeStage::Resolve))?;
+    let endpoint = deps.endpoints.evm(chain)?.clone();
+    let transport = evm_transport(deps, chain)?;
+    ReadFeeQuoteTask::new(transport, profile, endpoint)
+        .map_err(|error| evm_error(error, BridgeStage::Resolve))
+}
+
+pub(crate) fn estimate_gas_task<'a>(
+    deps: &'a BridgeDependencies<'_>,
+    chain: BridgeChain,
+) -> Result<EstimateGasTask<'a>, BridgeError> {
+    let profile =
+        EvmProfile::select(chain).map_err(|error| evm_error(error, BridgeStage::Resolve))?;
+    let endpoint = deps.endpoints.evm(chain)?.clone();
+    let transport = evm_transport(deps, chain)?;
+    EstimateGasTask::new(transport, profile, endpoint)
+        .map_err(|error| evm_error(error, BridgeStage::Resolve))
+}
+
+fn evm_outcome<O: EvmResultOutcome>(
+    outcome: O,
+    stage: BridgeStage,
+) -> Result<O::Output, BridgeError> {
     outcome
-        .into_result()
+        .into_evm_result()
         .map_err(|error| evm_error(error, stage))
 }
 
-pub(crate) trait EvmRetryClass {
-    fn evm_result_class(&self) -> EvmResultClass;
-}
-
-impl<T> EvmRetryClass for EvmOutcome<T> {
-    fn evm_result_class(&self) -> EvmResultClass {
-        self.result_class
-    }
-}
-
-impl EvmRetryClass for ReadAllowanceOutcome {
-    fn evm_result_class(&self) -> EvmResultClass {
-        self.result_class
-    }
-}
-
-pub(crate) fn retry_evm<O: EvmRetryClass>(
+pub(crate) fn retry_evm<O: EvmOutcomeInfo>(
     deps: &BridgeDependencies<'_>,
     mut call: impl FnMut() -> O,
 ) -> O {
@@ -162,10 +198,10 @@ pub(crate) fn retry_evm<O: EvmRetryClass>(
 /// returned nonce unchanged into exactly one transaction.
 pub(crate) fn read_evm_transaction_nonce(
     deps: &BridgeDependencies<'_>,
-    task: &EvmTask<'_>,
+    task: &ReadNonceTask<'_>,
     owner: &EvmAddress,
-) -> EvmOutcome<u64> {
-    retry_evm(deps, || task.read_nonce(owner))
+) -> uniclaviger_evm::ReadNonceOutcome {
+    retry_evm(deps, || task.run(owner))
 }
 
 pub(crate) trait SolanaOutcomeClass {
@@ -532,14 +568,14 @@ pub(crate) fn evm_native_fee(
     chain: BridgeChain,
     gas_units: u64,
 ) -> Fact<NativeFee> {
-    let Ok((task, _profile)) = evm_task(deps, chain) else {
+    let Ok(verify_task) = verify_network_task(deps, chain) else {
         return Fact::Unknown(unknown_reason(
             UnknownReasonCode::SourceUnavailable,
             "EVM profile endpoint is unavailable for fee estimation",
         ));
     };
     if evm_outcome(
-        retry_evm(deps, || task.verify_chain_id()),
+        retry_evm(deps, || verify_task.run()),
         BridgeStage::Quote,
     )
     .is_err()
@@ -549,32 +585,30 @@ pub(crate) fn evm_native_fee(
             "EVM RPC chain id does not match the selected profile",
         ));
     }
-    match evm_outcome(
-        retry_evm(deps, || task.read_fee_quote()),
-        BridgeStage::Quote,
-    ) {
-        Ok(quote) => {
-            let total = u128::from(quote.max_fee_per_gas()).saturating_mul(u128::from(gas_units));
-            if total == 0 {
-                return Fact::Unknown(unknown_reason(
-                    UnknownReasonCode::UnsupportedFormat,
-                    "EVM gas quote is zero",
-                ));
-            }
-            let Ok(base_units) = u64::try_from(total) else {
-                return Fact::Unknown(unknown_reason(
-                    UnknownReasonCode::InsufficientData,
-                    "EVM native fee estimate is out of range",
-                ));
-            };
-            match NativeFee::new(chain, NativeCurrency::Eth, base_units) {
+    let Ok(fee_task) = read_fee_quote_task(deps, chain) else {
+        return Fact::Unknown(unknown_reason(
+            UnknownReasonCode::SourceUnavailable,
+            "EVM profile endpoint is unavailable for fee estimation",
+        ));
+    };
+    match evm_outcome(retry_evm(deps, || fee_task.run()), BridgeStage::Quote) {
+        Ok(quote) => match quote.estimated_total_fee_wei(gas_units) {
+            Ok(base_units) => match NativeFee::new(chain, NativeCurrency::Eth, base_units) {
                 Ok(fee) => Fact::Known(fee),
                 Err(_) => Fact::Unknown(unknown_reason(
                     UnknownReasonCode::InsufficientData,
                     "EVM native fee estimate is invalid",
                 )),
-            }
-        }
+            },
+            Err(EvmError::FeeUnavailable) => Fact::Unknown(unknown_reason(
+                UnknownReasonCode::UnsupportedFormat,
+                "EVM gas quote is zero",
+            )),
+            Err(_) => Fact::Unknown(unknown_reason(
+                UnknownReasonCode::InsufficientData,
+                "EVM native fee estimate is out of range",
+            )),
+        },
         Err(_) => Fact::Unknown(unknown_reason(
             UnknownReasonCode::SourceUnavailable,
             "EVM gas price is unavailable from the selected endpoint",
@@ -1035,7 +1069,7 @@ fn prepare_command_report(
     let profile = EvmProfile::select(route.source())
         .map_err(|error| evm_error(error, BridgeStage::Precheck))?;
     let spender = profile.token_messenger_v2();
-    let (task, _) = evm_task(deps, route.source())?;
+    let verify_task = verify_network_task(deps, route.source())?;
     let owner = match payer.address() {
         ChainAddress::Evm(address) => address.clone(),
         ChainAddress::Solana(_) => {
@@ -1048,7 +1082,7 @@ fn prepare_command_report(
         }
     };
     let _ = evm_outcome(
-        retry_evm(deps, || task.verify_chain_id()),
+        retry_evm(deps, || verify_task.run()),
         BridgeStage::Precheck,
     )?;
     let allowance_task = read_allowance_task(deps, route.source())?;
