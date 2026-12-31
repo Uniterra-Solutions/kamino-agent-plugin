@@ -2163,7 +2163,7 @@ fn klend_scan_query_builds_owner_memcmp_filter_and_carries_cursor() {
             context_slot: Some(Slot(2001)),
         },
     ]);
-    let evidence = crate::KlendTask::new(&mut source).run(&request);
+    let evidence = collect_klend_evidence(&request, &mut source);
     assert_eq!(evidence.outcome, EvidenceOutcome::Complete);
     assert_eq!(
         evidence.slot_range,
@@ -2192,7 +2192,7 @@ fn complete_scan_with_context_slot_proves_empty_and_records_slot_range() {
         next_cursor: None,
         context_slot: Some(Slot(4242)),
     }]);
-    let evidence = crate::KlendTask::new(&mut source).run(&request);
+    let evidence = collect_klend_evidence(&request, &mut source);
     assert_eq!(evidence.outcome, EvidenceOutcome::Complete);
     assert!(evidence.accounts.is_empty());
     assert!(evidence.observations.is_empty());
@@ -2212,7 +2212,7 @@ fn complete_scan_with_context_slot_proves_empty_and_records_slot_range() {
         next_cursor: None,
         context_slot: Some(Slot(4243)),
     }]);
-    let evidence = crate::KlendTask::new(&mut source).run(&request);
+    let evidence = collect_klend_evidence(&request, &mut source);
     assert_eq!(evidence.outcome, EvidenceOutcome::Complete);
     assert!(evidence.accounts.is_empty());
     assert!(evidence.observations.is_empty());
@@ -2231,7 +2231,7 @@ fn missing_context_slot_is_a_gap_and_never_a_proven_empty_result() {
         next_cursor: None,
         context_slot: None,
     }]);
-    let evidence = crate::KlendTask::new(&mut source).run(&request);
+    let evidence = collect_klend_evidence(&request, &mut source);
     assert_eq!(evidence.outcome, EvidenceOutcome::Failed);
     assert!(has_issue(&evidence, IssueCode::SourceFailed));
     assert!(!evidence.unexamined.is_empty());

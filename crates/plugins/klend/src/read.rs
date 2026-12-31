@@ -24,34 +24,90 @@ use super::fixed::{
 use super::layout::{DecodeError, OBLIGATION_LAYOUT, decode_obligation, decode_reserve};
 use super::observed::{SlotBounds, account_address_is, account_owner_is};
 use super::query_read::{
-    ScanResult, ScanTerminal, failed_outcome, gap, scan_query_accounts, stop_issue_code,
+    ScanResult, ScanSession, ScanStep, ScanTerminal, failed_outcome, gap, stop_issue_code,
     stop_missing_reason, stop_reason_label,
 };
-use super::rpc::{AccountResponse, KlendAccountSource};
+use super::rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
 use uniclaviger_data::shapes::ChainAccount;
 
 const DEPOSIT_FIELD: &str = "borrowing.deposit_quantity";
 const BORROW_FIELD: &str = "borrowing.borrow_quantity";
 
-/// KLend read wrapper over an injected account source.
-pub struct KlendTask<'a> {
-    source: &'a mut dyn KlendAccountSource,
+/// KLend read task driven by Host-forwarded scan events.
+///
+/// The Host starts the request, receives each `AccountScanQuery` read event,
+/// forwards the ordinary RPC scan result back as `ScanPage`, and calls
+/// `finish` with the injected account source only for reserve-account reads.
+pub struct KlendTask {
+    request: Option<KlendReadRequest>,
+    session: Option<ScanSession>,
+    scan: Option<ScanResult>,
 }
 
-impl<'a> KlendTask<'a> {
-    pub fn new(source: &'a mut dyn KlendAccountSource) -> Self {
-        Self { source }
+impl KlendTask {
+    pub fn new() -> Self {
+        Self {
+            request: None,
+            session: None,
+            scan: None,
+        }
     }
 
-    pub fn run(&mut self, request: &KlendReadRequest) -> ExternalEvidence {
-        run_klend_task(request, self.source)
+    /// Begin the scan and return the first read event for the Host to forward.
+    pub fn start(&mut self, request: &KlendReadRequest) -> AccountScanQuery {
+        self.request = Some(request.clone());
+        self.scan = None;
+        let session = ScanSession::new(request.program_id.clone(), &request.target.wallet);
+        let (session, query) = session.start();
+        self.session = Some(session);
+        query
+    }
+
+    /// Accept one Host-forwarded scan page; `Some(query)` requests the next
+    /// page and `None` marks the scan complete and ready for `finish`.
+    pub fn accept_scan_page(&mut self, page: ScanPage) -> Option<AccountScanQuery> {
+        let session = self
+            .session
+            .take()
+            .expect("KLendTask::start must precede a scan page event");
+        match session.accept(page) {
+            ScanStep::Continue(session, query) => {
+                self.session = Some(session);
+                Some(query)
+            }
+            ScanStep::Done(result) => {
+                self.scan = Some(result);
+                None
+            }
+        }
+    }
+
+    /// Resolve the completed scan into shared evidence using the injected
+    /// account source for reserve-account reads.
+    pub fn finish(mut self, source: &mut dyn KlendAccountSource) -> ExternalEvidence {
+        let request = self
+            .request
+            .take()
+            .expect("KLendTask::start must precede finish");
+        let scan = self
+            .scan
+            .take()
+            .expect("KLendTask scan must complete before finish");
+        run_klend_task(&request, source, scan)
     }
 }
 
-/// Run one KLend read and return the shared evidence.
+impl Default for KlendTask {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Run one KLend read from Host-forwarded scan evidence and return the shared evidence.
 fn run_klend_task(
     request: &KlendReadRequest,
     source: &mut dyn KlendAccountSource,
+    scan: ScanResult,
 ) -> ExternalEvidence {
     let source_ref = SourceRef {
         origin: SourceOrigin::KlendProgram,
@@ -63,7 +119,7 @@ fn run_klend_task(
         issue,
         unexamined,
         slots,
-    } = scan_query_accounts(source, &request.program_id, &request.target.wallet);
+    } = scan;
 
     let mut reader = KlendReader {
         request,
@@ -124,7 +180,15 @@ pub(crate) fn collect_klend_evidence(
     request: &KlendReadRequest,
     source: &mut dyn KlendAccountSource,
 ) -> ExternalEvidence {
-    run_klend_task(request, source)
+    let mut task = KlendTask::new();
+    let mut query = task.start(request);
+    loop {
+        let page = source.scan_program_accounts(&query);
+        match task.accept_scan_page(page) {
+            Some(next) => query = next,
+            None => return task.finish(source),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

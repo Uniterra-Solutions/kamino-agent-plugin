@@ -168,6 +168,21 @@ impl KlendAccountSource for RecordedKlend {
     }
 }
 
+fn run_recorded(
+    request: &KlendReadRequest,
+    source: &mut dyn KlendAccountSource,
+) -> ExternalEvidence {
+    let mut task = KlendTask::new();
+    let mut query = task.start(request);
+    loop {
+        let page = source.scan_program_accounts(&query);
+        match task.accept_scan_page(page) {
+            Some(next) => query = next,
+            None => return task.finish(source),
+        }
+    }
+}
+
 #[test]
 fn klend_replays_recorded_vector_and_keeps_evidence_identical() {
     let vectors = fixture("hand-calculated-vectors.json");
@@ -180,7 +195,7 @@ fn klend_replays_recorded_vector_and_keeps_evidence_identical() {
         program_id: AccountId::new(PROGRAM_ID.to_string()),
     };
     let mut first_source = RecordedKlend::new();
-    let first = KlendTask::new(&mut first_source).run(&request);
+    let first = run_recorded(&request, &mut first_source);
     assert_eq!(first.outcome, EvidenceOutcome::Complete);
     let quantity = first
         .observations
@@ -193,6 +208,6 @@ fn klend_replays_recorded_vector_and_keeps_evidence_identical() {
     );
 
     let mut second_source = RecordedKlend::new();
-    let replay = KlendTask::new(&mut second_source).run(&request);
+    let replay = run_recorded(&request, &mut second_source);
     assert_eq!(replay, first);
 }

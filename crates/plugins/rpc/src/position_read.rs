@@ -13,7 +13,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use uniclaviger_data::contracts::StopReason;
 use uniclaviger_data::position::{
     AccountDemand, MAX_ACCOUNT_DATA_BYTES, ObservedAccount, ObservedAccountEntry, ObservedBatch,
@@ -22,8 +22,13 @@ use uniclaviger_data::position::{
 };
 use uniclaviger_data::shapes::{AccountId, Network, Slot, WalletAddress};
 
-use crate::task::{PositionReadResultClass, position_batch_flow, position_read_flow};
-use crate::{RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTransportError};
+use crate::task::{
+    PositionReadResultClass, ScanAccountsResultClass, position_batch_flow, position_read_flow,
+};
+use crate::{
+    RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTransportError, ScanAccount,
+    ScanAccountsError, ScanAccountsRequest, ScanAccountsTask,
+};
 
 const KLEND_PROGRAM_ID: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
 const OBLIGATION_DISCRIMINATOR: [u8; 8] = [168, 206, 141, 106, 88, 76, 172, 167];
@@ -33,21 +38,6 @@ const MAINNET_GENESIS_HASH: &str = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d
 const RPC_ID: u64 = 1;
 const MAX_SCAN_PAGES: u32 = 256;
 const MAX_BATCH_ACCOUNTS: usize = 100;
-
-const TRUNCATED_KEYS: &[&str] = &[
-    "truncated",
-    "isTruncated",
-    "is_truncated",
-    "limitReached",
-    "limit_reached",
-    "capped",
-];
-const INTERRUPTED_KEYS: &[&str] = &[
-    "interrupted",
-    "paginationInterrupted",
-    "pagination_interrupted",
-];
-const CURSOR_KEYS: &[&str] = &["next_cursor", "nextCursor"];
 
 /// Fixed rejection classes for the position read task. None carries raw RPC
 /// bodies, URLs or provider messages.
@@ -269,23 +259,12 @@ impl PositionReadRequest {
     }
 }
 
-/// One decoded account with its lamports and observed context slot.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PositionReadAccount {
-    pub address: AccountId,
-    pub owner: AccountId,
-    pub lamports: u64,
-    pub executable: bool,
-    pub data: Vec<u8>,
-    pub slot: Option<Slot>,
-}
-
 /// One requested batch account in request order. `account` is `None` only when
 /// the provider explicitly returned `null` for that address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PositionReadBatchEntry {
     pub address: AccountId,
-    pub account: Option<PositionReadAccount>,
+    pub account: Option<ScanAccount>,
 }
 
 /// Complete or explicitly failed position read result.
@@ -297,7 +276,7 @@ pub struct PositionReadOutcome {
     pub min_context_slot: Option<Slot>,
     pub genesis_hash: Option<AccountId>,
     pub scan_pages: u32,
-    pub scanned_accounts: Vec<PositionReadAccount>,
+    pub scanned_accounts: Vec<ScanAccount>,
     pub batch_accounts: Vec<PositionReadBatchEntry>,
     pub stop_reason: Option<StopReason>,
     pub error: Option<PositionReadError>,
@@ -433,27 +412,18 @@ impl<'a> PositionReadTask<'a> {
                 )
             })?;
         let filters = vec![
-            json!({
-                "memcmp": {
-                    "offset": 0,
-                    "bytes": encode_base64(&OBLIGATION_DISCRIMINATOR),
-                    "encoding": "base64",
-                }
-            }),
-            json!({
-                "memcmp": {
-                    "offset": MARKET_OFFSET,
-                    "bytes": encode_base64(&market_bytes),
-                    "encoding": "base64",
-                }
-            }),
-            json!({
-                "memcmp": {
-                    "offset": OWNER_OFFSET,
-                    "bytes": encode_base64(&owner_bytes),
-                    "encoding": "base64",
-                }
-            }),
+            uniclaviger_data::shapes::AccountFilter {
+                offset: 0,
+                value: OBLIGATION_DISCRIMINATOR.to_vec(),
+            },
+            uniclaviger_data::shapes::AccountFilter {
+                offset: MARKET_OFFSET,
+                value: market_bytes.to_vec(),
+            },
+            uniclaviger_data::shapes::AccountFilter {
+                offset: OWNER_OFFSET,
+                value: owner_bytes.to_vec(),
+            },
         ];
 
         let mut accounts = Vec::new();
@@ -473,41 +443,28 @@ impl<'a> PositionReadTask<'a> {
                     scan_slot,
                 ));
             }
-            let mut config = Map::new();
-            config.insert("encoding".to_string(), json!("base64"));
-            config.insert("withContext".to_string(), json!(true));
-            config.insert("commitment".to_string(), json!("confirmed"));
-            config.insert("filters".to_string(), Value::Array(filters.clone()));
-            if let Some(current) = &cursor {
-                config.insert("cursor".to_string(), json!(current));
+            let scan_request = ScanAccountsRequest {
+                url: request.endpoint().as_str().to_string(),
+                program_id: AccountId::new(KLEND_PROGRAM_ID),
+                filters: filters.clone(),
+                data_slice: None,
+                cursor: cursor.clone(),
+                min_context_slot: request.min_context_slot(),
+                confirmed: true,
+            };
+            let scan_outcome = ScanAccountsTask::new(self.transport).run(&scan_request);
+            if scan_outcome.result_class != ScanAccountsResultClass::Complete {
+                let error = scan_error_from_outcome(&scan_outcome);
+                let class = scan_class(scan_outcome.result_class);
+                let context_slot = match error {
+                    PositionReadError::PaginationInterrupted
+                    | PositionReadError::PageLimitReached
+                    | PositionReadError::SlotMissing => scan_slot,
+                    _ => scan_outcome.context_slot,
+                };
+                return Err(CallFailure::new_with_slot(class, error, context_slot));
             }
-            if let Some(floor) = request.min_context_slot() {
-                config.insert("minContextSlot".to_string(), json!(floor.get()));
-            }
-            let reply = self.call(
-                request.endpoint().as_str(),
-                "getProgramAccounts",
-                json!([KLEND_PROGRAM_ID, Value::Object(config)]),
-            )?;
-            let result_object = reply.result.as_object().ok_or_else(malformed)?;
-            let root_object = reply.root.as_object().ok_or_else(malformed)?;
-            let maps = [root_object, result_object];
-            if read_flag(&maps, INTERRUPTED_KEYS)? {
-                return Err(CallFailure::new_with_slot(
-                    PositionReadResultClass::Failed,
-                    PositionReadError::PaginationInterrupted,
-                    scan_slot,
-                ));
-            }
-            if read_flag(&maps, TRUNCATED_KEYS)? {
-                return Err(CallFailure::new_with_slot(
-                    PositionReadResultClass::StoppedByBudget,
-                    PositionReadError::PageLimitReached,
-                    scan_slot,
-                ));
-            }
-            let next_cursor = read_cursor(&maps)?;
-            let slot = extract_context_slot(&reply.result)?.ok_or_else(|| {
+            let slot = scan_outcome.context_slot.ok_or_else(|| {
                 CallFailure::new_with_slot(
                     PositionReadResultClass::Failed,
                     PositionReadError::SlotMissing,
@@ -537,26 +494,21 @@ impl<'a> PositionReadTask<'a> {
                 Some(_) => {}
             }
             page_slots.push(slot);
-            let entries = result_object
-                .get("value")
-                .and_then(Value::as_array)
-                .ok_or_else(malformed)?;
-            for entry in entries {
-                let object = entry.as_object().ok_or_else(malformed)?;
-                let pubkey = object
-                    .get("pubkey")
-                    .and_then(Value::as_str)
-                    .ok_or_else(malformed)?;
-                let address = parse_account_id(pubkey)?;
-                if !seen_addresses.insert(address.clone()) {
+            for account in scan_outcome.accounts {
+                if account.data.len() > MAX_ACCOUNT_DATA_BYTES {
+                    return Err(CallFailure::new_with_slot(
+                        PositionReadResultClass::StoppedByBudget,
+                        PositionReadError::DataLimitExceeded,
+                        scan_slot,
+                    ));
+                }
+                if !seen_addresses.insert(account.address.clone()) {
                     return Err(CallFailure::new_with_slot(
                         PositionReadResultClass::Failed,
                         PositionReadError::DuplicateAccount,
                         scan_slot,
                     ));
                 }
-                let account_value = object.get("account").ok_or_else(malformed)?;
-                let account = decode_account_object(account_value, address, Some(slot))?;
                 if account.owner.as_str() != KLEND_PROGRAM_ID
                     || account.data.len() < 96
                     || account.data[..8] != OBLIGATION_DISCRIMINATOR
@@ -572,7 +524,7 @@ impl<'a> PositionReadTask<'a> {
                 accounts.push(account);
             }
 
-            match next_cursor {
+            match scan_outcome.next_cursor {
                 None => break,
                 Some(next) => {
                     if next.is_empty()
@@ -1117,12 +1069,11 @@ fn decode_batch_reply(
 }
 
 struct ScanResult {
-    accounts: Vec<PositionReadAccount>,
+    accounts: Vec<ScanAccount>,
     evidence: ScanEvidence,
 }
 
 struct RpcReply {
-    root: Value,
     result: Value,
 }
 
@@ -1247,10 +1198,7 @@ fn classify_response(response: &RpcHttpResponse) -> Result<RpcReply, CallFailure
     if result.is_null() {
         return Err(malformed());
     }
-    Ok(RpcReply {
-        root: value,
-        result,
-    })
+    Ok(RpcReply { result })
 }
 
 fn classify_rpc_error(code: i64, message: &str) -> CallFailure {
@@ -1343,50 +1291,6 @@ fn classify_rpc_error(code: i64, message: &str) -> CallFailure {
     )
 }
 
-fn read_flag(maps: &[&Map<String, Value>], keys: &[&str]) -> Result<bool, CallFailure> {
-    let mut flag = false;
-    for map in maps {
-        for key in keys {
-            if let Some(value) = map.get(*key) {
-                if value.is_null() {
-                    continue;
-                }
-                let value = value.as_bool().ok_or_else(malformed)?;
-                flag |= value;
-            }
-        }
-        if let Some(status) = map.get("status").and_then(Value::as_str) {
-            let lower = status.to_ascii_lowercase();
-            if lower == "truncated" || lower == "limit_reached" || lower == "limitreached" {
-                flag = true;
-            }
-        }
-    }
-    Ok(flag)
-}
-
-fn read_cursor(maps: &[&Map<String, Value>]) -> Result<Option<String>, CallFailure> {
-    let mut cursor: Option<String> = None;
-    for map in maps {
-        for key in CURSOR_KEYS {
-            if let Some(value) = map.get(*key) {
-                if value.is_null() {
-                    continue;
-                }
-                let parsed = value.as_str().ok_or_else(malformed)?;
-                if let Some(existing) = &cursor {
-                    if existing != parsed {
-                        return Err(malformed());
-                    }
-                } else {
-                    cursor = Some(parsed.to_string());
-                }
-            }
-        }
-    }
-    Ok(cursor)
-}
-
 fn extract_context_slot(result: &Value) -> Result<Option<Slot>, CallFailure> {
     let object = result.as_object().ok_or_else(malformed)?;
     let Some(context) = object.get("context") else {
@@ -1414,7 +1318,7 @@ fn decode_account_object(
     value: &Value,
     address: AccountId,
     slot: Option<Slot>,
-) -> Result<PositionReadAccount, CallFailure> {
+) -> Result<ScanAccount, CallFailure> {
     let object = value.as_object().ok_or_else(malformed)?;
     let owner_raw = object
         .get("owner")
@@ -1441,7 +1345,7 @@ fn decode_account_object(
             slot,
         ));
     }
-    Ok(PositionReadAccount {
+    Ok(ScanAccount {
         address,
         owner,
         lamports,
@@ -1461,115 +1365,51 @@ fn decode_data_field(value: &Value) -> Result<Vec<u8>, CallFailure> {
     if encoding != "base64" {
         return Err(malformed());
     }
-    decode_base64(encoded).map_err(|_| malformed())
+    crate::decode_base64(encoded).map_err(|_| malformed())
 }
 
-fn encode_base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    let mut index = 0;
-    while index < bytes.len() {
-        let remaining = bytes.len() - index;
-        let b0 = bytes[index];
-        let b1 = if remaining > 1 { bytes[index + 1] } else { 0 };
-        let b2 = if remaining > 2 { bytes[index + 2] } else { 0 };
-        out.push(ALPHABET[(b0 >> 2) as usize] as char);
-        out.push(ALPHABET[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
-        if remaining > 1 {
-            out.push(ALPHABET[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if remaining > 2 {
-            out.push(ALPHABET[(b2 & 0x3f) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        index += 3;
-    }
-    out
-}
-
-fn base64_value(byte: u8) -> Option<u8> {
-    match byte {
-        b'A'..=b'Z' => Some(byte - b'A'),
-        b'a'..=b'z' => Some(byte - b'a' + 26),
-        b'0'..=b'9' => Some(byte - b'0' + 52),
-        b'+' => Some(62),
-        b'/' => Some(63),
-        _ => None,
+fn scan_error_from_outcome(outcome: &crate::ScanAccountsOutcome) -> PositionReadError {
+    match outcome.error {
+        Some(ScanAccountsError::InvalidEndpoint) => PositionReadError::InvalidRpcUrl,
+        Some(ScanAccountsError::WrongNetwork) => PositionReadError::UnsupportedNetwork,
+        Some(ScanAccountsError::InvalidRequest) => PositionReadError::InvalidRequest,
+        Some(ScanAccountsError::Redirected) => PositionReadError::Redirected,
+        Some(ScanAccountsError::TransportTimeout) => PositionReadError::TransportTimeout,
+        Some(ScanAccountsError::TransportFailed) => PositionReadError::TransportFailed,
+        Some(ScanAccountsError::HttpRejected) => PositionReadError::HttpRejected,
+        Some(ScanAccountsError::JsonRpcRejected) => PositionReadError::JsonRpcRejected,
+        Some(ScanAccountsError::UnsupportedMethod) => PositionReadError::UnsupportedMethod,
+        Some(ScanAccountsError::RateLimited) => PositionReadError::RateLimited,
+        Some(ScanAccountsError::ServerFailed) => PositionReadError::ServerFailed,
+        Some(ScanAccountsError::PaginationInterrupted) => PositionReadError::PaginationInterrupted,
+        Some(ScanAccountsError::Truncated) => PositionReadError::PageLimitReached,
+        Some(ScanAccountsError::DuplicateCursor) => PositionReadError::DuplicateCursor,
+        Some(ScanAccountsError::SlotMissing) => PositionReadError::SlotMissing,
+        Some(ScanAccountsError::SlotBelowFloor) => PositionReadError::SlotBelowFloor,
+        Some(ScanAccountsError::MalformedResponse) | None => match outcome.result_class {
+            ScanAccountsResultClass::Complete => PositionReadError::MalformedResponse,
+            ScanAccountsResultClass::Refused => PositionReadError::HttpRejected,
+            ScanAccountsResultClass::UnavailableTimeout => PositionReadError::TransportTimeout,
+            ScanAccountsResultClass::StoppedByBudget => PositionReadError::PageLimitReached,
+            ScanAccountsResultClass::StoppedDuplicateCursor => PositionReadError::DuplicateCursor,
+            ScanAccountsResultClass::Unsupported => PositionReadError::UnsupportedMethod,
+            ScanAccountsResultClass::Failed => PositionReadError::MalformedResponse,
+        },
     }
 }
 
-fn decode_base64(input: &str) -> Result<Vec<u8>, ()> {
-    let bytes = input.as_bytes();
-    if bytes.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut padding = 0usize;
-    while padding < bytes.len() && bytes[bytes.len() - 1 - padding] == b'=' {
-        padding += 1;
-    }
-    if padding > 2 {
-        return Err(());
-    }
-    let data_len = bytes.len() - padding;
-    if bytes[..data_len].contains(&b'=') {
-        return Err(());
-    }
-    if padding > 0 && !bytes.len().is_multiple_of(4) {
-        return Err(());
-    }
-    match data_len % 4 {
-        0 => {
-            if padding > 0 {
-                return Err(());
-            }
+fn scan_class(class: ScanAccountsResultClass) -> PositionReadResultClass {
+    match class {
+        ScanAccountsResultClass::Complete => PositionReadResultClass::Complete,
+        ScanAccountsResultClass::Refused => PositionReadResultClass::Refused,
+        ScanAccountsResultClass::UnavailableTimeout => PositionReadResultClass::UnavailableTimeout,
+        ScanAccountsResultClass::StoppedByBudget => PositionReadResultClass::StoppedByBudget,
+        ScanAccountsResultClass::StoppedDuplicateCursor => {
+            PositionReadResultClass::StoppedDuplicateCursor
         }
-        1 => return Err(()),
-        2 => {
-            if padding > 0 && padding != 2 {
-                return Err(());
-            }
-        }
-        3 => {
-            if padding > 0 && padding != 1 {
-                return Err(());
-            }
-        }
-        _ => return Err(()),
+        ScanAccountsResultClass::Unsupported => PositionReadResultClass::Unsupported,
+        ScanAccountsResultClass::Failed => PositionReadResultClass::Failed,
     }
-
-    let mut out = Vec::with_capacity(bytes.len() / 4 * 3 + 2);
-    let mut index = 0;
-    while index < data_len {
-        let remaining = data_len - index;
-        let chunk = if remaining >= 4 { 4 } else { remaining };
-        let v0 = base64_value(bytes[index]).ok_or(())?;
-        let v1 = base64_value(bytes[index + 1]).ok_or(())?;
-        if chunk == 2 {
-            if v1 & 0x0f != 0 {
-                return Err(());
-            }
-            out.push((v0 << 2) | (v1 >> 4));
-        } else {
-            let v2 = base64_value(bytes[index + 2]).ok_or(())?;
-            if chunk == 3 {
-                if v2 & 0x03 != 0 {
-                    return Err(());
-                }
-                out.push((v0 << 2) | (v1 >> 4));
-                out.push((v1 << 4) | (v2 >> 2));
-            } else {
-                let v3 = base64_value(bytes[index + 3]).ok_or(())?;
-                out.push((v0 << 2) | (v1 >> 4));
-                out.push((v1 << 4) | (v2 >> 2));
-                out.push((v2 << 6) | v3);
-            }
-        }
-        index += chunk;
-    }
-    Ok(out)
 }
 
 fn step(

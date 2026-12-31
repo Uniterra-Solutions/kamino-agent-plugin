@@ -166,15 +166,20 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         ),
         ("position.rs", "pub fn plan("),
         ("position.rs", "pub struct PositionPlannerTask;"),
+        ("read.rs", "pub fn new() -> Self {"),
         (
             "read.rs",
-            "pub fn new(source: &'a mut dyn KlendAccountSource) -> Self {",
+            "pub fn start(&mut self, request: &KlendReadRequest) -> AccountScanQuery {",
         ),
         (
             "read.rs",
-            "pub fn run(&mut self, request: &KlendReadRequest) -> ExternalEvidence {",
+            "pub fn accept_scan_page(&mut self, page: ScanPage) -> Option<AccountScanQuery> {",
         ),
-        ("read.rs", "pub struct KlendTask<'a> {"),
+        (
+            "read.rs",
+            "pub fn finish(mut self, source: &mut dyn KlendAccountSource) -> ExternalEvidence {",
+        ),
+        ("read.rs", "pub struct KlendTask {"),
         ("rpc.rs", "pub cursor: Option<String>,"),
         ("rpc.rs", "pub enum AccountResponse {"),
         ("rpc.rs", "pub enum ScanPage {"),

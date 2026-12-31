@@ -63,15 +63,14 @@ use uniclaviger_data::contracts::StopReason;
 use uniclaviger_data::shapes::{AccountFilter, AccountId, ChainAccount, Slot};
 use uniclaviger_kernel::data;
 
-pub use exchange::RpcTask;
+pub use exchange::{RpcTask, ScanAccountsOutcome, ScanAccountsTask};
 pub use position_read::{
-    PositionBatchOutcome, PositionBatchTask, PositionReadAccount, PositionReadBatchEntry,
-    PositionReadEndpoint, PositionReadError, PositionReadOutcome, PositionReadRequest,
-    PositionReadTask,
+    PositionBatchOutcome, PositionBatchTask, PositionReadBatchEntry, PositionReadEndpoint,
+    PositionReadError, PositionReadOutcome, PositionReadRequest, PositionReadTask,
 };
 pub use task::{
-    PositionReadResultClass, RpcResultClass, RpcTaskOutcome, position_batch_flow,
-    position_read_flow, rpc_exchange_flow,
+    PositionReadResultClass, RpcResultClass, RpcTaskOutcome, ScanAccountsResultClass,
+    position_batch_flow, position_read_flow, rpc_exchange_flow, scan_accounts_flow,
 };
 
 data! {
@@ -88,16 +87,57 @@ data! {
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     pub enum RpcQuery {
-        ProgramAccounts {
-            program_id: AccountId,
-            filters: Vec<AccountFilter>,
-            data_slice: Option<DataSlice>,
-            cursor: Option<String>,
-        },
         AccountInfo {
             address: AccountId,
         },
     }
+}
+
+/// One decoded account returned by an account scan page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScanAccount {
+    pub address: AccountId,
+    pub owner: AccountId,
+    pub lamports: u64,
+    pub executable: bool,
+    pub data: Vec<u8>,
+    pub slot: Option<Slot>,
+}
+
+data! {
+    /// Input to one ScanAccounts page operation.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ScanAccountsRequest {
+        pub url: String,
+        pub program_id: AccountId,
+        pub filters: Vec<AccountFilter>,
+        pub data_slice: Option<DataSlice>,
+        pub cursor: Option<String>,
+        pub min_context_slot: Option<Slot>,
+        pub confirmed: bool,
+    }
+}
+
+/// Typed scan failure classification owned by the ScanAccounts operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ScanAccountsError {
+    InvalidEndpoint,
+    WrongNetwork,
+    InvalidRequest,
+    Redirected,
+    TransportTimeout,
+    TransportFailed,
+    HttpRejected,
+    JsonRpcRejected,
+    UnsupportedMethod,
+    RateLimited,
+    ServerFailed,
+    PaginationInterrupted,
+    Truncated,
+    DuplicateCursor,
+    SlotMissing,
+    SlotBelowFloor,
+    MalformedResponse,
 }
 
 data! {
@@ -151,4 +191,112 @@ impl<T: RpcTransport + ?Sized> RpcTransport for &T {
     fn post(&self, request: &RpcHttpRequest) -> Result<RpcHttpResponse, RpcTransportError> {
         (**self).post(request)
     }
+}
+
+fn encode_base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    let mut index = 0;
+    while index < bytes.len() {
+        let remaining = bytes.len() - index;
+        let b0 = bytes[index];
+        let b1 = if remaining > 1 { bytes[index + 1] } else { 0 };
+        let b2 = if remaining > 2 { bytes[index + 2] } else { 0 };
+        out.push(ALPHABET[(b0 >> 2) as usize] as char);
+        out.push(ALPHABET[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+        if remaining > 1 {
+            out.push(ALPHABET[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if remaining > 2 {
+            out.push(ALPHABET[(b2 & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        index += 3;
+    }
+    out
+}
+
+fn base64_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'A'..=b'Z' => Some(byte - b'A'),
+        b'a'..=b'z' => Some(byte - b'a' + 26),
+        b'0'..=b'9' => Some(byte - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
+}
+
+fn decode_base64(input: &str) -> Result<Vec<u8>, ()> {
+    let bytes = input.as_bytes();
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut padding = 0usize;
+    while padding < bytes.len() && bytes[bytes.len() - 1 - padding] == b'=' {
+        padding += 1;
+    }
+    if padding > 2 {
+        return Err(());
+    }
+    let data_len = bytes.len() - padding;
+    if bytes[..data_len].contains(&b'=') {
+        return Err(());
+    }
+    if padding > 0 && !bytes.len().is_multiple_of(4) {
+        return Err(());
+    }
+    match data_len % 4 {
+        0 => {
+            if padding > 0 {
+                return Err(());
+            }
+        }
+        1 => return Err(()),
+        2 => {
+            if padding > 0 && padding != 2 {
+                return Err(());
+            }
+        }
+        3 => {
+            if padding > 0 && padding != 1 {
+                return Err(());
+            }
+        }
+        _ => return Err(()),
+    }
+
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3 + 2);
+    let mut index = 0;
+    while index < data_len {
+        let remaining = data_len - index;
+        let chunk = if remaining >= 4 { 4 } else { remaining };
+        let v0 = base64_value(bytes[index]).ok_or(())?;
+        let v1 = base64_value(bytes[index + 1]).ok_or(())?;
+        if chunk == 2 {
+            if v1 & 0x0f != 0 {
+                return Err(());
+            }
+            out.push((v0 << 2) | (v1 >> 4));
+        } else {
+            let v2 = base64_value(bytes[index + 2]).ok_or(())?;
+            if chunk == 3 {
+                if v2 & 0x03 != 0 {
+                    return Err(());
+                }
+                out.push((v0 << 2) | (v1 >> 4));
+                out.push((v1 << 4) | (v2 >> 2));
+            } else {
+                let v3 = base64_value(bytes[index + 3]).ok_or(())?;
+                out.push((v0 << 2) | (v1 >> 4));
+                out.push((v1 << 4) | (v2 >> 2));
+                out.push((v2 << 6) | v3);
+            }
+        }
+        index += chunk;
+    }
+    Ok(out)
 }
