@@ -14,9 +14,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use solana_pubkey::Pubkey;
 use uniclaviger_data::position::{
-    AccountDemand, ObservedAccountEntry, ObservedBatch, PositionAccountSnapshot, PositionAction,
-    PositionBatchInput, PositionChainContext, PositionError, PositionFailure, PositionReadInput,
-    PositionSnapshot, PositionTaskResult, ScanEvidence,
+    AccountDemand, ObservedBatch, PositionAccountSnapshot, PositionAction, PositionBatchInput,
+    PositionChainContext, PositionError, PositionFailure, PositionReadInput, PositionSnapshot,
+    PositionTaskResult, ScanEvidence,
 };
 use uniclaviger_data::shapes::{
     AccountId, ChainAccount, Network, Scope, Slot, Timestamp, WalletAddress,
@@ -38,7 +38,7 @@ use super::super::observed::{
     MAX_SCAN_PAGES, ScanPagination, SlotBounds, account_address_is, account_owner_is,
     obligation_owner_filter,
 };
-use super::super::rpc::{AccountResponse, KlendAccountSource, KlendBatchSource, ScanPage};
+use super::super::rpc::{AccountResponse, KlendAccountSource, ScanPage};
 use super::position_risk::{
     ChainClock, OracleConfidence, OracleKind, OracleObservation, OracleQuote, PositionReserve,
     RiskError, ScopeRole, reserve_scope_config,
@@ -1914,13 +1914,7 @@ pub(crate) struct ObservedSnapshotReadRequest {
     pub(crate) allow_create_new: bool,
     pub(crate) target_requires_referrer_state: bool,
     pub(crate) caller_floor: Option<Slot>,
-    pub(crate) block_time: Option<Timestamp>,
     pub(crate) observed_at: Timestamp,
-}
-
-enum RoundAttempt {
-    Done(PositionSnapshot),
-    Retry(PositionError),
 }
 
 struct ObservedCollector<'a> {
@@ -2132,367 +2126,6 @@ fn selected_address(
             WriteErrorCode::MultipleObligationsInMarket,
         )),
     }
-}
-
-fn fetch_reserve_references(
-    collector: &mut ObservedCollector<'_>,
-    request: &ObservedSnapshotReadRequest,
-    program_id: &Pubkey,
-    wallet_key: &Pubkey,
-    market_key: &Pubkey,
-    reserve_address: &AccountId,
-    reserve: &DecodedReserve,
-    is_target: bool,
-    slot: &mut Slot,
-) -> Result<(), PositionError> {
-    let token_program = validated_token_program(reserve).map_err(observed_verify_error)?;
-    let mint_key = parse_pubkey_text(&reserve.mint).map_err(observed_verify_error)?;
-    collector.fetch_required(&AccountId::new(reserve.mint.clone()), slot)?;
-    collector.fetch_required(&AccountId::new(reserve.supply_vault.clone()), slot)?;
-    collector.fetch_required(&AccountId::new(reserve.fee_vault.clone()), slot)?;
-    if let Some(collateral_mint) = reserve.collateral_mint.as_deref() {
-        collector.fetch_required(&AccountId::new(collateral_mint.to_string()), slot)?;
-    }
-    if let Some(collateral_supply) = reserve.collateral_supply_vault.as_deref() {
-        collector.fetch_required(&AccountId::new(collateral_supply.to_string()), slot)?;
-    }
-    if reserve.switchboard_price_oracle.is_some()
-        || reserve.switchboard_twap_oracle.is_some()
-        || reserve.scope_prices.is_some()
-    {
-        return Err(PositionError::UnsupportedConfiguration);
-    }
-    let Some(oracle) = reserve.pyth_oracle.as_deref() else {
-        return Err(PositionError::PriceInvalid);
-    };
-    collector.fetch_required(&AccountId::new(oracle.to_string()), slot)?;
-    if is_target {
-        let user_ata = derive_user_ata(&request.wallet, &token_program, &mint_key)?;
-        collector.fetch_optional(&AccountId::new(user_ata.to_string()), slot)?;
-    }
-    let _ = (program_id, wallet_key, market_key, reserve_address);
-    Ok(())
-}
-
-fn read_observed_round(
-    source: &mut dyn KlendAccountSource,
-    request: &ObservedSnapshotReadRequest,
-) -> Result<RoundAttempt, PositionError> {
-    let (scan_slot, scan_pages, scanned) = match scan_observed_obligations(source, request) {
-        Ok(value) => value,
-        Err(error) => return Ok(RoundAttempt::Retry(error)),
-    };
-    let selected = selected_address(request, &scanned)?;
-    let program_id = parse_pubkey_text(KLEND_PROGRAM_ID).map_err(observed_verify_error)?;
-    let wallet_key = Pubkey::new_from_array(request.wallet.bytes());
-    let market_key = parse_pubkey(&request.market).map_err(observed_verify_error)?;
-    let mut slot = scan_slot;
-    let mut collector = ObservedCollector::new(source);
-    let market_account = collector.fetch_required(&request.market, &mut slot)?;
-    if !account_owner_is(&market_account, &program_id.to_string())
-        || market_account.data.len() < 8
-        || market_account.data[..8] != MARKET_DISCRIMINATOR
-    {
-        return Err(observed_verify_error(WriteErrorCode::ReserveMarketMismatch));
-    }
-    let market = decode_market(&market_account.data)
-        .map_err(|_| observed_verify_error(WriteErrorCode::ReserveVersionMismatch))?;
-    if market.emergency_mode {
-        return Err(observed_verify_error(WriteErrorCode::ReserveEmergencyMode));
-    }
-
-    let target_account = collector.fetch_required(&request.target_reserve, &mut slot)?;
-    if !account_owner_is(&target_account, &program_id.to_string()) {
-        return Err(observed_verify_error(WriteErrorCode::ReserveNotFound));
-    }
-    let target_decoded = decode_reserve(&target_account.data)
-        .map_err(|_| observed_verify_error(WriteErrorCode::ReserveVersionMismatch))?;
-    if target_decoded.lending_market != request.market.as_str() {
-        return Err(observed_verify_error(WriteErrorCode::ReserveMarketMismatch));
-    }
-
-    let selection_slot = selected.clone();
-    if let Some(obligation_address) = &selected {
-        let obligation_account = collector.fetch_required(obligation_address, &mut slot)?;
-        let obligation =
-            decode_obligation(&obligation_account.data).map_err(|_| snapshot_incomplete())?;
-        if obligation.owner != request.wallet.as_str()
-            || obligation.lending_market != request.market.as_str()
-        {
-            return Err(snapshot_incomplete());
-        }
-        let mut reserve_addresses = Vec::new();
-        for deposit in &obligation.deposits {
-            if !reserve_addresses.contains(&deposit.reserve) {
-                reserve_addresses.push(deposit.reserve.clone());
-            }
-        }
-        for borrow in &obligation.borrows {
-            if !reserve_addresses.contains(&borrow.reserve) {
-                reserve_addresses.push(borrow.reserve.clone());
-            }
-        }
-        let target_text = request.target_reserve.as_str().to_string();
-        if !reserve_addresses.contains(&target_text) {
-            reserve_addresses.push(target_text.clone());
-        }
-        for address_text in &reserve_addresses {
-            let address = AccountId::new(address_text.clone());
-            let account = collector.fetch_required(&address, &mut slot)?;
-            let decoded = decode_reserve(&account.data)
-                .map_err(|_| observed_verify_error(WriteErrorCode::ReserveVersionMismatch))?;
-            fetch_reserve_references(
-                &mut collector,
-                request,
-                &program_id,
-                &wallet_key,
-                &market_key,
-                &address,
-                &decoded,
-                address_text == &target_text,
-                &mut slot,
-            )?;
-        }
-        if let Some(referrer) =
-            super::obligation_referrer(&obligation).map_err(observed_verify_error)?
-        {
-            let mut required = Vec::new();
-            for borrow in &obligation.borrows {
-                if !required.contains(&borrow.reserve) {
-                    required.push(borrow.reserve.clone());
-                }
-            }
-            if request.target_requires_referrer_state && !required.contains(&target_text) {
-                required.push(target_text);
-            }
-            for reserved in required {
-                let reserve_key = parse_pubkey_text(&reserved).map_err(observed_verify_error)?;
-                let derived = derive_referrer_token_state(&program_id, &referrer, &reserve_key)
-                    .map_err(observed_verify_error)?;
-                collector.fetch_required(&account_of(&derived), &mut slot)?;
-            }
-        }
-    } else {
-        let pda = derive_vanilla_obligation_pda(&program_id, &wallet_key, &market_key)
-            .map_err(observed_verify_error)?;
-        let pda_address = account_of(&pda);
-        match collector.fetch_optional(&pda_address, &mut slot)? {
-            Some(_) => {
-                return Err(observed_verify_error(WriteErrorCode::ObligationPdaOccupied));
-            }
-            None => {}
-        }
-        let metadata_key =
-            derive_user_metadata_pda(&program_id, &wallet_key).map_err(observed_verify_error)?;
-        let metadata_address = account_of(&metadata_key);
-        if let Some(metadata_account) = collector.fetch_optional(&metadata_address, &mut slot)? {
-            if !account_owner_is(&metadata_account, &program_id.to_string()) {
-                return Err(observed_verify_error(WriteErrorCode::UserMetadataInvalid));
-            }
-            let metadata = decode_user_metadata(&metadata_account.data)
-                .map_err(|_| observed_verify_error(WriteErrorCode::UserMetadataInvalid))?;
-            if metadata.owner != request.wallet.as_str() {
-                return Err(observed_verify_error(WriteErrorCode::UserMetadataInvalid));
-            }
-        }
-        fetch_reserve_references(
-            &mut collector,
-            request,
-            &program_id,
-            &wallet_key,
-            &market_key,
-            &request.target_reserve,
-            &target_decoded,
-            true,
-            &mut slot,
-        )?;
-    }
-
-    let exploration_high = collector.slots.high_slot();
-    let floor_slot = Slot(
-        request
-            .caller_floor
-            .map_or(0, |floor| floor.0)
-            .max(scan_slot.0)
-            .max(exploration_high.0),
-    );
-    let exploration = if exploration_high.0 > scan_slot.0 {
-        Some(exploration_high)
-    } else {
-        None
-    };
-    let demand_addresses = collector.demand.clone();
-    let mut final_entries = Vec::with_capacity(demand_addresses.len());
-    let mut final_present: BTreeMap<String, PositionAccountSnapshot> = BTreeMap::new();
-    let mut batch_slot: Option<Slot> = None;
-    for address in &demand_addresses {
-        let key = address.as_str().to_string();
-        let response = collector.source.get_account(address);
-        match response {
-            AccountResponse::Found(account) => {
-                if !account_address_is(&account, address.as_str()) {
-                    return Ok(RoundAttempt::Retry(snapshot_incomplete()));
-                }
-                let observed_slot = account.slot.ok_or_else(snapshot_incomplete)?;
-                if let Some(existing) = batch_slot {
-                    if existing != observed_slot {
-                        return Ok(RoundAttempt::Retry(snapshot_incomplete()));
-                    }
-                } else {
-                    batch_slot = Some(observed_slot);
-                }
-                if observed_slot.0 < floor_slot.0 {
-                    return Ok(RoundAttempt::Retry(snapshot_incomplete()));
-                }
-                let snapshot_account = PositionAccountSnapshot::new(
-                    account.address.clone(),
-                    account.owner.clone(),
-                    0,
-                    account.data.clone(),
-                )
-                .map_err(|_| snapshot_incomplete())?;
-                final_present.insert(key.clone(), snapshot_account.clone());
-                final_entries.push(
-                    ObservedAccountEntry::present(snapshot_account)
-                        .map_err(|_| snapshot_incomplete())?,
-                );
-            }
-            AccountResponse::NotFound { context_slot } => {
-                if collector.required.contains(&key) {
-                    return Ok(RoundAttempt::Retry(snapshot_incomplete()));
-                }
-                if !collector.absent.contains(&key) {
-                    return Ok(RoundAttempt::Retry(snapshot_incomplete()));
-                }
-                if let Some(observed) = context_slot {
-                    if let Some(existing) = batch_slot {
-                        if existing != observed {
-                            return Ok(RoundAttempt::Retry(snapshot_incomplete()));
-                        }
-                    } else {
-                        batch_slot = Some(observed);
-                    }
-                    if observed.0 < floor_slot.0 {
-                        return Ok(RoundAttempt::Retry(snapshot_incomplete()));
-                    }
-                }
-                final_entries.push(
-                    ObservedAccountEntry::absent(address.clone())
-                        .map_err(|_| snapshot_incomplete())?,
-                );
-            }
-            AccountResponse::Failed { .. } => {
-                return Ok(RoundAttempt::Retry(snapshot_incomplete()));
-            }
-        }
-    }
-    let batch_slot = batch_slot.ok_or_else(snapshot_incomplete)?;
-    // Optional entries that were absent during exploration must not have
-    // appeared by B.
-    for absent in &collector.absent {
-        if final_present.contains_key(absent) {
-            return Ok(RoundAttempt::Retry(snapshot_incomplete()));
-        }
-    }
-    let demand = AccountDemand::new(request.caller_floor, demand_addresses)
-        .map_err(|_| snapshot_incomplete())?;
-    let batch = ObservedBatch::new(
-        demand,
-        scan_slot,
-        exploration,
-        batch_slot,
-        floor_slot,
-        final_entries,
-    )
-    .map_err(|_| snapshot_incomplete())?;
-    let page_slots = vec![scan_slot; scan_pages as usize];
-    let members = scanned
-        .iter()
-        .map(|account| account.address.clone())
-        .collect();
-    let scan = ScanEvidence::new(
-        AccountId::new(KLEND_PROGRAM_ID),
-        scan_slot,
-        page_slots,
-        members,
-        Vec::new(),
-        true,
-        true,
-    )
-    .map_err(|_| snapshot_incomplete())?;
-    let chain = PositionChainContext::new(
-        Network::MainnetBeta,
-        request.genesis_hash.clone(),
-        batch_slot,
-        None,
-        request.block_time.clone(),
-        request.observed_at.clone(),
-    )
-    .map_err(|_| snapshot_incomplete())?;
-    let snapshot = PositionSnapshot::with_observed(
-        request.scope.clone(),
-        chain,
-        scan,
-        batch,
-        request.wallet.clone(),
-        request.market.clone(),
-        selection_slot.clone(),
-        request.target_reserve.clone(),
-    )
-    .map_err(|_| snapshot_incomplete())?;
-
-    // Auto selection and create-new require an independent complete rescan at
-    // T >= B. A changed selection or an out-of-window rescan requests exactly
-    // one full refetch round from the caller.
-    if request.requested_obligation.is_none() {
-        let (rescan_slot, _, rescan_accounts) = match scan_observed_obligations(source, request) {
-            Ok(value) => value,
-            Err(error) => return Ok(RoundAttempt::Retry(error)),
-        };
-        if rescan_slot.0 < batch_slot.0
-            || rescan_slot.0.saturating_sub(scan_slot.0) > MAX_OBSERVATION_SPAN_SLOTS
-        {
-            return Ok(RoundAttempt::Retry(snapshot_incomplete()));
-        }
-        let rescan_selected = match selected_address(request, &rescan_accounts) {
-            Ok(value) => value,
-            Err(error) => return Ok(RoundAttempt::Retry(error)),
-        };
-        if rescan_selected != selection_slot {
-            return Ok(RoundAttempt::Retry(snapshot_incomplete()));
-        }
-    }
-
-    match verify_observed_selection(&ObservedSelectionRequest {
-        snapshot: &snapshot,
-        wallet: &request.wallet,
-        market: &request.market,
-        requested_obligation: request.requested_obligation.as_ref(),
-        target_reserve: &request.target_reserve,
-        target_requires_referrer_state: request.target_requires_referrer_state,
-        allow_create_new: request.allow_create_new,
-    }) {
-        Ok(_) => Ok(RoundAttempt::Done(snapshot)),
-        Err(PositionError::SnapshotIncomplete) => Ok(RoundAttempt::Retry(snapshot_incomplete())),
-        Err(error) => Err(error),
-    }
-}
-
-/// Read one complete source-backed observation with at most one full round
-/// refetch on dependency change or out-of-window slots. Persistent omissions,
-/// slot mismatches or selection changes end as `SnapshotIncomplete`.
-pub(crate) fn read_observed_snapshot(
-    source: &mut dyn KlendAccountSource,
-    request: &ObservedSnapshotReadRequest,
-) -> Result<PositionSnapshot, PositionError> {
-    let mut last = snapshot_incomplete();
-    for _ in 0..2 {
-        match read_observed_round(source, request)? {
-            RoundAttempt::Done(snapshot) => return Ok(snapshot),
-            RoundAttempt::Retry(error) => last = error,
-        }
-    }
-    Err(last)
 }
 
 // -------------------- batched observation contract (T33) --------------------
@@ -2833,25 +2466,140 @@ fn selection_dependency_addresses(
     Ok(derived)
 }
 
-enum BatchRoundAttempt {
-    Done(PositionSnapshot),
-    Retry,
+enum PrepareRound {
+    Ready {
+        scan_slot: Slot,
+        selected: Option<AccountId>,
+        batch_input: PositionBatchInput,
+    },
+    Retry(PositionFailure),
     Failed(PositionFailure),
 }
 
-fn read_batch_round(
+enum BatchVerdict {
+    Done(PositionSnapshot),
+    Retry(PositionFailure),
+    Failed(PositionFailure),
+}
+
+struct PendingRound {
+    scan_slot: Slot,
+    selected: Option<AccountId>,
+    batch_input: PositionBatchInput,
+}
+
+/// Typed step emitted by the KLend ReadSnapshot operation. `Batch` asks the
+/// Host to perform exactly one final getMultipleAccounts read and return the
+/// typed answer through `SnapshotReadSession::accept_batch`; `Done` is the
+/// single terminal snapshot/failure answer.
+pub(crate) enum SnapshotReadStep {
+    Batch(PositionBatchInput),
+    Done(PositionTaskResult<PositionSnapshot>),
+}
+
+/// Event-driven KLend ReadSnapshot session: exploration uses the injected
+/// account source, while the final B account batch is a Host-forwarded typed
+/// read event. It owns single-batch demand, same-batch Clock, slot floor,
+/// absence evidence and the bounded one-round refetch policy.
+pub(crate) struct SnapshotReadSession {
+    request: ObservedSnapshotReadRequest,
+    action_side: Option<FarmSide>,
+    rounds: usize,
+    pending: Option<PendingRound>,
+}
+
+impl SnapshotReadSession {
+    pub(crate) fn new(request: ObservedSnapshotReadRequest, action_side: Option<FarmSide>) -> Self {
+        Self {
+            request,
+            action_side,
+            rounds: 0,
+            pending: None,
+        }
+    }
+
+    /// Begin the first exploration round and return the first final-batch
+    /// request event or a terminal failure.
+    pub(crate) fn start(&mut self, source: &mut dyn KlendAccountSource) -> SnapshotReadStep {
+        self.advance_round(source)
+    }
+
+    /// Accept the Host-forwarded final-batch answer and advance to either the
+    /// next batch request (one bounded refetch), a completed snapshot or one
+    /// typed terminal failure.
+    pub(crate) fn accept_batch(
+        &mut self,
+        source: &mut dyn KlendAccountSource,
+        result: PositionTaskResult<ObservedBatch>,
+    ) -> SnapshotReadStep {
+        let pending = self
+            .pending
+            .take()
+            .expect("SnapshotReadSession::start or a Batch event must precede accept_batch");
+        match evaluate_batch(source, &self.request, self.action_side, pending, result) {
+            BatchVerdict::Done(snapshot) => {
+                SnapshotReadStep::Done(PositionTaskResult::Completed(snapshot))
+            }
+            BatchVerdict::Failed(failure) => {
+                SnapshotReadStep::Done(PositionTaskResult::Failed(failure))
+            }
+            BatchVerdict::Retry(failure) => self.retry_or_advance(source, failure),
+        }
+    }
+
+    fn retry_or_advance(
+        &mut self,
+        source: &mut dyn KlendAccountSource,
+        failure: PositionFailure,
+    ) -> SnapshotReadStep {
+        if self.rounds >= 2 {
+            return SnapshotReadStep::Done(PositionTaskResult::Failed(failure));
+        }
+        self.advance_round(source)
+    }
+
+    fn advance_round(&mut self, source: &mut dyn KlendAccountSource) -> SnapshotReadStep {
+        self.rounds += 1;
+        match prepare_batch_round(source, &self.request, self.action_side) {
+            PrepareRound::Ready {
+                scan_slot,
+                selected,
+                batch_input,
+            } => {
+                let event_input = batch_input.clone();
+                self.pending = Some(PendingRound {
+                    scan_slot,
+                    selected,
+                    batch_input,
+                });
+                SnapshotReadStep::Batch(event_input)
+            }
+            PrepareRound::Retry(failure) => {
+                if self.rounds >= 2 {
+                    SnapshotReadStep::Done(PositionTaskResult::Failed(failure))
+                } else {
+                    self.advance_round(source)
+                }
+            }
+            PrepareRound::Failed(failure) => {
+                SnapshotReadStep::Done(PositionTaskResult::Failed(failure))
+            }
+        }
+    }
+}
+
+fn prepare_batch_round(
     source: &mut dyn KlendAccountSource,
-    batch_source: &mut dyn KlendBatchSource,
     request: &ObservedSnapshotReadRequest,
     action_side: Option<FarmSide>,
-) -> BatchRoundAttempt {
+) -> PrepareRound {
     let (scan_slot, scan_pages, scanned) = match scan_observed_obligations(source, request) {
         Ok(value) => value,
-        Err(_) => return BatchRoundAttempt::Retry,
+        Err(error) => return PrepareRound::Retry(PositionFailure::new(error)),
     };
     let selected = match selected_address(request, &scanned) {
         Ok(value) => value,
-        Err(error) => return BatchRoundAttempt::Failed(PositionFailure::new(error)),
+        Err(error) => return PrepareRound::Failed(PositionFailure::new(error)),
     };
     let batch_input = match explore_batch_input(
         source,
@@ -2863,19 +2611,36 @@ fn read_batch_round(
         action_side,
     ) {
         Ok(input) => input,
-        Err(error) => return BatchRoundAttempt::Failed(PositionFailure::new(error)),
+        Err(error) => return PrepareRound::Failed(PositionFailure::new(error)),
     };
-    let batch = match batch_source.read_batch(batch_input.clone()) {
+    PrepareRound::Ready {
+        scan_slot,
+        selected,
+        batch_input,
+    }
+}
+
+fn evaluate_batch(
+    source: &mut dyn KlendAccountSource,
+    request: &ObservedSnapshotReadRequest,
+    action_side: Option<FarmSide>,
+    pending: PendingRound,
+    result: PositionTaskResult<ObservedBatch>,
+) -> BatchVerdict {
+    let batch = match result {
         PositionTaskResult::Completed(batch) => batch,
-        PositionTaskResult::Failed(failure) => return BatchRoundAttempt::Failed(failure),
+        PositionTaskResult::Failed(failure) => return BatchVerdict::Failed(failure),
     };
+    let batch_input = pending.batch_input;
+    let scan_slot = pending.scan_slot;
+    let selected = pending.selected;
     if batch.demand() != batch_input.demand()
         || batch.scan_slot() != scan_slot
         || batch.exploration_high_slot() != batch_input.exploration_high_slot()
         || batch.min_context_slot() != batch_input.min_context_slot()
         || batch.slot() < batch_input.min_context_slot()
     {
-        return BatchRoundAttempt::Retry;
+        return BatchVerdict::Retry(PositionFailure::new(PositionError::SnapshotIncomplete));
     }
     let batch_slot = batch.slot();
     let chain = match PositionChainContext::new(
@@ -2888,9 +2653,7 @@ fn read_batch_round(
     ) {
         Ok(chain) => chain,
         Err(_) => {
-            return BatchRoundAttempt::Failed(PositionFailure::new(
-                PositionError::SnapshotIncomplete,
-            ));
+            return BatchVerdict::Failed(PositionFailure::new(PositionError::SnapshotIncomplete));
         }
     };
     let snapshot = match PositionSnapshot::with_observed(
@@ -2904,18 +2667,18 @@ fn read_batch_round(
         request.target_reserve.clone(),
     ) {
         Ok(snapshot) => snapshot,
-        Err(_) => return BatchRoundAttempt::Retry,
+        Err(_) => {
+            return BatchVerdict::Retry(PositionFailure::new(PositionError::SnapshotIncomplete));
+        }
     };
     match clock_from_batch(&snapshot) {
         Ok(Some(_)) => {}
         Ok(None) | Err(_) => {
-            return BatchRoundAttempt::Failed(PositionFailure::new(
-                PositionError::SnapshotIncomplete,
-            ));
+            return BatchVerdict::Failed(PositionFailure::new(PositionError::SnapshotIncomplete));
         }
     }
     if validate_observed_snapshot(&snapshot).is_err() {
-        return BatchRoundAttempt::Retry;
+        return BatchVerdict::Retry(PositionFailure::new(PositionError::SnapshotIncomplete));
     }
     let selection = match verify_observed_selection_with_side(
         &ObservedSelectionRequest {
@@ -2930,8 +2693,10 @@ fn read_batch_round(
         action_side,
     ) {
         Ok(selection) => selection,
-        Err(PositionError::SnapshotIncomplete) => return BatchRoundAttempt::Retry,
-        Err(error) => return BatchRoundAttempt::Failed(PositionFailure::new(error)),
+        Err(PositionError::SnapshotIncomplete) => {
+            return BatchVerdict::Retry(PositionFailure::new(PositionError::SnapshotIncomplete));
+        }
+        Err(error) => return BatchVerdict::Failed(PositionFailure::new(error)),
     };
     let derived = match selection_dependency_addresses(
         &selection,
@@ -2941,7 +2706,7 @@ fn read_batch_round(
         action_side,
     ) {
         Ok(derived) => derived,
-        Err(error) => return BatchRoundAttempt::Failed(PositionFailure::new(error)),
+        Err(error) => return BatchVerdict::Failed(PositionFailure::new(error)),
     };
     let demanded: BTreeSet<String> = snapshot
         .batch()
@@ -2951,24 +2716,28 @@ fn read_batch_round(
         .map(|address| address.as_str().to_string())
         .collect();
     if derived != demanded {
-        return BatchRoundAttempt::Retry;
+        return BatchVerdict::Retry(PositionFailure::new(PositionError::SnapshotIncomplete));
     }
     let review_slot = if request.requested_obligation.is_none() {
         let (t_slot, _, rescanned) = match scan_observed_obligations(source, request) {
             Ok(value) => value,
-            Err(_) => return BatchRoundAttempt::Retry,
+            Err(error) => {
+                return BatchVerdict::Retry(PositionFailure::new(error));
+            }
         };
         if t_slot.0 < batch_slot.0
             || t_slot.0.saturating_sub(scan_slot.0) > MAX_OBSERVATION_SPAN_SLOTS
         {
-            return BatchRoundAttempt::Retry;
+            return BatchVerdict::Retry(PositionFailure::new(PositionError::SnapshotIncomplete));
         }
         let rescan_selected = match selected_address(request, &rescanned) {
             Ok(value) => value,
-            Err(_) => return BatchRoundAttempt::Retry,
+            Err(error) => {
+                return BatchVerdict::Retry(PositionFailure::new(error));
+            }
         };
         if rescan_selected != selected {
-            return BatchRoundAttempt::Retry;
+            return BatchVerdict::Retry(PositionFailure::new(PositionError::SnapshotIncomplete));
         }
         Some(t_slot)
     } else {
@@ -2987,37 +2756,33 @@ fn read_batch_round(
             Some(t_slot),
         ) {
             Ok(snapshot) => snapshot,
-            Err(_) => return BatchRoundAttempt::Retry,
+            Err(_) => {
+                return BatchVerdict::Retry(PositionFailure::new(
+                    PositionError::SnapshotIncomplete,
+                ));
+            }
         }
     } else {
         snapshot
     };
-    BatchRoundAttempt::Done(final_snapshot)
+    BatchVerdict::Done(final_snapshot)
 }
 
-/// Read one complete position snapshot through the injected exploration source
-/// and the injected single final-batch port. Dependencies are derived from the
-/// selected role closure; values always come only from the final batch B and
-/// its same-batch Clock. Dependency drift, selection drift or an out-of-window
-/// observation restarts the whole round once; no selection or creation change
-/// is adopted from the retry.
-pub(crate) fn read_observed_snapshot_batch(
-    source: &mut dyn KlendAccountSource,
-    batch_source: &mut dyn KlendBatchSource,
+pub(crate) fn snapshot_read_request(
     input: &PositionReadInput,
     genesis_hash: AccountId,
     observed_at: Timestamp,
-) -> PositionTaskResult<PositionSnapshot> {
+) -> Result<ObservedSnapshotReadRequest, PositionFailure> {
     let request = input.request();
     let wallet = match request.wallet() {
         Some(wallet) => wallet.clone(),
         None => {
-            return PositionTaskResult::Failed(PositionFailure::new(
+            return Err(PositionFailure::new(
                 PositionError::UnsupportedConfiguration,
             ));
         }
     };
-    let old_request = ObservedSnapshotReadRequest {
+    Ok(ObservedSnapshotReadRequest {
         scope: request.scope().clone(),
         genesis_hash,
         wallet,
@@ -3027,20 +2792,6 @@ pub(crate) fn read_observed_snapshot_batch(
         allow_create_new: matches!(request.action(), PositionAction::Deposit(_)),
         target_requires_referrer_state: matches!(request.action(), PositionAction::Borrow(_)),
         caller_floor: input.caller_floor(),
-        block_time: None,
         observed_at,
-    };
-    let action_side = Some(FarmSide::for_action(request.action()));
-    for _ in 0..2 {
-        match read_batch_round(source, batch_source, &old_request, action_side) {
-            BatchRoundAttempt::Done(snapshot) => {
-                return PositionTaskResult::Completed(snapshot);
-            }
-            BatchRoundAttempt::Retry => {}
-            BatchRoundAttempt::Failed(failure) => {
-                return PositionTaskResult::Failed(failure);
-            }
-        }
-    }
-    PositionTaskResult::Failed(PositionFailure::new(PositionError::SnapshotIncomplete))
+    })
 }

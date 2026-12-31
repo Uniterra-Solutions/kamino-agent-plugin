@@ -14,13 +14,14 @@ use std::time::Duration;
 
 use uniclaviger_component_task_contract::contracts::{
     DecodeScopePricesTask as DecodeDescriptor, DescribePositionOraclesTask as DescribeDescriptor,
-    PositionPlannerTask as PlannerDescriptor, ReadPositionBatchTask as BatchDescriptor,
-    ReadPositionSnapshotTask as ReadDescriptor, TaskContract,
+    PositionPlannerTask as PlannerDescriptor, ReadPositionSnapshotTask as ReadDescriptor,
+    TaskContract,
 };
 use uniclaviger_data::oracle::{OracleDecodeAnswer, OracleDecodeInput, OracleWork};
 use uniclaviger_data::position::{
-    PlannedPosition, PositionError, PositionFailure, PositionPlan, PositionPlanningInput,
-    PositionReadInput, PositionRequest, PositionSnapshot, PositionTaskResult,
+    ObservedBatch, PlannedPosition, PositionError, PositionFailure, PositionPlan,
+    PositionPlanningInput, PositionReadInput, PositionRequest, PositionSnapshot,
+    PositionTaskResult,
 };
 use uniclaviger_data::shapes::{AccountId, RequestId, Slot, Timestamp};
 use uniclaviger_host::{
@@ -28,7 +29,9 @@ use uniclaviger_host::{
     PositionHostOutcome, PositionHostRequest, PositionNonceSource, PositionPlannerPort,
     RealTaskRunner, RuntimeNow, TerminalHostIo,
 };
-use uniclaviger_klend::{KlendAccountSource, PositionPlannerTask as KlendPlannerTask};
+use uniclaviger_klend::{
+    KlendAccountSource, PositionPlannerTask as KlendPlannerTask, ReadSnapshotStep, ReadSnapshotTask,
+};
 use uniclaviger_rpc::{
     PositionReadEndpoint, RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTransportError,
 };
@@ -272,25 +275,30 @@ impl PositionPlannerPort for KlendPlannerAdapter {
     fn read_position_snapshot(
         &mut self,
         task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
-        batch_task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
         source: &mut dyn KlendAccountSource,
-        batch_source: &mut dyn uniclaviger_klend::KlendBatchSource,
+        batch: &mut dyn FnMut(
+            uniclaviger_data::position::PositionBatchInput,
+        ) -> PositionTaskResult<ObservedBatch>,
         input: PositionReadInput,
         genesis_hash: AccountId,
         observed_at: Timestamp,
     ) -> PositionTaskResult<PositionSnapshot> {
-        if task != ReadDescriptor::descriptor() || batch_task != BatchDescriptor::descriptor() {
+        if task != ReadDescriptor::descriptor() {
             return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
                 code: uniclaviger_data::write::WriteErrorCode::ContractViolation,
             }));
         }
-        KlendPlannerTask.read_position_snapshot(
-            source,
-            batch_source,
-            input,
-            genesis_hash,
-            observed_at,
-        )
+        let mut read = ReadSnapshotTask::new();
+        let mut step = read.start(source, input, genesis_hash, observed_at);
+        loop {
+            match step {
+                ReadSnapshotStep::Batch(batch_input) => {
+                    let answer = batch(batch_input);
+                    step = read.accept_batch(source, answer);
+                }
+                ReadSnapshotStep::Done(result) => return result,
+            }
+        }
     }
 
     fn describe_oracles(

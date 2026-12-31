@@ -78,7 +78,6 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
         "pub struct CheckSignatureStatusTask;",
         "pub struct ProjectWriteOutputTask;",
         "pub struct ReadPositionSnapshotTask;",
-        "pub struct ReadPositionBatchTask;",
         "pub struct DescribePositionOraclesTask;",
         "pub struct DecodeScopePricesTask;",
         "pub struct PositionPlannerTask;",

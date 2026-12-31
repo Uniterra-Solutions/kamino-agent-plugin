@@ -1093,6 +1093,50 @@ impl KlendAccountSource for FixtureKlendSource {
     }
 }
 
+fn batch_answer(
+    input: &uniclaviger_data::position::PositionBatchInput,
+    lookup: &BTreeMap<String, Option<ChainAccount>>,
+) -> uniclaviger_data::position::PositionTaskResult<uniclaviger_data::position::ObservedBatch> {
+    use uniclaviger_data::position::{
+        ObservedAccountEntry, ObservedBatch, PositionAccountSnapshot, PositionError,
+        PositionTaskResult,
+    };
+    let mut entries = Vec::with_capacity(input.demand().addresses().len());
+    for address in input.demand().addresses() {
+        match lookup.get(address.as_str()) {
+            Some(Some(account)) => {
+                let executable = matches!(
+                    account.owner.as_str(),
+                    "BPFLoader2111111111111111111111111111111111"
+                        | "BPFLoaderUpgradeab1e11111111111111111111111"
+                );
+                let snapshot = PositionAccountSnapshot::with_executable(
+                    address.clone(),
+                    account.owner.clone(),
+                    1_000_000,
+                    executable,
+                    account.data.clone(),
+                )
+                .unwrap();
+                entries.push(ObservedAccountEntry::present(snapshot).unwrap());
+            }
+            Some(None) => entries.push(ObservedAccountEntry::absent(address.clone()).unwrap()),
+            None => panic!("missing fixture batch account {}", address.as_str()),
+        }
+    }
+    PositionTaskResult::from_result(
+        ObservedBatch::new(
+            input.demand().clone(),
+            input.scan().scan_slot(),
+            input.exploration_high_slot(),
+            uniclaviger_data::shapes::Slot(super::FIXED_SLOT),
+            input.min_context_slot(),
+            entries,
+        )
+        .map_err(|_| PositionError::SnapshotIncomplete),
+    )
+}
+
 /// Compute the real K observed snapshot, plan and T24 simulation evidence for
 /// one fixture request, preserving non-zero lamports like the Host adapter.
 pub fn fixture_plan_evidence(
@@ -1105,67 +1149,30 @@ pub fn fixture_plan_evidence(
     uniclaviger_klend::SimulationEvidence,
     Vec<uniclaviger_data::position::PositionAccountSnapshot>,
 ) {
-    use uniclaviger_data::position::PositionTaskResult;
+    use uniclaviger_data::position::{PositionReadInput, PositionTaskResult};
+    use uniclaviger_klend::{ReadSnapshotStep, ReadSnapshotTask};
     let mut source =
         FixtureKlendSource::new(lookup.clone(), program_accounts.to_vec(), super::FIXED_SLOT);
-    let snapshot = match uniclaviger_klend::PositionPlannerTask.read_observed(
+    let input = PositionReadInput::new(request.clone(), None).unwrap();
+    let mut task = ReadSnapshotTask::new();
+    let mut step = task.start(
         &mut source,
-        request,
+        input,
         AccountId::new(super::FIXED_GENESIS_HASH),
-        Some(uniclaviger_data::shapes::Timestamp::from_millis(
-            1_700_000_000_000,
-        )),
         uniclaviger_data::shapes::Timestamp::from_millis(super::FIXED_NOW_MILLIS),
-        None,
-    ) {
-        PositionTaskResult::Completed(snapshot) => snapshot,
-        PositionTaskResult::Failed(failure) => panic!("fixture read failed: {failure:?}"),
-    };
-    let mut entries = Vec::new();
-    for entry in snapshot.batch().entries() {
-        match entry.account() {
-            Some(account) => {
-                let lamports = match lookup.get(entry.address().as_str()) {
-                    Some(Some(_)) => 1_000_000,
-                    _ => panic!("missing fixture lamports for {}", entry.address().as_str()),
-                };
-                let rebuilt = uniclaviger_data::position::PositionAccountSnapshot::new(
-                    account.address().clone(),
-                    account.owner().clone(),
-                    lamports,
-                    account.data().to_vec(),
-                )
-                .unwrap();
-                entries.push(
-                    uniclaviger_data::position::ObservedAccountEntry::present(rebuilt).unwrap(),
-                );
+    );
+    let snapshot = loop {
+        match step {
+            ReadSnapshotStep::Batch(batch_input) => {
+                let answer = batch_answer(&batch_input, lookup);
+                step = task.accept_batch(&mut source, answer);
             }
-            None => entries.push(
-                uniclaviger_data::position::ObservedAccountEntry::absent(entry.address().clone())
-                    .unwrap(),
-            ),
+            ReadSnapshotStep::Done(PositionTaskResult::Completed(snapshot)) => break snapshot,
+            ReadSnapshotStep::Done(PositionTaskResult::Failed(failure)) => {
+                panic!("fixture read failed: {failure:?}")
+            }
         }
-    }
-    let batch = uniclaviger_data::position::ObservedBatch::new(
-        snapshot.batch().demand().clone(),
-        snapshot.batch().scan_slot(),
-        snapshot.batch().exploration_high_slot(),
-        snapshot.batch().slot(),
-        snapshot.batch().min_context_slot(),
-        entries,
-    )
-    .unwrap();
-    let snapshot = uniclaviger_data::position::PositionSnapshot::with_observed(
-        snapshot.scope().clone(),
-        snapshot.chain().clone(),
-        snapshot.scan().clone(),
-        batch,
-        snapshot.wallet().clone(),
-        snapshot.market().clone(),
-        snapshot.obligation().cloned(),
-        snapshot.target_reserve().clone(),
-    )
-    .unwrap();
+    };
     let plan = match uniclaviger_klend::PositionPlannerTask.plan_position(request, &snapshot) {
         PositionTaskResult::Completed(plan) => plan,
         PositionTaskResult::Failed(failure) => panic!("fixture plan failed: {failure:?}"),

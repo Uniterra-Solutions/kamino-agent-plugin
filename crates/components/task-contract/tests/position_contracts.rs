@@ -215,7 +215,6 @@ fn all_tasks() -> Vec<TaskDescriptor> {
         CheckSignatureStatusTask::descriptor(),
         ProjectWriteOutputTask::descriptor(),
         ReadPositionSnapshotTask::descriptor(),
-        ReadPositionBatchTask::descriptor(),
         DescribePositionOraclesTask::descriptor(),
         DecodeScopePricesTask::descriptor(),
         PositionPlannerTask::descriptor(),
@@ -623,7 +622,7 @@ fn positive_authority_matrix_has_single_exclusive_writers_and_designated_sign_su
         );
         seen.push(task.kind);
     }
-    assert_eq!(seen.len(), 30);
+    assert_eq!(seen.len(), 29);
     assert!(!seen.contains(&TaskKind::CallRpc));
     assert!(!seen.contains(&TaskKind::BindingTask));
     assert!(!seen.contains(&TaskKind::QueryTask));
@@ -635,7 +634,6 @@ fn positive_position_task_io_matches_the_frozen_t02_shapes() {
     // Compile-time proofs for each declared I/O pair.
     assert_io::<ReadPositionSnapshotTask, PositionReadInput, PositionTaskResult<PositionSnapshot>>(
     );
-    assert_io::<ReadPositionBatchTask, PositionBatchInput, PositionTaskResult<ObservedBatch>>();
     assert_io::<
         DescribePositionOraclesTask,
         (PositionRequest, PositionSnapshot),
@@ -677,18 +675,6 @@ fn positive_position_task_io_matches_the_frozen_t02_shapes() {
         std::any::type_name::<PositionTaskResult<PositionSnapshot>>()
     );
     assert_eq!(read.authority, WriteAuthority::ReadOnly);
-
-    let batch = ReadPositionBatchTask::descriptor();
-    assert_eq!(batch.kind, TaskKind::ReadPositionBatch);
-    assert_eq!(
-        batch.input_type,
-        std::any::type_name::<PositionBatchInput>()
-    );
-    assert_eq!(
-        batch.output_type,
-        std::any::type_name::<PositionTaskResult<ObservedBatch>>()
-    );
-    assert_eq!(batch.authority, WriteAuthority::ReadOnly);
 
     let describe = DescribePositionOraclesTask::descriptor();
     assert_eq!(describe.kind, TaskKind::DescribePositionOracles);
@@ -759,7 +745,6 @@ fn positive_position_task_io_matches_the_frozen_t02_shapes() {
     // All new non-write tasks remain read-only.
     for task in [
         ReadPositionSnapshotTask::descriptor(),
-        ReadPositionBatchTask::descriptor(),
         DescribePositionOraclesTask::descriptor(),
         DecodeScopePricesTask::descriptor(),
         PositionPlannerTask::descriptor(),

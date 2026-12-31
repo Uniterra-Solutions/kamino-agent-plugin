@@ -45,7 +45,6 @@ fn legacy_tasks() -> Vec<TaskDescriptor> {
         CheckSignatureStatusTask::descriptor(),
         ProjectWriteOutputTask::descriptor(),
         ReadPositionSnapshotTask::descriptor(),
-        ReadPositionBatchTask::descriptor(),
         DescribePositionOraclesTask::descriptor(),
         DecodeScopePricesTask::descriptor(),
         PositionPlannerTask::descriptor(),
@@ -394,7 +393,7 @@ fn positive_bridge_authority_matrix_is_separate_from_every_legacy_writer() {
         );
         seen.push(task.kind);
     }
-    assert_eq!(seen.len(), 41);
+    assert_eq!(seen.len(), 40);
 
     // All read-only bridge operation tasks stay read-only.
     for task in [

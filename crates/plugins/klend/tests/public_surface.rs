@@ -151,8 +151,11 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         ("lib.rs", "pub fn describe_position_oracles("),
         ("lib.rs", "pub fn plan_position("),
         ("lib.rs", "pub fn plan_position_input("),
-        ("lib.rs", "pub fn read_observed("),
-        ("lib.rs", "pub fn read_position_snapshot("),
+        ("lib.rs", "pub enum ReadSnapshotStep {"),
+        ("lib.rs", "pub fn accept_batch("),
+        ("lib.rs", "pub fn new() -> Self {"),
+        ("lib.rs", "pub fn start("),
+        ("lib.rs", "pub struct ReadSnapshotTask {"),
         (
             "lib.rs",
             "pub fn required_post_accounts(&self) -> PositionTaskResult<Vec<PositionAccountSnapshot>> {",
@@ -160,7 +163,10 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         ("lib.rs", "pub fn validate_simulation_evidence("),
         ("lib.rs", "pub struct SimulationEvidence {"),
         ("lib.rs", "pub use read::KlendTask;"),
-        ("lib.rs", "pub use rpc::{"),
+        (
+            "lib.rs",
+            "pub use rpc::{AccountReadQuery, AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};",
+        ),
         ("position.rs", "pub fn plan("),
         ("position.rs", "pub struct PositionPlannerTask;"),
         ("read.rs", "pub fn new() -> Self {"),
@@ -191,7 +197,6 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         ("rpc.rs", "pub struct AccountReadQuery {"),
         ("rpc.rs", "pub struct AccountScanQuery {"),
         ("rpc.rs", "pub trait KlendAccountSource {"),
-        ("rpc.rs", "pub trait KlendBatchSource {"),
     ]
     .into_iter()
     .map(|(file, text)| (file.to_string(), text.to_string()))
@@ -339,16 +344,22 @@ fn t33_batch_oracle_and_plan_input_surfaces_match_the_frozen_t30_contracts() {
         PositionPlanningInput, PositionReadInput, PositionSnapshot, PositionTaskResult,
     };
     use uniclaviger_data::shapes::{AccountId, Timestamp};
-    use uniclaviger_klend::{KlendAccountSource, KlendBatchSource, PositionPlannerTask};
+    use uniclaviger_klend::{
+        KlendAccountSource, PositionPlannerTask, ReadSnapshotStep, ReadSnapshotTask,
+    };
 
     let _: fn(
-        &PositionPlannerTask,
+        &mut ReadSnapshotTask,
         &mut dyn KlendAccountSource,
-        &mut dyn KlendBatchSource,
         PositionReadInput,
         AccountId,
         Timestamp,
-    ) -> PositionTaskResult<PositionSnapshot> = PositionPlannerTask::read_position_snapshot;
+    ) -> ReadSnapshotStep = ReadSnapshotTask::start;
+    let _: fn(
+        &mut ReadSnapshotTask,
+        &mut dyn KlendAccountSource,
+        PositionTaskResult<ObservedBatch>,
+    ) -> ReadSnapshotStep = ReadSnapshotTask::accept_batch;
     let _: fn(
         &PositionPlannerTask,
         &uniclaviger_data::position::PositionRequest,
@@ -356,9 +367,8 @@ fn t33_batch_oracle_and_plan_input_surfaces_match_the_frozen_t30_contracts() {
     ) -> PositionTaskResult<OracleWork> = PositionPlannerTask::describe_position_oracles;
     let _: fn(&PositionPlannerTask, PositionPlanningInput) -> PositionTaskResult<PlannedPosition> =
         PositionPlannerTask::plan_position_input;
-    // The port accepts the frozen batch input and returns the T30 batch result.
-    let _: Option<&dyn KlendBatchSource> = None;
-    let _: Option<&dyn Fn(PositionBatchInput) -> PositionTaskResult<ObservedBatch>> = None;
+    // The forwarded batch event retains the frozen batch input/answer shapes.
+    let _: Option<PositionBatchInput> = None;
     let _: Option<OracleDecodeAnswer> = None;
     let _: Option<OraclePlanEvidence> = None;
     let _: Option<PositionPlanUsage> = None;

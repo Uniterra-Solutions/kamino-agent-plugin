@@ -11,9 +11,9 @@
 use uniclaviger_component_task_contract::contracts::{
     CheckPositionSignatureStatusTask, CompilePositionPlanTask, DecodeScopePricesTask,
     DescribePositionOraclesTask, PositionPlannerTask, PreviewStoreTask, ProjectPositionOutputTask,
-    QuotePositionFeeTask, QuotePositionRentTask, ReadPositionBatchTask,
-    ReadPositionBlockHeightTask, ReadPositionSnapshotTask, SimulatePositionTransactionTask,
-    SubmitTransactionTask, TaskContract, TaskDescriptor, TaskKind,
+    QuotePositionFeeTask, QuotePositionRentTask, ReadPositionBlockHeightTask,
+    ReadPositionSnapshotTask, SimulatePositionTransactionTask, SubmitTransactionTask, TaskContract,
+    TaskDescriptor, TaskKind,
 };
 use uniclaviger_component_wallet_binding::ResolveWalletOutcome;
 use uniclaviger_component_write_transaction::{
@@ -22,16 +22,17 @@ use uniclaviger_component_write_transaction::{
 use uniclaviger_data::contracts::{OutputMode, ProcessResult, RenderedOutput};
 use uniclaviger_data::oracle::{OracleDecodeAnswer, OraclePlanEvidence, OracleWork};
 use uniclaviger_data::position::{
-    PlannedPosition, PositionAccountSnapshot, PositionError, PositionFailure, PositionPlan,
-    PositionPlanUsage, PositionPlanningInput, PositionReport, PositionRequest, PositionSnapshot,
-    PositionStatus, PositionTaskResult, PreviewRecord, SimulationReceipt,
+    ObservedBatch, PlannedPosition, PositionAccountSnapshot, PositionBatchInput, PositionError,
+    PositionFailure, PositionPlan, PositionPlanUsage, PositionPlanningInput, PositionReport,
+    PositionRequest, PositionSnapshot, PositionStatus, PositionTaskResult, PreviewRecord,
+    SimulationReceipt,
 };
 use uniclaviger_data::shapes::{AccountId, RequestId, Revision, SafeError, Slot, Timestamp};
 use uniclaviger_data::write::{
     MessageDigest, SignatureBytes, SignedTransaction, SignerPublicKey, UnsignedMessage,
     WriteErrorCode,
 };
-use uniclaviger_klend::{KlendAccountSource, KlendBatchSource};
+use uniclaviger_klend::KlendAccountSource;
 use uniclaviger_rpc::{PositionReadEndpoint, RpcTransport};
 use uniclaviger_solana_tx::PositionTransactionCompiler;
 use uniclaviger_store::{LocalStore, PreviewSignatureStage, PreviewStoreTask as StorePreview};
@@ -94,37 +95,20 @@ pub trait PositionPlannerPort {
         }
     }
 
-    /// Run K's single-batch observed reader with both declared descriptors.
-    /// The default delegates to the legacy injected double only.
+    /// Run K's single-batch observed reader with the single declared
+    /// ReadSnapshot descriptor. The Host forwards each final-batch read event
+    /// through `batch`; K owns all selection, Clock, slot-floor and absence
+    /// judgement. Implementations must supply this entry directly.
     #[allow(clippy::too_many_arguments)]
     fn read_position_snapshot(
         &mut self,
         task: TaskDescriptor,
-        batch_task: TaskDescriptor,
         source: &mut dyn KlendAccountSource,
-        batch_source: &mut dyn KlendBatchSource,
+        batch: &mut dyn FnMut(PositionBatchInput) -> PositionTaskResult<ObservedBatch>,
         input: uniclaviger_data::position::PositionReadInput,
         genesis_hash: AccountId,
         observed_at: Timestamp,
-    ) -> PositionTaskResult<PositionSnapshot> {
-        let _ = batch_source;
-        if task != ReadPositionSnapshotTask::descriptor()
-            || batch_task != ReadPositionBatchTask::descriptor()
-        {
-            return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
-                code: WriteErrorCode::ContractViolation,
-            }));
-        }
-        self.read_observed(
-            task,
-            source,
-            input.request().clone(),
-            genesis_hash,
-            None,
-            observed_at,
-            input.caller_floor(),
-        )
-    }
+    ) -> PositionTaskResult<PositionSnapshot>;
 
     /// Describe whether this bound request and B snapshot need an external
     /// Oracle decode round. The default keeps legacy Pyth-only test doubles
@@ -157,31 +141,6 @@ pub trait PositionPlannerPort {
                 code: WriteErrorCode::ContractViolation,
             }));
         }
-        PositionTaskResult::Failed(PositionFailure::new(
-            PositionError::UnsupportedConfiguration,
-        ))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn read_observed(
-        &mut self,
-        task: TaskDescriptor,
-        source: &mut dyn KlendAccountSource,
-        request: PositionRequest,
-        genesis_hash: AccountId,
-        block_time: Option<Timestamp>,
-        observed_at: Timestamp,
-        caller_floor: Option<Slot>,
-    ) -> PositionTaskResult<PositionSnapshot> {
-        let _ = (
-            task,
-            source,
-            request,
-            genesis_hash,
-            block_time,
-            observed_at,
-            caller_floor,
-        );
         PositionTaskResult::Failed(PositionFailure::new(
             PositionError::UnsupportedConfiguration,
         ))
@@ -662,14 +621,12 @@ impl<'a> HostPositionSession<'a> {
             return task.read_failed(PositionFailure::new(PositionError::InvalidRpcUrl));
         }
         let read_descriptor = ReadPositionSnapshotTask::descriptor();
-        let batch_descriptor = ReadPositionBatchTask::descriptor();
         run.record(read_descriptor.kind);
         run.enter("position-read");
-        let observed = super::position_io::read_observed(
+        let observed = super::position_io::read_position_snapshot(
             &self.transports,
             self.planner,
             read_descriptor,
-            batch_descriptor,
             request,
             run.now,
             &mut |kind| run.record(kind),
