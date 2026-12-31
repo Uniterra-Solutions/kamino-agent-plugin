@@ -1,8 +1,36 @@
 //! Policy mapping from a contract field record to a field requirement.
 
-use uniclaviger_data::contracts::{FieldRequirement, FieldRequirementStatus};
-use uniclaviger_data::positions::FieldContract;
+use uniclaviger_data::contracts::{
+    FieldApplicabilityStatus, FieldRequirement, FieldRequirementStatus,
+};
+use uniclaviger_data::positions::{FieldCatalog, FieldContract};
 use uniclaviger_data::shapes::{FieldId, SourceOrigin};
+
+/// Answer page-catalog field applicability for one attributed observation
+/// field: mapped, pending verification with the catalog's declared reason, or
+/// unmapped. This is the single field applicability judgement shared by the
+/// full reconciliation pipeline and the query projection; query gap issues are
+/// projected separately by the report owner.
+pub(super) fn field_applicability_status(
+    catalog: &FieldCatalog,
+    field: &FieldId,
+) -> FieldApplicabilityStatus {
+    match super::catalog_field(catalog, field) {
+        None => FieldApplicabilityStatus::Unmapped,
+        Some(contract) => {
+            if contract.verification.status == "pending"
+                || super::catalog_pending(catalog, &contract.id).is_some()
+            {
+                let reason = super::catalog_pending(catalog, &contract.id)
+                    .map(|pending| pending.reason.clone())
+                    .unwrap_or_else(|| contract.verification.note.clone());
+                FieldApplicabilityStatus::Pending { reason }
+            } else {
+                FieldApplicabilityStatus::Mapped
+            }
+        }
+    }
+}
 
 /// Extract the typed field requirement for one page-contract field.
 #[allow(dead_code)]
@@ -83,6 +111,33 @@ mod tests {
         assert_eq!(requirement.source, SourceOrigin::LocalSettings);
         assert_eq!(requirement.verification, FieldRequirementStatus::Verified);
         assert!(!requirement.requires_metrics);
+    }
+
+    #[test]
+    fn field_applicability_status_maps_mapped_pending_and_unmapped_fields() {
+        let catalog = field_catalog();
+        assert_eq!(
+            field_applicability_status(&catalog, &FieldId::new("borrowing.deposit_quantity")),
+            FieldApplicabilityStatus::Mapped
+        );
+        let pending = field_applicability_status(&catalog, &FieldId::new("earn.total_earned"));
+        match pending {
+            FieldApplicabilityStatus::Pending { reason } => assert!(!reason.trim().is_empty()),
+            other => panic!("pending catalog field must answer Pending, got {other:?}"),
+        }
+        assert_eq!(
+            field_applicability_status(&catalog, &FieldId::new("missing.field")),
+            FieldApplicabilityStatus::Unmapped
+        );
+        for field in &catalog.fields {
+            let id = FieldId::new(field.id.clone());
+            let status = field_applicability_status(&catalog, &id);
+            if field.verification.status == "pending" {
+                assert!(matches!(status, FieldApplicabilityStatus::Pending { .. }));
+            } else {
+                assert_eq!(status, FieldApplicabilityStatus::Mapped);
+            }
+        }
     }
 
     #[test]

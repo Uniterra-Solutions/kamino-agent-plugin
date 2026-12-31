@@ -141,7 +141,7 @@ fn attributed_for_fixture(dataset: &Dataset) -> AttributedDataset {
             })
             .collect(),
     );
-    let issues = dataset.issues.iter().map(rekey_issue).collect();
+    let issues: Vec<Issue> = dataset.issues.iter().map(rekey_issue).collect();
     let mut conflicts: Vec<ConflictingObservation> = dataset
         .conflicts
         .iter()
@@ -200,16 +200,212 @@ fn attributed_for_fixture(dataset: &Dataset) -> AttributedDataset {
     conflicts.sort_by_key(fixture_query_conflict_sort_key);
     conflicts
         .dedup_by(|a, b| fixture_query_conflict_sort_key(a) == fixture_query_conflict_sort_key(b));
+    let field_applicability = fixture_query_field_applicability(
+        &observations,
+        &conflicts,
+        &issues,
+        &foreign_issues,
+        &dataset.sections,
+        &field_catalog(),
+    );
     AttributedDataset {
         target: target.clone(),
         observations,
         conflicts,
         issues,
         foreign_issues,
+        field_applicability,
         sections: dataset.sections.clone(),
         accounts: dataset.accounts.clone(),
         slot_range: dataset.slot_range,
         observed_at: dataset.observed_at,
+    }
+}
+
+fn fixture_group_for_key(key: &PositionKey) -> PageGroup {
+    if matches!(key.subject, PositionSubject::UnknownProduct(_)) {
+        return PageGroup::Supplemental;
+    }
+    match key.kind {
+        EquityKind::Lending => PageGroup::Borrowing,
+        EquityKind::Multiply => PageGroup::Multiply,
+        EquityKind::Leverage => PageGroup::Leverage,
+        EquityKind::Earn => PageGroup::Earn,
+        EquityKind::PrivateCredit => PageGroup::PrivateCredit,
+        EquityKind::Liquidity => PageGroup::Liquidity,
+        EquityKind::Staking => PageGroup::Staking,
+        EquityKind::WithdrawTicket => PageGroup::WithdrawTickets,
+        EquityKind::Unknown => PageGroup::Supplemental,
+    }
+}
+
+fn fixture_group_label(group: PageGroup) -> &'static str {
+    match group {
+        PageGroup::Borrowing => "Borrowing",
+        PageGroup::Multiply => "Multiply",
+        PageGroup::Leverage => "Leverage",
+        PageGroup::Earn => "Earn",
+        PageGroup::PrivateCredit => "PrivateCredit",
+        PageGroup::Liquidity => "Liquidity",
+        PageGroup::Staking => "Staking",
+        PageGroup::WithdrawTickets => "WithdrawTickets",
+        PageGroup::Supplemental => "Supplemental",
+    }
+}
+
+fn fixture_group_for_section(section: PortfolioSection) -> PageGroup {
+    match section {
+        PortfolioSection::Lending => PageGroup::Borrowing,
+        PortfolioSection::Multiply => PageGroup::Multiply,
+        PortfolioSection::Leverage => PageGroup::Leverage,
+        PortfolioSection::Earn => PageGroup::Earn,
+        PortfolioSection::PrivateCredit => PageGroup::PrivateCredit,
+        PortfolioSection::Liquidity => PageGroup::Liquidity,
+        PortfolioSection::Staking => PageGroup::Staking,
+        PortfolioSection::WithdrawTickets => PageGroup::WithdrawTickets,
+    }
+}
+
+fn fixture_field_status(catalog: &FieldCatalog, field: &FieldId) -> FieldApplicabilityStatus {
+    match catalog.fields.iter().find(|row| row.id == field.as_str()) {
+        None => FieldApplicabilityStatus::Unmapped,
+        Some(contract) => {
+            let pending = catalog
+                .pending_verification
+                .iter()
+                .find(|pending| pending.field_id == contract.id);
+            if contract.verification.status == "pending" || pending.is_some() {
+                FieldApplicabilityStatus::Pending {
+                    reason: pending
+                        .map(|pending| pending.reason.clone())
+                        .unwrap_or_else(|| contract.verification.note.clone()),
+                }
+            } else {
+                FieldApplicabilityStatus::Mapped
+            }
+        }
+    }
+}
+
+fn fixture_query_field_applicability(
+    observations: &[Observation],
+    conflicts: &[ConflictingObservation],
+    issues: &[Issue],
+    foreign_issues: &[Issue],
+    sections: &[SectionEvidence],
+    catalog: &FieldCatalog,
+) -> AttributedFieldApplicability {
+    let mut keys: BTreeSet<PositionKey> = BTreeSet::new();
+    let mut fields_by_key: BTreeMap<PositionKey, BTreeSet<FieldId>> = BTreeMap::new();
+    for observation in observations {
+        keys.insert(observation.key.clone());
+        fields_by_key
+            .entry(observation.key.clone())
+            .or_default()
+            .insert(observation.field.clone());
+    }
+    for conflict in conflicts {
+        keys.insert(conflict.key.clone());
+        keys.insert(conflict.first.key.clone());
+        keys.insert(conflict.second.key.clone());
+    }
+    for issue in issues
+        .iter()
+        .chain(foreign_issues.iter())
+        .chain(sections.iter().filter_map(|section| section.issue.as_ref()))
+    {
+        for affected in &issue.affected {
+            if let AffectedItem::Position(key) = affected {
+                keys.insert(key.clone());
+            }
+        }
+    }
+    let observation_fields = observations
+        .iter()
+        .map(|observation| ObservationFieldApplicability {
+            key: observation.key.clone(),
+            field: observation.field.clone(),
+            status: fixture_field_status(catalog, &observation.field),
+        })
+        .collect();
+    let positions = keys
+        .into_iter()
+        .map(|key| {
+            let fields = fields_by_key
+                .get(&key)
+                .map(|fields| fields.iter().cloned().collect())
+                .unwrap_or_default();
+            let accounts = match &key.subject {
+                PositionSubject::Obligation(locator) => vec![locator.obligation.clone()],
+                PositionSubject::Vault(locator) => vec![locator.vault.clone()],
+                PositionSubject::Strategy(locator) => vec![locator.strategy.clone()],
+                PositionSubject::Stake(locator) => vec![locator.farm.clone()],
+                PositionSubject::WithdrawTicket(locator) => vec![locator.ticket.clone()],
+                PositionSubject::UnknownProduct(locator) => vec![locator.product_id.clone()],
+            };
+            let group = fixture_group_for_key(&key);
+            let unknown_product = key.kind == EquityKind::Unknown
+                || matches!(key.subject, PositionSubject::UnknownProduct(_));
+            PositionFieldApplicability {
+                group,
+                key,
+                fields,
+                accounts,
+                unknown_product,
+            }
+        })
+        .collect();
+    let groups = [
+        PageGroup::Borrowing,
+        PageGroup::Multiply,
+        PageGroup::Leverage,
+        PageGroup::Earn,
+        PageGroup::PrivateCredit,
+        PageGroup::Liquidity,
+        PageGroup::Staking,
+        PageGroup::WithdrawTickets,
+        PageGroup::Supplemental,
+    ]
+    .into_iter()
+    .map(|group| PageGroupApplicability {
+        group,
+        label: fixture_group_label(group).to_string(),
+        sections: PortfolioSection::ALL
+            .iter()
+            .copied()
+            .filter(|section| fixture_group_for_section(*section) == group)
+            .collect(),
+        obligation: matches!(
+            group,
+            PageGroup::Borrowing | PageGroup::Multiply | PageGroup::Leverage
+        ),
+    })
+    .collect();
+    AttributedFieldApplicability {
+        observation_fields,
+        positions,
+        groups,
+        group_breaking_issue_codes: vec![
+            IssueCode::MissingSection,
+            IssueCode::IndexedFalseUnproven,
+            IssueCode::AppliedSlotUnknown,
+            IssueCode::SyncLag,
+            IssueCode::StreamHeld,
+            IssueCode::PaginationInterrupted,
+            IssueCode::DecodeFailure,
+            IssueCode::OwnerMismatch,
+            IssueCode::LayoutUnsupported,
+            IssueCode::MissingConverter,
+            IssueCode::InterestRegression,
+            IssueCode::Overflow,
+            IssueCode::MissingUniqueKey,
+            IssueCode::UnsupportedNetwork,
+            IssueCode::Timeout,
+            IssueCode::LimitReached,
+            IssueCode::DuplicateCursor,
+            IssueCode::SourceRejected,
+            IssueCode::SourceFailed,
+        ],
     }
 }
 
@@ -362,7 +558,7 @@ fn fixture_merge_query_observations(observations: Vec<Observation>) -> Vec<Obser
 }
 
 fn seal_dataset(binding: &Binding, dataset: &Dataset) -> Report {
-    crate::query::seal_dataset(binding, &attributed_for_fixture(dataset), &field_catalog())
+    crate::query::seal_dataset(binding, &attributed_for_fixture(dataset))
 }
 
 fn settle_reconciles(session: &mut QuerySession) -> Vec<QueryDispatch> {
@@ -665,7 +861,6 @@ fn freeze_query_start(
         page_version,
         read_started_at,
         target_result,
-        field_catalog: field_catalog(),
     }
 }
 
@@ -1247,8 +1442,7 @@ fn fault_table_decision_table_matches_sealed_reports() {
         }
 
         let dataset = fault_dataset(id).unwrap_or_else(|| panic!("missing builder for {id}"));
-        let assessment =
-            crate::query::assess_dataset(&attributed_for_fixture(&dataset), &field_catalog());
+        let assessment = crate::query::assess_dataset(&attributed_for_fixture(&dataset));
         let frozen_binding = Binding::bound(
             dataset.target.binding_revision,
             dataset.target.wallet.clone(),

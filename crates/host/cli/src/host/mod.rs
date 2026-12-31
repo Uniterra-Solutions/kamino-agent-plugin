@@ -1230,7 +1230,6 @@ impl<'a> Host<'a> {
                         page_version: self.config.page_version.clone(),
                         read_started_at: run.now,
                         target_result,
-                        field_catalog: self.config.field_catalog.clone(),
                     };
                     let outcome = self.call_query_task(
                         run,

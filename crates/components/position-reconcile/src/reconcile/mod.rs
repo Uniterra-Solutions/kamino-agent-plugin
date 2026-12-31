@@ -20,9 +20,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use requirements::field_requirement_from_contract;
+use requirements::{field_applicability_status, field_requirement_from_contract};
 use uniclaviger_data::contracts::{
-    AttributedDataset, FieldRequirement, ProcessResult, ReconciledPositions,
+    AttributedDataset, AttributedFieldApplicability, FieldApplicabilityStatus, FieldRequirement,
+    ObservationFieldApplicability, PageGroupApplicability, PositionFieldApplicability,
+    ProcessResult, ReconciledPositions,
 };
 use uniclaviger_data::positions::{FieldCatalog, FieldContract, PendingVerification, SourceMap};
 use uniclaviger_data::shapes::*;
@@ -168,16 +170,10 @@ fn group_for_kind(kind: EquityKind) -> PageGroup {
     }
 }
 
-/// Display group for a portfolio section read from the embedded source map.
-fn group_for_section(section: PortfolioSection, map: &SourceMap) -> PageGroup {
-    if let Some(entry) = map
-        .sections
-        .iter()
-        .find(|entry| entry.portfolio_section == section.as_str())
-        && let Some(group) = page_group_from_str(&entry.page_group)
-    {
-        return group;
-    }
+/// Default display group for a portfolio section. The embedded source map
+/// supplies the same mapping for full reconciliation; the query projection
+/// without a source map consumes this single mapping owner too.
+fn default_group_for_section(section: PortfolioSection) -> PageGroup {
     match section {
         PortfolioSection::Lending => PageGroup::Borrowing,
         PortfolioSection::Multiply => PageGroup::Multiply,
@@ -188,6 +184,19 @@ fn group_for_section(section: PortfolioSection, map: &SourceMap) -> PageGroup {
         PortfolioSection::Staking => PageGroup::Staking,
         PortfolioSection::WithdrawTickets => PageGroup::WithdrawTickets,
     }
+}
+
+/// Display group for a portfolio section read from the embedded source map.
+fn group_for_section(section: PortfolioSection, map: &SourceMap) -> PageGroup {
+    if let Some(entry) = map
+        .sections
+        .iter()
+        .find(|entry| entry.portfolio_section == section.as_str())
+        && let Some(group) = page_group_from_str(&entry.page_group)
+    {
+        return group;
+    }
+    default_group_for_section(section)
 }
 
 /// Stable display label for a page group.
@@ -528,16 +537,177 @@ fn attribute_query_dataset(dataset: &Dataset, field_catalog: &FieldCatalog) -> A
     }
     conflicts.sort_by_key(query_conflict_sort_key);
     conflicts.dedup_by(|a, b| query_conflict_sort_key(a) == query_conflict_sort_key(b));
+    let field_applicability = query_field_applicability(
+        &observations,
+        &conflicts,
+        &normalized.issues,
+        &foreign_issues,
+        &dataset.sections,
+        field_catalog,
+    );
     AttributedDataset {
         target: dataset.target.clone(),
         observations,
         conflicts,
         issues: normalized.issues,
         foreign_issues,
+        field_applicability,
         sections: dataset.sections.clone(),
         accounts: dataset.accounts.clone(),
         slot_range: dataset.slot_range,
         observed_at: dataset.observed_at,
+    }
+}
+
+/// Named query-projection display-group applicability. The full pipeline reads
+/// the source map through `group_for_section`; the query projection receives
+/// only the field catalog and uses the same default mapping without a second
+/// display-group rule.
+const PAGE_GROUPS: [PageGroup; 9] = [
+    PageGroup::Borrowing,
+    PageGroup::Multiply,
+    PageGroup::Leverage,
+    PageGroup::Earn,
+    PageGroup::PrivateCredit,
+    PageGroup::Liquidity,
+    PageGroup::Staking,
+    PageGroup::WithdrawTickets,
+    PageGroup::Supplemental,
+];
+
+/// Checked failure codes that break a position group count. Kept once in the
+/// reconcile owner and shared with the full pipeline and the query projection.
+const GROUP_BREAKING_ISSUE_CODES: &[IssueCode] = &[
+    IssueCode::MissingSection,
+    IssueCode::IndexedFalseUnproven,
+    IssueCode::AppliedSlotUnknown,
+    IssueCode::SyncLag,
+    IssueCode::StreamHeld,
+    IssueCode::PaginationInterrupted,
+    IssueCode::DecodeFailure,
+    IssueCode::OwnerMismatch,
+    IssueCode::LayoutUnsupported,
+    IssueCode::MissingConverter,
+    IssueCode::InterestRegression,
+    IssueCode::Overflow,
+    IssueCode::MissingUniqueKey,
+    IssueCode::UnsupportedNetwork,
+    IssueCode::Timeout,
+    IssueCode::LimitReached,
+    IssueCode::DuplicateCursor,
+    IssueCode::SourceRejected,
+    IssueCode::SourceFailed,
+];
+
+/// Account identifiers that apply to a position key in the query projection.
+/// This preserves the query-specific account applicability (a withdraw ticket
+/// maps only its ticket account) distinct from the full reconciliation
+/// projection which also resolves linked reserve/vault accounts.
+/// Query-projection product applicability: an unknown kind or unknown-product
+/// subject must stay visible as an unrecognized product gap.
+fn query_unknown_product(key: &PositionKey) -> bool {
+    key.kind == EquityKind::Unknown || matches!(key.subject, PositionSubject::UnknownProduct(_))
+}
+
+fn query_position_accounts(key: &PositionKey) -> Vec<AccountId> {
+    match &key.subject {
+        PositionSubject::Obligation(locator) => vec![locator.obligation.clone()],
+        PositionSubject::Vault(locator) => vec![locator.vault.clone()],
+        PositionSubject::Strategy(locator) => vec![locator.strategy.clone()],
+        PositionSubject::Stake(locator) => vec![locator.farm.clone()],
+        PositionSubject::WithdrawTicket(locator) => vec![locator.ticket.clone()],
+        PositionSubject::UnknownProduct(locator) => vec![locator.product_id.clone()],
+    }
+}
+
+/// Answer field, product/account and display-group applicability for one
+/// attributed query dataset. This is the single applicability owner for the
+/// query projection: catalog observation field statuses, per-key display
+/// group plus applicable fields/accounts, per-group section membership and
+/// group-breaking issue codes. Report gaps stay with the sealing owner.
+fn query_field_applicability(
+    observations: &[Observation],
+    conflicts: &[ConflictingObservation],
+    issues: &[Issue],
+    foreign_issues: &[Issue],
+    sections: &[SectionEvidence],
+    catalog: &FieldCatalog,
+) -> AttributedFieldApplicability {
+    let mut keys: BTreeSet<PositionKey> = BTreeSet::new();
+    let mut fields_by_key: BTreeMap<PositionKey, BTreeSet<FieldId>> = BTreeMap::new();
+    for observation in observations {
+        keys.insert(observation.key.clone());
+        fields_by_key
+            .entry(observation.key.clone())
+            .or_default()
+            .insert(observation.field.clone());
+    }
+    for conflict in conflicts {
+        keys.insert(conflict.key.clone());
+        keys.insert(conflict.first.key.clone());
+        keys.insert(conflict.second.key.clone());
+    }
+    for issue in issues
+        .iter()
+        .chain(foreign_issues.iter())
+        .chain(sections.iter().filter_map(|section| section.issue.as_ref()))
+    {
+        for affected in &issue.affected {
+            if let AffectedItem::Position(key) = affected {
+                keys.insert(key.clone());
+            }
+        }
+    }
+
+    let observation_fields = observations
+        .iter()
+        .map(|observation| ObservationFieldApplicability {
+            key: observation.key.clone(),
+            field: observation.field.clone(),
+            status: field_applicability_status(catalog, &observation.field),
+        })
+        .collect();
+    let positions = keys
+        .into_iter()
+        .map(|key| {
+            let fields = fields_by_key
+                .get(&key)
+                .map(|fields| fields.iter().cloned().collect())
+                .unwrap_or_default();
+            let accounts = query_position_accounts(&key);
+            let group = group_for_key(&key);
+            let unknown_product = query_unknown_product(&key);
+            PositionFieldApplicability {
+                group,
+                key,
+                fields,
+                accounts,
+                unknown_product,
+            }
+        })
+        .collect();
+    let groups = PAGE_GROUPS
+        .iter()
+        .copied()
+        .map(|group| {
+            let sections = PortfolioSection::ALL
+                .iter()
+                .copied()
+                .filter(|section| default_group_for_section(*section) == group)
+                .collect();
+            PageGroupApplicability {
+                group,
+                label: group_label(group).to_string(),
+                sections,
+                obligation: obligation_group(group),
+            }
+        })
+        .collect();
+    AttributedFieldApplicability {
+        observation_fields,
+        positions,
+        groups,
+        group_breaking_issue_codes: GROUP_BREAKING_ISSUE_CODES.to_vec(),
     }
 }
 
@@ -717,28 +887,7 @@ fn obligation_group(group: PageGroup) -> bool {
 }
 
 fn breaks_group_count(code: IssueCode) -> bool {
-    matches!(
-        code,
-        IssueCode::MissingSection
-            | IssueCode::IndexedFalseUnproven
-            | IssueCode::AppliedSlotUnknown
-            | IssueCode::SyncLag
-            | IssueCode::StreamHeld
-            | IssueCode::PaginationInterrupted
-            | IssueCode::DecodeFailure
-            | IssueCode::OwnerMismatch
-            | IssueCode::LayoutUnsupported
-            | IssueCode::MissingConverter
-            | IssueCode::InterestRegression
-            | IssueCode::Overflow
-            | IssueCode::MissingUniqueKey
-            | IssueCode::UnsupportedNetwork
-            | IssueCode::Timeout
-            | IssueCode::LimitReached
-            | IssueCode::DuplicateCursor
-            | IssueCode::SourceRejected
-            | IssueCode::SourceFailed
-    )
+    GROUP_BREAKING_ISSUE_CODES.contains(&code)
 }
 
 fn issue_applies_to_key(
@@ -784,12 +933,9 @@ fn validate_observation_against_catalog(
             issues.push(unmapped_field_issue(&observation.field, &observation.key));
         }
         Some(contract) => {
-            if contract.verification.status == "pending"
-                || catalog_pending(catalog, &contract.id).is_some()
+            if let FieldApplicabilityStatus::Pending { reason } =
+                field_applicability_status(catalog, &observation.field)
             {
-                let reason = catalog_pending(catalog, &contract.id)
-                    .map(|pending| pending.reason.clone())
-                    .unwrap_or_else(|| contract.verification.note.clone());
                 issues.push(Issue {
                     code: IssueCode::PendingVerification,
                     affected: affected.clone(),

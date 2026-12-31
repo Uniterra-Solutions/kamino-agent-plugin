@@ -2737,6 +2737,210 @@ fn helper_query_observation_sort_key(
 }
 
 #[test]
+fn query_projection_answers_field_and_group_applicability_separately_from_gaps() {
+    use uniclaviger_data::contracts::FieldApplicabilityStatus;
+
+    let wallet_a = address(WALLET_A);
+    let target = target_for(&wallet_a, Network::MainnetBeta);
+    let lending = obligation_key(&wallet_a, EquityKind::Lending, "market-1", "obligation-1");
+    let line = asset_line(
+        Direction::Deposit,
+        "reserve-1",
+        "2UukDWSi4KVjT1uW3gymVHT6fWipU8QmoAW5BfJ6uksK",
+    );
+    let mapped = observation(
+        lending.clone(),
+        Some(line.clone()),
+        "borrowing.deposit_quantity",
+        "10",
+        Unit::TokenAmount(9),
+        SourceOrigin::PortfolioApi,
+        "portfolio:a",
+        100,
+    );
+    let pending = observation(
+        lending.clone(),
+        Some(line.clone()),
+        "earn.total_earned",
+        "1",
+        Unit::TokenAmount(9),
+        SourceOrigin::MetricsApi,
+        "metrics:a",
+        100,
+    );
+    let unmapped = observation(
+        lending.clone(),
+        Some(line.clone()),
+        "borrowing.unmapped_column",
+        "2",
+        Unit::TokenAmount(9),
+        SourceOrigin::PortfolioApi,
+        "portfolio:b",
+        100,
+    );
+    let ticket = PositionKey {
+        network: Network::MainnetBeta,
+        wallet: wallet_a.clone(),
+        kind: EquityKind::WithdrawTicket,
+        subject: PositionSubject::WithdrawTicket(TicketLocator {
+            ticket: AccountId::new("ticket-1"),
+            reserve: Some(AccountId::new("reserve-1")),
+            vault: Some(AccountId::new("vault-1")),
+        }),
+    };
+    let ticket_obs = observation(
+        ticket.clone(),
+        None,
+        "withdraw_ticket.status",
+        "1",
+        Unit::TokenAmount(9),
+        SourceOrigin::PortfolioApi,
+        "portfolio:ticket",
+        100,
+    );
+    let unknown = PositionKey {
+        network: Network::MainnetBeta,
+        wallet: wallet_a.clone(),
+        kind: EquityKind::Unknown,
+        subject: PositionSubject::UnknownProduct(UnknownProductLocator {
+            product_name: "Mystery".to_string(),
+            product_id: AccountId::new("unknown-1"),
+        }),
+    };
+    let unknown_obs = observation(
+        unknown.clone(),
+        None,
+        "borrowing.deposit_quantity",
+        "1",
+        Unit::TokenAmount(9),
+        SourceOrigin::PortfolioApi,
+        "portfolio:unknown",
+        100,
+    );
+
+    let mut dataset = empty_dataset(target);
+    dataset.observations = vec![mapped, pending.clone(), unmapped, ticket_obs, unknown_obs];
+    dataset.issues = vec![Issue {
+        code: IssueCode::StaleData,
+        affected: vec![AffectedItem::Position(lending.clone())],
+        reason: "stale".to_string(),
+        next_step: "retry".to_string(),
+        retryable: true,
+    }];
+
+    let attributed = super::attribute_query_dataset(&dataset, &field_catalog());
+    assert_eq!(
+        attributed.issues.len(),
+        1,
+        "catalog applicability facts must not be folded into query gap issues: {:?}",
+        attributed.issues
+    );
+    assert!(
+        !attributed
+            .issues
+            .iter()
+            .any(|issue| issue.code == IssueCode::UnmappedField
+                || issue.code == IssueCode::PendingVerification)
+    );
+
+    let status_for = |field: &str| {
+        attributed
+            .field_applicability
+            .observation_fields
+            .iter()
+            .find(|fact| fact.field.as_str() == field)
+            .map(|fact| fact.status.clone())
+            .expect("observation field applicability fact")
+    };
+    assert_eq!(
+        status_for("borrowing.deposit_quantity"),
+        FieldApplicabilityStatus::Mapped
+    );
+    match status_for("earn.total_earned") {
+        FieldApplicabilityStatus::Pending { reason } => {
+            assert!(!reason.trim().is_empty())
+        }
+        other => panic!("pending catalog field must answer Pending, got {other:?}"),
+    }
+    assert_eq!(
+        status_for("borrowing.unmapped_column"),
+        FieldApplicabilityStatus::Unmapped
+    );
+
+    let positions = &attributed.field_applicability.positions;
+    let lending_fact = positions
+        .iter()
+        .find(|fact| fact.key == lending)
+        .expect("lending position applicability");
+    assert_eq!(lending_fact.group, PageGroup::Borrowing);
+    assert!(
+        lending_fact
+            .fields
+            .contains(&FieldId::new("borrowing.deposit_quantity"))
+    );
+    assert!(
+        lending_fact
+            .fields
+            .contains(&FieldId::new("borrowing.unmapped_column"))
+    );
+    assert_eq!(lending_fact.accounts, vec![AccountId::new("obligation-1")]);
+    assert!(!lending_fact.unknown_product);
+
+    let ticket_fact = positions
+        .iter()
+        .find(|fact| fact.key == ticket)
+        .expect("withdraw ticket applicability");
+    assert_eq!(ticket_fact.group, PageGroup::WithdrawTickets);
+    assert_eq!(
+        ticket_fact.accounts,
+        vec![AccountId::new("ticket-1")],
+        "query projection keeps the query-specific withdraw-ticket account applicability"
+    );
+    let unknown_fact = positions
+        .iter()
+        .find(|fact| fact.key == unknown)
+        .expect("unknown product applicability");
+    assert_eq!(unknown_fact.group, PageGroup::Supplemental);
+    assert!(unknown_fact.unknown_product);
+
+    let groups = &attributed.field_applicability.groups;
+    assert_eq!(groups.len(), 9);
+    let borrowing = groups
+        .iter()
+        .find(|fact| fact.group == PageGroup::Borrowing)
+        .expect("borrowing group applicability");
+    assert_eq!(borrowing.label, "Borrowing");
+    assert_eq!(borrowing.sections, vec![PortfolioSection::Lending]);
+    assert!(borrowing.obligation);
+    let supplemental = groups
+        .iter()
+        .find(|fact| fact.group == PageGroup::Supplemental)
+        .expect("supplemental group applicability");
+    assert!(supplemental.sections.is_empty());
+    assert!(!supplemental.obligation);
+    assert!(
+        attributed
+            .field_applicability
+            .group_breaking_issue_codes
+            .contains(&IssueCode::MissingSection)
+    );
+    assert!(
+        !attributed
+            .field_applicability
+            .group_breaking_issue_codes
+            .contains(&IssueCode::UnmappedField)
+    );
+    // The pending observation is still kept on the attributed dataset; query
+    // sealing projects its field applicability status into the existing gap.
+    assert!(
+        attributed
+            .observations
+            .iter()
+            .any(|observation| observation.key == pending.key)
+    );
+}
+
+#[test]
 fn reconcile_attribution_flow_is_closed_and_rejects_illegal_events() {
     use super::reconcile_attribution_flow::{Event, State};
     assert_eq!(

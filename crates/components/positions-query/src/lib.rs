@@ -1,5 +1,6 @@
 //! Positions query component: FreezeTarget target machine, query task state
-//! machine, coverage reduction, report sealing and the host-facing sessions.
+//! machine, consumption of reconcile-owned field applicability, coverage
+//! reduction, report sealing and the host-facing sessions.
 //!
 //! The outward contract is only the FreezeTarget and query task
 //! machines/sessions and their declared input/answer/outcome types. Sealing,
