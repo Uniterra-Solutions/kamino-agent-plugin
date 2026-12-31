@@ -10,6 +10,8 @@ pub(crate) use position_support::{collateral, fixed, layout, rpc};
 
 #[path = "../src/position_deposit.rs"]
 mod position_deposit;
+#[path = "../../../components/write-transaction/src/position_policy.rs"]
+mod position_policy;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -28,7 +30,10 @@ use position_support::{
     patch_bytes, scope_observations, write_u64,
 };
 use solana_pubkey::Pubkey;
-use uniclaviger_data::shapes::{AccountId, ChainAccount, MintId, Slot, WalletAddress};
+use uniclaviger_data::position::{PositionAction, PositionMode, PositionRequest};
+use uniclaviger_data::shapes::{
+    AccountId, ChainAccount, MintId, Network, Scope, Slot, WalletAddress,
+};
 use uniclaviger_data::write::*;
 
 const PROGRAM: &str = "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
@@ -429,6 +434,38 @@ fn apply_patch(data: &mut [u8], offset: usize, value: u64, width: u64) {
     }
 }
 
+fn admit_plan(
+    plan: DepositPlan,
+    wallet: &str,
+    requested_obligation: Option<&str>,
+    requested_liquidity: u64,
+) -> Result<DepositPlan, WriteErrorCode> {
+    let action =
+        PositionAction::deposit(requested_liquidity).map_err(|_| WriteErrorCode::InvalidAmount)?;
+    let request = PositionRequest::new(
+        Scope::new("default", Network::MainnetBeta),
+        Some(WalletAddress::parse(wallet).unwrap()),
+        plan.market.clone(),
+        requested_obligation.map(AccountId::new),
+        plan.reserve.clone(),
+        action,
+        PositionMode::Simulate,
+    )
+    .map_err(|_| WriteErrorCode::ContractViolation)?;
+    let mut session = position_policy::DepositCollateralSession::new();
+    let outcome = session.advance(position_policy::DepositCollateralInput::Start(
+        position_policy::DepositCollateralStart {
+            request,
+            facts: plan.admission,
+        },
+    ));
+    match outcome.error() {
+        None => Ok(plan),
+        Some(uniclaviger_data::position::PositionError::Write { code }) => Err(code),
+        Some(_) => Err(WriteErrorCode::ContractViolation),
+    }
+}
+
 fn apply_reject(
     common: &Json,
     fixture: &Json,
@@ -504,7 +541,7 @@ fn apply_reject(
                 TestSource::new(accounts.clone()).with_pages([empty_page(slot)]);
             let verified = discover_deposit_position(
                 &mut source_builder,
-                &discovery_request(common, fixture, wallet, None),
+                &discovery_request(common, fixture, wallet.clone(), None),
             )
             .expect("verified create target");
             let mut request = plan_request(fixture, common, 1_000_001, source.clone());
@@ -536,7 +573,10 @@ fn apply_reject(
                 }
                 _ => unreachable!(),
             }
-            plan_deposit(&verified, &request)
+            match plan_deposit(&verified, &request) {
+                Ok(plan) => admit_plan(plan, wallet.as_str(), None, request.requested_liquidity),
+                Err(error) => Err(error),
+            }
         }
         _ => {
             let (mut accounts, mut verified, mut request, target_reserve) =
@@ -623,7 +663,12 @@ fn apply_reject(
                 }
                 other => panic!("unknown reject kind {other}"),
             }
-            plan_deposit(&VerifiedDepositPosition::Existing(verified), &request)
+            let wallet = fixture.get("roles").get("wallet").as_str();
+            let obligation = fixture.get("roles").get("obligation").as_str();
+            match plan_deposit(&VerifiedDepositPosition::Existing(verified), &request) {
+                Ok(plan) => admit_plan(plan, wallet, Some(obligation), request.requested_liquidity),
+                Err(error) => Err(error),
+            }
         }
     }
 }

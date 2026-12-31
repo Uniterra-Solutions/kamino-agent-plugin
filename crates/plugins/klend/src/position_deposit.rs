@@ -18,7 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use solana_pubkey::Pubkey;
-use uniclaviger_data::position::PositionAction;
+use uniclaviger_data::position::{DepositCollateralFacts, PositionAction};
 use uniclaviger_data::shapes::{AccountId, ChainAccount, MintId, Slot, WalletAddress};
 use uniclaviger_data::write::*;
 
@@ -153,6 +153,7 @@ pub(crate) struct DepositPlan {
     pub(crate) rent: Vec<RentEstimate>,
     pub(crate) total_rent_lamports: u64,
     pub(crate) quote: DepositQuote,
+    pub(crate) admission: DepositCollateralFacts,
     pub(crate) requires_ata_creation: bool,
     pub(crate) created_user_metadata: bool,
 }
@@ -480,9 +481,44 @@ struct DepositTerms {
     actual_liquidity: u64,
     source_ata: Pubkey,
     source_balance_before: u64,
+    source_balance_after: u64,
     previous_collateral: u64,
     resulting_collateral: u64,
     previous_debt_sf: u128,
+    asset_market_value_sf: u128,
+    has_existing_obligation: bool,
+    new_collateral_market_value_sf: u128,
+    min_net_value_sf: u128,
+    old_total_bf_debt_sf: u128,
+    old_deposited_value_sf: u128,
+    new_total_deposited_sf: u128,
+}
+
+impl DepositTerms {
+    fn admission_facts(
+        &self,
+        requested_liquidity: u64,
+        creates_new_obligation: bool,
+    ) -> Result<DepositCollateralFacts, WriteErrorCode> {
+        DepositCollateralFacts::new(
+            requested_liquidity,
+            self.actual_liquidity,
+            self.minted_collateral,
+            self.source_balance_before,
+            self.source_balance_after,
+            self.previous_collateral,
+            self.resulting_collateral,
+            self.asset_market_value_sf,
+            self.has_existing_obligation,
+            creates_new_obligation,
+            self.new_collateral_market_value_sf,
+            self.min_net_value_sf,
+            self.old_total_bf_debt_sf,
+            self.old_deposited_value_sf,
+            self.new_total_deposited_sf,
+        )
+        .map_err(|_| code())
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -547,8 +583,16 @@ fn compute_deposit_terms(
         return Err(WriteErrorCode::BoundsExceeded);
     }
 
+    let asset_mv = market_value_sf(actual, reserve.market_price_sf, reserve.mint_decimals)
+        .map_err(|_| WriteErrorCode::AmountOutOfBounds)?;
     let previous_collateral;
     let previous_debt_sf;
+    let has_existing_obligation = obligation.is_some();
+    let mut new_collateral_market_value_sf = 0u128;
+    let mut min_net_value_sf_value = 0u128;
+    let mut old_total_bf_debt_sf = 0u128;
+    let mut old_deposited_value_sf = 0u128;
+    let mut new_total_deposited_sf = 0u128;
     if let Some(obligation) = obligation {
         if obligation.stale {
             return Err(WriteErrorCode::ObligationStale);
@@ -607,34 +651,25 @@ fn compute_deposit_terms(
         {
             return Err(WriteErrorCode::SimulationFailed);
         }
-        let asset_mv = market_value_sf(actual, reserve.market_price_sf, reserve.mint_decimals)
-            .map_err(|_| WriteErrorCode::AmountOutOfBounds)?;
         let existing_deposit = obligation
             .deposits
             .iter()
             .find(|deposit| deposit.reserve == target_address);
         let previous_collateral_mv = existing_deposit.map_or(0, |deposit| deposit.market_value_sf);
-        let new_collateral_mv = previous_collateral_mv
+        new_collateral_market_value_sf = previous_collateral_mv
             .checked_add(asset_mv)
             .ok_or(WriteErrorCode::AmountOutOfBounds)?;
-        let accepted_min = if market.min_net_value_in_obligation_sf == 0 {
+        min_net_value_sf_value = if market.min_net_value_in_obligation_sf == 0 {
             min_net_value_sf()
         } else {
             market.min_net_value_in_obligation_sf
         };
-        if new_collateral_mv > 0 && new_collateral_mv < accepted_min {
-            return Err(WriteErrorCode::NetValueRemainingTooSmall);
-        }
-        let new_total_deposited = obligation
+        old_deposited_value_sf = obligation.deposited_value_sf;
+        old_total_bf_debt_sf = obligation.borrow_factor_adjusted_debt_value_sf;
+        new_total_deposited_sf = obligation
             .deposited_value_sf
             .checked_add(asset_mv)
             .ok_or(WriteErrorCode::AmountOutOfBounds)?;
-        if obligation.deposited_value_sf != 0
-            && obligation.borrow_factor_adjusted_debt_value_sf > 0
-            && new_total_deposited == 0
-        {
-            return Err(WriteErrorCode::WorseLtvBlocked);
-        }
         previous_collateral =
             existing_deposit.map_or(0, |deposit| deposit.deposited_certificate_atoms);
         previous_debt_sf = obligation
@@ -664,18 +699,23 @@ fn compute_deposit_terms(
     if source_mint != *liquidity_mint || source_owner != *wallet_key {
         return Err(WriteErrorCode::SourceTokenAccountMissing);
     }
-    if source_balance < request.requested_liquidity {
-        return Err(WriteErrorCode::InsufficientAmount);
-    }
     let _ = (program_id, market_address, obligation_address);
     Ok(DepositTerms {
         minted_collateral: minted,
         actual_liquidity: actual,
         source_ata,
         source_balance_before: source_balance,
+        source_balance_after: source_balance.saturating_sub(actual),
         previous_collateral,
         resulting_collateral,
         previous_debt_sf,
+        asset_market_value_sf: asset_mv,
+        has_existing_obligation,
+        new_collateral_market_value_sf,
+        min_net_value_sf: min_net_value_sf_value,
+        old_total_bf_debt_sf,
+        old_deposited_value_sf,
+        new_total_deposited_sf,
     })
 }
 
@@ -851,10 +891,7 @@ fn quote_for(
     terms: &DepositTerms,
     reserve: &DecodedReserve,
 ) -> Result<DepositQuote, WriteErrorCode> {
-    let source_balance_after = terms
-        .source_balance_before
-        .checked_sub(terms.actual_liquidity)
-        .ok_or(WriteErrorCode::InsufficientAmount)?;
+    let source_balance_after = terms.source_balance_after;
     Ok(DepositQuote {
         requested_liquidity: request.requested_liquidity,
         actual_liquidity: terms.actual_liquidity,
@@ -922,6 +959,7 @@ pub(crate) fn plan_existing_deposit(
     ensure_plan_size(&instructions, &wallet_key)?;
     let total_rent_lamports = validate_rent(&[], &request.rent)?;
     let quote = quote_for(request, &terms, reserve)?;
+    let admission = terms.admission_facts(request.requested_liquidity, false)?;
     Ok(DepositPlan {
         program_id: account_of(&program_id),
         market: verified.market_address.clone(),
@@ -935,6 +973,7 @@ pub(crate) fn plan_existing_deposit(
         rent: Vec::new(),
         total_rent_lamports,
         quote,
+        admission,
         requires_ata_creation: false,
         created_user_metadata: false,
     })
@@ -993,6 +1032,7 @@ pub(crate) fn plan_existing_deposit_with_refresh(
     ensure_plan_size(&instructions, &wallet_key)?;
     let total_rent_lamports = validate_rent(&[], &request.rent)?;
     let quote = quote_for(request, &terms, reserve)?;
+    let admission = terms.admission_facts(request.requested_liquidity, false)?;
     Ok(DepositPlan {
         program_id: account_of(&program_id),
         market: verified.market_address.clone(),
@@ -1006,6 +1046,7 @@ pub(crate) fn plan_existing_deposit_with_refresh(
         rent: Vec::new(),
         total_rent_lamports,
         quote,
+        admission,
         requires_ata_creation: false,
         created_user_metadata: false,
     })
@@ -1095,6 +1136,7 @@ pub(crate) fn plan_create_deposit(
     validate_instruction_sequence(&instructions)?;
     ensure_plan_size(&instructions, &wallet_key)?;
     let quote = quote_for(request, &terms, reserve)?;
+    let admission = terms.admission_facts(request.requested_liquidity, true)?;
     Ok(DepositPlan {
         program_id: account_of(&program_id),
         market: verified.market_address.clone(),
@@ -1111,6 +1153,7 @@ pub(crate) fn plan_create_deposit(
         rent,
         total_rent_lamports,
         quote,
+        admission,
         requires_ata_creation: false,
         created_user_metadata: verified.create_user_metadata,
     })

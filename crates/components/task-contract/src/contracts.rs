@@ -244,15 +244,6 @@ impl TaskContract for PlanKlendObligationInitTask {
     const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
 }
 
-/// Plans the canonical KLend deposit-collateral transaction.
-pub struct PlanKlendDepositCollateralTask;
-impl TaskContract for PlanKlendDepositCollateralTask {
-    type Input = WriteIntent;
-    type Output = ProcessResult<TransactionPlan>;
-    const KIND: TaskKind = TaskKind::PlanKlendDepositCollateral;
-    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
-}
-
 /// Plans the canonical KLend withdraw-collateral transaction.
 pub struct PlanKlendWithdrawCollateralTask;
 impl TaskContract for PlanKlendWithdrawCollateralTask {

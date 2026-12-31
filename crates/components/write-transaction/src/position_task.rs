@@ -25,8 +25,10 @@ use crate::position_policy::{contract_violation, validate_plan};
 
 pub use crate::position_execution::position_execution_flow;
 pub use crate::position_policy::{
-    PositionExecutionAuthority, PositionPolicyDecision, PositionPolicyEvent, PositionPolicyOutcome,
-    PositionPolicySession, position_policy_flow,
+    DepositCollateralInput, DepositCollateralOutcome, DepositCollateralSession,
+    DepositCollateralStart, DepositIntent, PositionExecutionAuthority, PositionPolicyDecision,
+    PositionPolicyEvent, PositionPolicyOutcome, PositionPolicySession, deposit_collateral_flow,
+    position_policy_flow,
 };
 
 /// Maximum number of pre-signature rebuilds allowed after a blockhash/height
@@ -745,7 +747,7 @@ impl PositionTask {
     /// removes the formal Host bare-plan call path. New callers must use
     /// [`PositionTask::plan_planned`] with the checked usage ceiling.
     pub fn plan_ready(&mut self, plan: PositionPlan) -> Result<PositionTaskStep, PositionError> {
-        self.accept_plan(plan, PositionPlanUsage::ExecuteAllowed)
+        self.accept_plan(plan, PositionPlanUsage::ExecuteAllowed, None)
     }
 
     /// Single checked plan entry: accept the frozen plan together with its
@@ -756,7 +758,11 @@ impl PositionTask {
         &mut self,
         planned: PlannedPosition,
     ) -> Result<PositionTaskStep, PositionError> {
-        self.accept_plan(planned.plan().clone(), planned.usage())
+        self.accept_plan(
+            planned.plan().clone(),
+            planned.usage(),
+            planned.deposit_facts(),
+        )
     }
 
     /// Insert a terminal report for a SimulationOnly deposit. Other operations
@@ -771,10 +777,41 @@ impl PositionTask {
         }
     }
 
+    fn deposit_plan_admission(
+        &self,
+        facts: Option<&uniclaviger_data::position::DepositCollateralFacts>,
+    ) -> Result<(), PositionError> {
+        if !matches!(self.request.action(), PositionAction::Deposit(_)) {
+            return Ok(());
+        }
+        let Some(facts) = facts else {
+            return Err(contract_violation());
+        };
+        let mut session = DepositCollateralSession::new();
+        let outcome = session.advance(DepositCollateralInput::Start(DepositCollateralStart {
+            request: self.request.clone(),
+            facts: *facts,
+        }));
+        match outcome {
+            DepositCollateralOutcome::DepositIntent(_) => Ok(()),
+            other => Err(other.error().unwrap_or_else(contract_violation)),
+        }
+    }
+
+    fn validate_plan_with_deposit_admission(
+        &self,
+        plan: &PositionPlan,
+        facts: Option<&uniclaviger_data::position::DepositCollateralFacts>,
+    ) -> Result<(), PositionError> {
+        self.deposit_plan_admission(facts)?;
+        validate_plan(&self.request, plan)
+    }
+
     fn accept_plan(
         &mut self,
         plan: PositionPlan,
         usage: PositionPlanUsage,
+        deposit_facts: Option<&uniclaviger_data::position::DepositCollateralFacts>,
     ) -> Result<PositionTaskStep, PositionError> {
         self.ensure_active()?;
         if !self.started || self.plan_accepted || self.plan.is_some() {
@@ -785,7 +822,8 @@ impl PositionTask {
                 if self.confirmation != position_confirmation_flow::State::Permitted {
                     return Err(self.record_contract_error());
                 }
-                if let Err(error) = validate_plan(&self.request, &plan) {
+                if let Err(error) = self.validate_plan_with_deposit_admission(&plan, deposit_facts)
+                {
                     self.plan = Some(plan);
                     self.plan_usage = Some(usage);
                     self.advance_confirmation(
@@ -807,7 +845,8 @@ impl PositionTask {
                 {
                     return Err(self.record_contract_error());
                 }
-                if let Err(error) = validate_plan(&self.request, &plan) {
+                if let Err(error) = self.validate_plan_with_deposit_admission(&plan, deposit_facts)
+                {
                     self.plan = Some(plan);
                     self.plan_usage = Some(usage);
                     self.advance_execution(

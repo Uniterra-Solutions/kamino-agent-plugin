@@ -8,6 +8,8 @@ mod fixed;
 mod layout;
 #[path = "../src/observed.rs"]
 mod observed;
+#[path = "../../../components/write-transaction/src/position_policy.rs"]
+mod position_policy;
 #[path = "../src/position_repay.rs"]
 mod position_repay;
 #[path = "../src/rpc.rs"]
@@ -1718,13 +1720,21 @@ fn run_check(base: &Json, vector: &Json) -> Result<(), RiskError> {
             vector.get("new_liquidity_asset_mv_sf").as_u128(),
             vector.get("min_net_value_sf").as_u128(),
         ),
-        "post_deposit" => check_post_deposit_invariants(
+        "post_deposit" => position_policy::check_post_deposit_invariants(
             vector.get("old_total_bf_debt_sf").as_u128(),
             vector.get("old_deposited_value_sf").as_u128(),
             vector.get("new_total_deposited_sf").as_u128(),
             vector.get("new_collateral_asset_mv_sf").as_u128(),
             vector.get("min_net_value_sf").as_u128(),
-        ),
+        )
+        .map_err(|error| match error {
+            position_policy::DepositRiskRejection::NetValueRemainingTooSmall => {
+                RiskError::NetValueRemainingTooSmall
+            }
+            position_policy::DepositRiskRejection::WorseLtvBlocked => RiskError::WorseLtvBlocked,
+            position_policy::DepositRiskRejection::DivisionByZero => RiskError::DivisionByZero,
+            position_policy::DepositRiskRejection::Overflow => RiskError::Overflow,
+        }),
         other => panic!("unknown check kind {other}"),
     }
 }

@@ -206,7 +206,6 @@ fn all_tasks() -> Vec<TaskDescriptor> {
         DiscoverKlendObligationsTask::descriptor(),
         ReadObligationTargetTask::descriptor(),
         PlanKlendObligationInitTask::descriptor(),
-        PlanKlendDepositCollateralTask::descriptor(),
         PlanKlendWithdrawCollateralTask::descriptor(),
         CompileTransactionTask::descriptor(),
         SimulateTransactionTask::descriptor(),
@@ -622,7 +621,7 @@ fn positive_authority_matrix_has_single_exclusive_writers_and_designated_sign_su
         );
         seen.push(task.kind);
     }
-    assert_eq!(seen.len(), 29);
+    assert_eq!(seen.len(), 28);
     assert!(!seen.contains(&TaskKind::CallRpc));
     assert!(!seen.contains(&TaskKind::BindingTask));
     assert!(!seen.contains(&TaskKind::QueryTask));

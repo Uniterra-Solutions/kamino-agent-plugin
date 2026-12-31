@@ -3175,6 +3175,149 @@ impl TryFrom<RawPositionPlan> for PositionPlan {
 }
 
 data! {
+    /// Protocol-computed deposit quantities passed from KLend PlanDeposit to
+    /// the write-transaction DepositCollateral admission. In-memory only; the
+    /// value carries no judgement and is not persisted by `PlannedPosition`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct DepositCollateralFacts {
+        requested_liquidity: u64,
+        actual_liquidity: u64,
+        minted_collateral: u64,
+        source_balance_before: u64,
+        source_balance_after: u64,
+        previous_collateral: u64,
+        resulting_collateral: u64,
+        asset_market_value_sf: u128,
+        has_existing_obligation: bool,
+        creates_new_obligation: bool,
+        new_collateral_market_value_sf: u128,
+        min_net_value_sf: u128,
+        old_total_bf_debt_sf: u128,
+        old_deposited_value_sf: u128,
+        new_total_deposited_sf: u128,
+    }
+}
+
+impl DepositCollateralFacts {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        requested_liquidity: u64,
+        actual_liquidity: u64,
+        minted_collateral: u64,
+        source_balance_before: u64,
+        source_balance_after: u64,
+        previous_collateral: u64,
+        resulting_collateral: u64,
+        asset_market_value_sf: u128,
+        has_existing_obligation: bool,
+        creates_new_obligation: bool,
+        new_collateral_market_value_sf: u128,
+        min_net_value_sf: u128,
+        old_total_bf_debt_sf: u128,
+        old_deposited_value_sf: u128,
+        new_total_deposited_sf: u128,
+    ) -> Result<Self, SafeError> {
+        if actual_liquidity > requested_liquidity {
+            return Err(invalid("actual deposit exceeds requested liquidity"));
+        }
+        if source_balance_after > source_balance_before {
+            return Err(invalid("deposit source balance must not increase"));
+        }
+        let expected_resulting = previous_collateral
+            .checked_add(minted_collateral)
+            .ok_or_else(|| invalid("deposit collateral increment overflows"))?;
+        if resulting_collateral != expected_resulting {
+            return Err(invalid(
+                "resulting collateral must equal previous collateral plus minted collateral",
+            ));
+        }
+        if creates_new_obligation && has_existing_obligation {
+            return Err(invalid(
+                "deposit facts cannot both create and update an existing obligation",
+            ));
+        }
+        Ok(Self {
+            requested_liquidity,
+            actual_liquidity,
+            minted_collateral,
+            source_balance_before,
+            source_balance_after,
+            previous_collateral,
+            resulting_collateral,
+            asset_market_value_sf,
+            has_existing_obligation,
+            creates_new_obligation,
+            new_collateral_market_value_sf,
+            min_net_value_sf,
+            old_total_bf_debt_sf,
+            old_deposited_value_sf,
+            new_total_deposited_sf,
+        })
+    }
+
+    pub fn requested_liquidity(&self) -> u64 {
+        self.requested_liquidity
+    }
+
+    pub fn actual_liquidity(&self) -> u64 {
+        self.actual_liquidity
+    }
+
+    pub fn minted_collateral(&self) -> u64 {
+        self.minted_collateral
+    }
+
+    pub fn source_balance_before(&self) -> u64 {
+        self.source_balance_before
+    }
+
+    pub fn source_balance_after(&self) -> u64 {
+        self.source_balance_after
+    }
+
+    pub fn previous_collateral(&self) -> u64 {
+        self.previous_collateral
+    }
+
+    pub fn resulting_collateral(&self) -> u64 {
+        self.resulting_collateral
+    }
+
+    pub fn asset_market_value_sf(&self) -> u128 {
+        self.asset_market_value_sf
+    }
+
+    pub fn has_existing_obligation(&self) -> bool {
+        self.has_existing_obligation
+    }
+
+    pub fn creates_new_obligation(&self) -> bool {
+        self.creates_new_obligation
+    }
+
+    pub fn new_collateral_market_value_sf(&self) -> u128 {
+        self.new_collateral_market_value_sf
+    }
+
+    pub fn min_net_value_sf(&self) -> u128 {
+        self.min_net_value_sf
+    }
+
+    pub fn old_total_bf_debt_sf(&self) -> u128 {
+        self.old_total_bf_debt_sf
+    }
+
+    pub fn old_deposited_value_sf(&self) -> u128 {
+        self.old_deposited_value_sf
+    }
+
+    pub fn new_total_deposited_sf(&self) -> u128 {
+        self.new_total_deposited_sf
+    }
+}
+
+data! {
     /// Checked planning answer: the existing position plan plus the explicit
     /// per-round usage ceiling. A bare `PositionPlan` never upgrades itself to
     /// an authorized plan; the ceiling must be supplied and cannot be
@@ -3184,12 +3327,30 @@ data! {
     pub struct PlannedPosition {
         plan: PositionPlan,
         usage: PositionPlanUsage,
+        #[serde(skip)]
+        deposit_facts: Option<DepositCollateralFacts>,
     }
 }
 
 impl PlannedPosition {
     pub fn new(plan: PositionPlan, usage: PositionPlanUsage) -> Self {
-        Self { plan, usage }
+        Self {
+            plan,
+            usage,
+            deposit_facts: None,
+        }
+    }
+
+    pub fn with_deposit_facts(
+        plan: PositionPlan,
+        usage: PositionPlanUsage,
+        deposit_facts: DepositCollateralFacts,
+    ) -> Self {
+        Self {
+            plan,
+            usage,
+            deposit_facts: Some(deposit_facts),
+        }
     }
 
     pub fn plan(&self) -> &PositionPlan {
@@ -3198,6 +3359,10 @@ impl PlannedPosition {
 
     pub fn usage(&self) -> PositionPlanUsage {
         self.usage
+    }
+
+    pub fn deposit_facts(&self) -> Option<&DepositCollateralFacts> {
+        self.deposit_facts.as_ref()
     }
 }
 
