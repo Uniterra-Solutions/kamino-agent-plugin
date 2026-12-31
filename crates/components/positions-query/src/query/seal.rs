@@ -1,20 +1,56 @@
-//! Evidence reduction and single emission of the query report.
+//! SealReport operation: single evidence-reduction and report-sealing owner.
 //!
-//! The reduction is a pure function of the frozen target, the collected
-//! evidence, the recorded gaps and the reconcile-owned field/group
-//! applicability answer. It applies the coverage decision table from the
+//! The reduction is a pure judgement of the frozen target, the collected
+//! evidence, the recorded gaps, the required fields still absent after
+//! supplementation and the reconcile-owned field/group applicability answer.
+//! The closed [`seal_report_flow`] machine answers Complete, Partial, Error or
+//! InvalidEvidence once. It applies the coverage decision table from the
 //! architecture: only a complete, proven-empty scope with zero records may
 //! say "no positions"; facts with an unproven necessary item are partial; no
-//! usable fact at all is an error.
+//! usable fact at all is an error; inconsistent reconcile applicability facts
+//! are InvalidEvidence. Coverage, empty-set evidence, gaps and stable affected
+//! ordering live only in this operation.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use uniclaviger_data::contracts::{
     AttributedDataset, EvidenceOutcome, ExternalEvidence, FieldApplicabilityStatus,
-    PageGroupApplicability, PositionFieldApplicability, StopReason,
+    MissingRequiredField, PageGroupApplicability, PositionFieldApplicability, SealRequest,
+    StopReason,
 };
 use uniclaviger_data::positions::JSON_SCHEMA_VERSION;
 use uniclaviger_data::shapes::*;
+
+use crate::results::issue_from_safe_error;
+
+uniclaviger_kernel::machine! {
+    /// SealReport operation machine: Requested + Start runs the private
+    /// coverage, empty-scope, gap and stable-ordering judgement and answers
+    /// Complete, Partial, Error or InvalidEvidence. Every other cell is an
+    /// explicit reject returning `None` with no self-loop.
+    pub seal_report_flow {
+        initial: Requested;
+        states { Requested, Reducing }
+        terminal { Complete, Partial, Error, InvalidEvidence }
+        events { Start, SealedComplete, SealedPartial, SealedError, EvidenceRejected }
+        open {}
+        transitions {
+            Requested {
+                Start => Reducing,
+            }
+            Reducing {
+                SealedComplete => Complete,
+                SealedPartial => Partial,
+                SealedError => Error,
+                EvidenceRejected => InvalidEvidence,
+            }
+        }
+        reject {
+            Requested { SealedComplete, SealedPartial, SealedError, EvidenceRejected }
+            Reducing { Start }
+        }
+    }
+}
 
 /// Summary of the coverage decision for one dataset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,42 +64,179 @@ pub(crate) struct CoverageAssessment {
     pub(crate) completeness: Completeness,
 }
 
-/// Decide the report status from a dataset without consuming the caller's
-/// evidence. The returned report is deterministic for equal input.
-pub(crate) fn seal_dataset(binding: &Binding, dataset: &AttributedDataset) -> Report {
-    reduce(binding, dataset).report
+/// Values the Host injects when starting one SealReport task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SealReportStart {
+    pub request: SealRequest,
 }
 
-/// Return only the coverage decision for a dataset.
-pub(crate) fn assess_dataset(dataset: &AttributedDataset) -> CoverageAssessment {
-    let reduction = reduce(&Binding::unbound(Revision::INITIAL), dataset);
-    CoverageAssessment {
-        usable_facts: reduction.usable_facts,
-        proven_empty_scope: reduction.proven_empty_scope,
-        completeness: reduction.report.status,
+/// One declared input event handed to the SealReport task machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SealReportInput {
+    Start(SealReportStart),
+}
+
+/// Declared terminal answer returned to the Host after a SealReport input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SealReportOutcome {
+    Complete(Report),
+    Partial(Report),
+    Error(Report),
+    InvalidEvidence(SafeError),
+    Failed(SafeError),
+}
+
+/// Error-report facts handed internally by the query task when it stops
+/// before evidence sealing. The error report itself is still produced only by
+/// the SealReport operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SealErrorStart {
+    pub(crate) binding: Binding,
+    pub(crate) scope: Option<Scope>,
+    pub(crate) target: Option<QueryTarget>,
+    pub(crate) observed_at: Timestamp,
+    pub(crate) page_version: PageVersion,
+    pub(crate) error: SafeError,
+    pub(crate) next_step: String,
+}
+
+/// Stateful SealReport task machine owned by the component layer. It has no
+/// permit and reads/writes nothing; the caller injects the attributed evidence
+/// dataset and receives one typed terminal answer.
+#[derive(Debug, Clone)]
+pub struct SealReportSession {
+    state: seal_report_flow::State,
+}
+
+impl SealReportSession {
+    pub fn new() -> Self {
+        Self {
+            state: seal_report_flow::State::Requested,
+        }
+    }
+
+    /// Advance the SealReport task with one declared input and return its
+    /// typed terminal answer.
+    pub fn advance(&mut self, input: SealReportInput) -> SealReportOutcome {
+        let SealReportInput::Start(start) = input;
+        let Some(reducing) = self.state.step(seal_report_flow::Event::Start) else {
+            return SealReportOutcome::Failed(contract_violation(
+                "seal report task can only start once from Requested",
+            ));
+        };
+        self.state = reducing;
+        match reduce(
+            &start.request.binding,
+            &start.request.dataset,
+            &start.request.missing_fields,
+        ) {
+            Ok(reduction) => self.finish_report(reduction.report),
+            Err(error) => {
+                self.state = self
+                    .state
+                    .step(seal_report_flow::Event::EvidenceRejected)
+                    .expect("seal_report_flow declares evidence rejection");
+                SealReportOutcome::InvalidEvidence(error)
+            }
+        }
+    }
+
+    /// Seal one query error report through the same closed SealReport machine.
+    /// Error reports therefore have the same single owner as evidence reports.
+    pub(crate) fn seal_error(&mut self, start: SealErrorStart) -> SealReportOutcome {
+        let Some(reducing) = self.state.step(seal_report_flow::Event::Start) else {
+            return SealReportOutcome::Failed(contract_violation(
+                "seal report task can only start once from Requested",
+            ));
+        };
+        self.state = reducing;
+        let report = error_report(start);
+        self.finish_report(report)
+    }
+
+    /// Return only the coverage decision for a dataset without emitting a
+    /// report; used by the query owner to stop field supplement planning when
+    /// no usable fact exists.
+    pub(crate) fn assess(dataset: &AttributedDataset) -> CoverageAssessment {
+        match reduce(&Binding::unbound(Revision::INITIAL), dataset, &[]) {
+            Ok(reduction) => CoverageAssessment {
+                usable_facts: reduction.usable_facts,
+                proven_empty_scope: reduction.proven_empty_scope,
+                completeness: reduction.report.status,
+            },
+            Err(_) => CoverageAssessment {
+                usable_facts: false,
+                proven_empty_scope: false,
+                completeness: Completeness::Error,
+            },
+        }
+    }
+
+    fn finish_report(&mut self, report: Report) -> SealReportOutcome {
+        let event = match report.status {
+            Completeness::Complete => seal_report_flow::Event::SealedComplete,
+            Completeness::Partial => seal_report_flow::Event::SealedPartial,
+            Completeness::Error => seal_report_flow::Event::SealedError,
+        };
+        self.state = self
+            .state
+            .step(event)
+            .expect("seal_report_flow declares the reduction outcome cell");
+        match report.status {
+            Completeness::Complete => SealReportOutcome::Complete(report),
+            Completeness::Partial => SealReportOutcome::Partial(report),
+            Completeness::Error => SealReportOutcome::Error(report),
+        }
     }
 }
 
-/// Only a complete report with zero records and no unresolved gaps may say
-/// the wallet has no positions.
-#[cfg(test)]
-pub(crate) fn may_claim_no_positions(report: &Report) -> bool {
-    report.status == Completeness::Complete
-        && report.positions.is_empty()
-        && report.groups.is_empty()
-        && report.issues.is_empty()
-        && report.coverage.conflicts.is_empty()
+impl Default for SealReportSession {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
-/// Whether the report carries at least one retryable gap.
-#[cfg(test)]
-pub(crate) fn requires_retry(report: &Report) -> bool {
-    report.issues.iter().any(|issue| issue.retryable)
+fn contract_violation(message: &str) -> SafeError {
+    SafeError::new(SafeErrorCode::ContractViolation, message.to_string())
+}
+
+fn evidence_error(message: &str) -> SafeError {
+    SafeError::new(SafeErrorCode::ContractViolation, message.to_string())
+}
+
+fn error_report(start: SealErrorStart) -> Report {
+    let mut issue = issue_from_safe_error(&start.error);
+    if !start.next_step.is_empty() {
+        issue.next_step = start.next_step;
+    }
+    let requires_retry = issue.retryable;
+    Report {
+        schema_version: FormatVersion::new(JSON_SCHEMA_VERSION),
+        command: CommandKind::Query,
+        binding: start.binding,
+        scope: start.scope,
+        target: start.target,
+        observed_at: start.observed_at,
+        slot_range: None,
+        scope_version: start.page_version,
+        status: Completeness::Error,
+        proven_empty_scope: false,
+        requires_retry,
+        coverage: Coverage {
+            sections: Vec::new(),
+            accounts: Vec::new(),
+            conflicts: Vec::new(),
+            slot_range: None,
+        },
+        groups: Vec::new(),
+        positions: Vec::new(),
+        issues: vec![issue],
+    }
 }
 
 /// Build a gap for a terminal external evidence outcome when the source did
 /// not already provide a more specific issue.
-pub(crate) fn issue_for_evidence_outcome(
+pub(super) fn issue_for_evidence_outcome(
     evidence: &ExternalEvidence,
     subject_key: Option<&PositionKey>,
 ) -> Option<Issue> {
@@ -72,8 +245,6 @@ pub(crate) fn issue_for_evidence_outcome(
         .iter()
         .filter_map(|scope| scope.section.map(AffectedItem::Section))
         .collect();
-    affected.sort_by_key(issue_affected_sort_key);
-    affected.dedup();
     if affected.is_empty() {
         affected.push(match subject_key {
             Some(key) => AffectedItem::Position(key.clone()),
@@ -181,7 +352,7 @@ pub(crate) fn issue_for_evidence_outcome(
 
 /// Map a missing observation reason to a gap. `NotApplicable` is not a gap:
 /// it is the proven statement that the source does not define the field.
-pub(crate) fn issue_for_missing_value(
+pub(super) fn issue_for_missing_value(
     key: &PositionKey,
     field: &FieldId,
     value: &ObservationValue,
@@ -278,7 +449,7 @@ pub(crate) fn issue_for_missing_value(
     }
 }
 
-pub(crate) fn push_issue(issues: &mut Vec<Issue>, mut candidate: Issue) {
+pub(super) fn push_issue(issues: &mut Vec<Issue>, mut candidate: Issue) {
     candidate.affected.sort_by_key(issue_affected_sort_key);
     candidate.affected.dedup();
     if let Some(existing) = issues.iter_mut().find(|issue| {
@@ -306,9 +477,9 @@ pub(crate) fn push_issue(issues: &mut Vec<Issue>, mut candidate: Issue) {
     issues.push(candidate);
 }
 
-// I12 pending owner: issue affected/position subject key normalization and
-// seal-generated issue normalization remain with the sealing/report owner
-// until I12; reconcile owns merge, key normalization and field applicability.
+// SealReport owns the single issue affected-item stable ordering and
+// deduplication rule; reconcile owns merge, key normalization and field
+// applicability.
 fn issue_affected_sort_key(item: &AffectedItem) -> (u8, String) {
     match item {
         AffectedItem::All => (0, String::new()),
@@ -331,7 +502,7 @@ fn position_subject_sort_key(subject: &PositionSubject) -> String {
     format!("{subject:?}")
 }
 
-pub(crate) fn combine_slot_ranges(
+pub(super) fn combine_slot_ranges(
     current: Option<SlotRange>,
     slots: impl IntoIterator<Item = Option<Slot>>,
 ) -> Option<SlotRange> {
@@ -354,7 +525,7 @@ pub(crate) fn combine_slot_ranges(
     }
 }
 
-pub(crate) fn combine_slot_range_with_range(
+pub(super) fn combine_slot_range_with_range(
     current: Option<SlotRange>,
     other: Option<SlotRange>,
 ) -> Option<SlotRange> {
@@ -370,15 +541,68 @@ struct Reduction {
     proven_empty_scope: bool,
 }
 
-fn reduce(binding: &Binding, dataset: &AttributedDataset) -> Reduction {
+fn require_position_fact<'a>(
+    dataset: &'a AttributedDataset,
+    key: &PositionKey,
+) -> Result<&'a PositionFieldApplicability, SafeError> {
+    dataset
+        .field_applicability
+        .positions
+        .iter()
+        .find(|fact| fact.key == *key)
+        .ok_or_else(|| {
+            evidence_error(
+                "reconcile evidence is missing product applicability for a reported position key",
+            )
+        })
+}
+
+fn validate_evidence(dataset: &AttributedDataset) -> Result<(), SafeError> {
+    for issue in dataset
+        .issues
+        .iter()
+        .chain(dataset.foreign_issues.iter())
+        .chain(
+            dataset
+                .sections
+                .iter()
+                .filter_map(|section| section.issue.as_ref()),
+        )
+    {
+        for affected in &issue.affected {
+            if let AffectedItem::Position(key) = affected {
+                require_position_fact(dataset, key)?;
+            }
+        }
+    }
+    for conflict in &dataset.conflicts {
+        require_position_fact(dataset, &conflict.key)?;
+    }
+    Ok(())
+}
+
+fn reduce(
+    binding: &Binding,
+    dataset: &AttributedDataset,
+    missing_fields: &[MissingRequiredField],
+) -> Result<Reduction, SafeError> {
+    validate_evidence(dataset)?;
     let target = &dataset.target;
-    // I12 pending owner: incoming issue affected-key/order normalization is
-    // still applied here because the issue key normalization stays with the
-    // sealing/issue owner until I12; reconcile only rekeys incoming issue
-    // positions and answers field/group applicability.
+    // SealReport owns the single issue affected-key/order normalization and
+    // gap merging path; reconcile only rekeys incoming issue positions and
+    // answers field/group applicability.
     let mut issues: Vec<Issue> = Vec::new();
     for issue in &dataset.issues {
         push_issue(&mut issues, issue.clone());
+    }
+    for missing in missing_fields {
+        if let Some(issue) = issue_for_missing_value(
+            &missing.key,
+            &missing.field,
+            &ObservationValue::Missing(MissingReason::FieldAbsent),
+        ) {
+            push_issue(&mut issues, issue);
+        }
     }
 
     let global_outage = dataset.issues.iter().any(|issue| {
@@ -686,7 +910,11 @@ fn reduce(binding: &Binding, dataset: &AttributedDataset) -> Reduction {
             .iter()
             .find(|fact| fact.key == observation.key && fact.field == observation.field)
             .map(|fact| &fact.status)
-            .expect("reconcile answers field applicability for every attributed observation field");
+            .ok_or_else(|| {
+                evidence_error(
+                    "reconcile evidence is missing observation field applicability for a reported observation",
+                )
+            })?;
         match field_status {
             FieldApplicabilityStatus::Unmapped => push_issue(
                 &mut issues,
@@ -722,12 +950,7 @@ fn reduce(binding: &Binding, dataset: &AttributedDataset) -> Reduction {
             ),
             FieldApplicabilityStatus::Mapped => {}
         }
-        let position_fact = dataset
-            .field_applicability
-            .positions
-            .iter()
-            .find(|fact| fact.key == observation.key)
-            .expect("reconcile answers product applicability for every attributed position key");
+        let position_fact = require_position_fact(dataset, &observation.key)?;
         if position_fact.unknown_product {
             push_issue(
                 &mut issues,
@@ -823,8 +1046,9 @@ fn reduce(binding: &Binding, dataset: &AttributedDataset) -> Reduction {
     let (positions, groups) = if completeness == Completeness::Error {
         (Vec::new(), Vec::new())
     } else {
-        build_positions(dataset, &attributed_observations, &issues)
+        build_positions(dataset, &attributed_observations, &issues)?
     };
+    let requires_retry = issues.iter().any(|issue| issue.retryable);
 
     let report = Report {
         schema_version: FormatVersion::new(JSON_SCHEMA_VERSION),
@@ -836,17 +1060,19 @@ fn reduce(binding: &Binding, dataset: &AttributedDataset) -> Reduction {
         slot_range,
         scope_version: dataset.target.page_version.clone(),
         status: completeness,
+        proven_empty_scope,
+        requires_retry,
         coverage,
         groups,
         positions,
         issues,
     };
 
-    Reduction {
+    Ok(Reduction {
         report,
         usable_facts,
         proven_empty_scope,
-    }
+    })
 }
 
 /// Evaluate group-count coverage using the reconcile-owned display-group
@@ -856,9 +1082,9 @@ fn group_is_complete(
     group: &PageGroupApplicability,
     dataset: &AttributedDataset,
     issues: &[Issue],
-) -> bool {
+) -> Result<bool, SafeError> {
     if group.sections.is_empty() {
-        return false;
+        return Ok(false);
     }
     for section in &group.sections {
         let mut found = false;
@@ -874,11 +1100,11 @@ fn group_is_complete(
                 || evidence.applied_slot.is_none()
                 || evidence.issue.is_some()
             {
-                return false;
+                return Ok(false);
             }
         }
         if !found {
-            return false;
+            return Ok(false);
         }
     }
     for issue in issues {
@@ -891,33 +1117,29 @@ fn group_is_complete(
         }
         for affected in &issue.affected {
             match affected {
-                AffectedItem::All => return false,
-                AffectedItem::Section(section) if group.sections.contains(section) => return false,
-                AffectedItem::Account(_) if group.obligation => return false,
+                AffectedItem::All => return Ok(false),
+                AffectedItem::Section(section) if group.sections.contains(section) => {
+                    return Ok(false);
+                }
+                AffectedItem::Account(_) if group.obligation => return Ok(false),
                 AffectedItem::Position(key) => {
-                    let position_group = dataset
-                        .field_applicability
-                        .positions
-                        .iter()
-                        .find(|fact| fact.key == *key)
-                        .map(|fact| fact.group)
-                        .expect("reconcile answers display-group applicability for every affected position key");
+                    let position_group = require_position_fact(dataset, key)?.group;
                     if position_group == group.group {
-                        return false;
+                        return Ok(false);
                     }
                 }
                 _ => {}
             }
         }
     }
-    true
+    Ok(true)
 }
 
 fn build_positions(
     dataset: &AttributedDataset,
     observations: &[Observation],
     issues: &[Issue],
-) -> (Vec<PositionRecord>, Vec<PositionGroup>) {
+) -> Result<(Vec<PositionRecord>, Vec<PositionGroup>), SafeError> {
     let mut by_key: BTreeMap<PositionKey, Vec<Observation>> = BTreeMap::new();
     for observation in observations {
         by_key
@@ -928,12 +1150,7 @@ fn build_positions(
 
     let mut records = Vec::with_capacity(by_key.len());
     for (key, observations) in by_key {
-        let applicability = dataset
-            .field_applicability
-            .positions
-            .iter()
-            .find(|fact| fact.key == key)
-            .expect("reconcile answers field applicability for every attributed position key");
+        let applicability = require_position_fact(dataset, &key)?;
         let record_issues = issues
             .iter()
             .filter(|issue| issue_applies_to_position(issue, &key, applicability))
@@ -955,26 +1172,26 @@ fn build_positions(
             .or_default()
             .push(record.clone());
     }
-    let groups = by_group
-        .into_iter()
-        .map(|(group, records)| {
-            let applicability = dataset
-                .field_applicability
-                .groups
-                .iter()
-                .find(|fact| fact.group == group)
-                .expect("reconcile answers applicability for every display group");
-            let complete = group_is_complete(applicability, dataset, issues);
-            PositionGroup {
-                group,
-                label: applicability.label.clone(),
-                position_count: complete.then_some(records.len() as u64),
-                records,
-            }
-        })
-        .collect();
+    let mut groups = Vec::with_capacity(by_group.len());
+    for (group, records) in by_group {
+        let applicability = dataset
+            .field_applicability
+            .groups
+            .iter()
+            .find(|fact| fact.group == group)
+            .ok_or_else(|| {
+                evidence_error("reconcile evidence is missing display-group applicability")
+            })?;
+        let complete = group_is_complete(applicability, dataset, issues)?;
+        groups.push(PositionGroup {
+            group,
+            label: applicability.label.clone(),
+            position_count: complete.then_some(records.len() as u64),
+            records,
+        });
+    }
 
-    (records, groups)
+    Ok((records, groups))
 }
 
 /// Project one issue's affected items through the reconcile-owned per-position

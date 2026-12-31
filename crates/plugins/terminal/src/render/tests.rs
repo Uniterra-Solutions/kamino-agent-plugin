@@ -106,6 +106,8 @@ fn base_report(status: Completeness) -> Report {
         slot_range: Some(SlotRange::new(Some(Slot(1000)), Some(Slot(1001)))),
         scope_version: PageVersion::new(PAGE_VERSION),
         status,
+        proven_empty_scope: status == Completeness::Complete,
+        requires_retry: false,
         coverage: Coverage {
             sections: Vec::new(),
             accounts: Vec::new(),
@@ -802,6 +804,30 @@ fn only_complete_empty_report_may_say_no_positions_and_partial_or_error_preserve
     assert_eq!(complete_json.get("status").as_str(), "complete");
     assert!(complete_json.get("positions").as_array().is_empty());
     assert!(complete_json.get("issues").as_array().is_empty());
+
+    // Projection trusts only the sealed empty-scope fact: a mutated report
+    // that keeps Complete and empty positions but loses the sealed empty fact
+    // must not claim "no positions" or "verified scope is empty".
+    let mut unsealed_empty = base_report(Completeness::Complete);
+    unsealed_empty.proven_empty_scope = false;
+    let unsealed_text = expect_completed(project_output(OutputRequest {
+        report: unsealed_empty.clone(),
+        mode: OutputMode::Text,
+        read_only_purpose: READ_ONLY_PURPOSE.to_string(),
+    }))
+    .content;
+    assert!(!unsealed_text.contains("no positions found"));
+    assert!(!unsealed_text.contains("the verified scope is empty"));
+    assert!(unsealed_text.contains("0 position record(s) listed"));
+    let unsealed_json = parse_json(
+        &expect_completed(project_output(OutputRequest {
+            report: unsealed_empty,
+            mode: OutputMode::Json,
+            read_only_purpose: READ_ONLY_PURPOSE.to_string(),
+        }))
+        .content,
+    );
+    assert_eq!(unsealed_json.get("status").as_str(), "complete");
 
     // Partial report with a known position keeps the position and warns.
     let mut partial = rich_report();

@@ -1,25 +1,28 @@
-//! Host-facing query task session and FreezeTarget operation machine.
+//! Host-facing query task session, FreezeTarget operation machine and
+//! SealReport operation machine.
 //!
-//! FreezeTarget owns the single target judgement and answers Target / Unbound /
-//! SettingError; the query task machine consumes that already-frozen answer and
-//! owns dispatch draining, reply correlation, sealing and every error-report
-//! classification. The Host only sends listed inputs (start, next, accept
-//! reply, cancel, reject dispatch, observe intruder) and looks up its own host
-//! table from the returned [`QueryTaskOutcome`] class.
+//! FreezeTarget owns the single target judgement; SealReport owns the single
+//! completeness, empty-scope, gap, stable-ordering, InvalidEvidence and error
+//! report sealing judgement; the query task machine consumes those typed
+//! answers and owns dispatch draining and reply correlation. The Host only
+//! sends listed inputs (start, next, accept reply/reconciled/sealed, cancel,
+//! reject dispatch, observe intruder) and looks up its own host table from the
+//! returned [`QueryTaskOutcome`] class.
 
 use std::collections::VecDeque;
 
 pub use crate::query::{
     AccountEvidenceRequirement, FieldSupplementGroup, FieldSupplementRequirement,
     FreezeTargetInput, FreezeTargetOutcome, FreezeTargetSession, FreezeTargetStart, QueryDispatch,
-    QueryPlan, QueryReply, QueryStart, ReplyKind, RequiredField, SectionKind, SectionRequirement,
-    freeze_target_flow, query_flow,
+    QueryPlan, QueryReply, QueryStart, ReplyKind, RequiredField, SealReportInput,
+    SealReportOutcome, SealReportSession, SealReportStart, SectionKind, SectionRequirement,
+    freeze_target_flow, query_flow, seal_report_flow,
 };
-use crate::query::{QuerySession, QueryTerminal, ReplyDisposition, StartOutcome, start_query};
-use crate::results::issue_from_safe_error;
+use crate::query::{
+    QuerySession, QueryTerminal, ReplyDisposition, SealErrorStart, StartOutcome, start_query,
+};
 use uniclaviger_component_task_contract::contracts::{TaskContract, TaskKind, WriteAuthority};
 use uniclaviger_data::contracts::AttributedDataset;
-use uniclaviger_data::positions::JSON_SCHEMA_VERSION;
 use uniclaviger_data::shapes::*;
 
 /// One declared input event handed to the query task machine.
@@ -29,6 +32,7 @@ pub enum QueryTaskInput {
     Next,
     AcceptReply(QueryReply),
     AcceptReconciled(AttributedDataset),
+    AcceptSealed(SealReportOutcome),
     Cancel,
     RejectDispatch(SafeError),
     ObserveIntruder(QueryReply),
@@ -87,6 +91,7 @@ impl QueryTaskSession {
             QueryTaskInput::Next => self.next(),
             QueryTaskInput::AcceptReply(reply) => self.accept_reply(reply),
             QueryTaskInput::AcceptReconciled(attributed) => self.accept_reconciled(attributed),
+            QueryTaskInput::AcceptSealed(outcome) => self.accept_sealed(outcome),
             QueryTaskInput::Cancel => self.cancel(),
             QueryTaskInput::RejectDispatch(error) => self.reject_dispatch(error),
             QueryTaskInput::ObserveIntruder(reply) => {
@@ -326,6 +331,65 @@ impl QueryTaskSession {
         }
     }
 
+    fn accept_sealed(&mut self, outcome: SealReportOutcome) -> QueryTaskOutcome {
+        let Some(session) = self.session.as_mut() else {
+            let error = contract_violation("seal answer arrived before the query task started");
+            let report = self.error_report(
+                Binding::unbound(Revision::INITIAL),
+                None,
+                &error,
+                "discard the mismatched task result and retry",
+            );
+            return QueryTaskOutcome::ReportReady(QueryTaskReport {
+                report,
+                contract_errors: vec![error],
+            });
+        };
+        match session.accept_sealed(outcome) {
+            ReplyDisposition::Accepted => {
+                let new_dispatches = session.take_dispatches();
+                self.pending.extend(new_dispatches);
+                QueryTaskOutcome::ReplyAccepted
+            }
+            ReplyDisposition::RejectedSource(error) => {
+                let target = session.target().clone();
+                let binding = Binding::bound(target.binding_revision, target.wallet.clone());
+                let session_errors = session.contract_errors().to_vec();
+                let report = self.error_report(
+                    binding,
+                    Some(target),
+                    &error,
+                    "discard the mismatched task result and retry",
+                );
+                let mut contract_errors = vec![error];
+                contract_errors.extend(session_errors);
+                QueryTaskOutcome::ReportReady(QueryTaskReport {
+                    report,
+                    contract_errors,
+                })
+            }
+            _ => {
+                let error =
+                    contract_violation("query task result did not match the dispatched contract");
+                let target = session.target().clone();
+                let binding = Binding::bound(target.binding_revision, target.wallet.clone());
+                let session_errors = session.contract_errors().to_vec();
+                let report = self.error_report(
+                    binding,
+                    Some(target),
+                    &error,
+                    "discard the mismatched task result and retry",
+                );
+                let mut contract_errors = vec![error];
+                contract_errors.extend(session_errors);
+                QueryTaskOutcome::ReportReady(QueryTaskReport {
+                    report,
+                    contract_errors,
+                })
+            }
+        }
+    }
+
     fn cancel(&mut self) -> QueryTaskOutcome {
         let Some(session) = self.session.as_mut() else {
             return QueryTaskOutcome::Cancelled {
@@ -375,29 +439,18 @@ impl QueryTaskSession {
         error: &SafeError,
         next_step: &str,
     ) -> Report {
-        let mut issue = issue_from_safe_error(error);
-        if !next_step.is_empty() {
-            issue.next_step = next_step.to_string();
-        }
-        Report {
-            schema_version: FormatVersion::new(JSON_SCHEMA_VERSION),
-            command: CommandKind::Query,
+        let mut session = SealReportSession::new();
+        match session.seal_error(SealErrorStart {
             binding,
             scope: self.scope.clone(),
             target,
             observed_at: self.observed_at,
-            slot_range: None,
-            scope_version: self.page_version.clone(),
-            status: Completeness::Error,
-            coverage: Coverage {
-                sections: Vec::new(),
-                accounts: Vec::new(),
-                conflicts: Vec::new(),
-                slot_range: None,
-            },
-            groups: Vec::new(),
-            positions: Vec::new(),
-            issues: vec![issue],
+            page_version: self.page_version.clone(),
+            error: error.clone(),
+            next_step: next_step.to_string(),
+        }) {
+            SealReportOutcome::Error(report) => report,
+            other => unreachable!("error sealing must answer Error, got {other:?}"),
         }
     }
 }

@@ -13,9 +13,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use crate::query::{
-    assess_dataset, issue_for_evidence_outcome, issue_for_missing_value, seal::push_issue,
-    seal_dataset,
+use crate::query::seal::{
+    SealErrorStart, SealReportInput, SealReportOutcome, SealReportSession, SealReportStart,
+    issue_for_evidence_outcome,
 };
 use crate::query::{freeze_target_flow, query_flow};
 use uniclaviger_data::contracts::*;
@@ -327,6 +327,9 @@ pub enum QueryDispatch {
     /// Permit for the Host-owned ReconcilePositions attribution and
     /// same-account identity answer over the frozen query dataset.
     Reconcile(Dataset),
+    /// Permit for the Host-driven SealReport answer over the attributed
+    /// dataset and frozen binding.
+    Seal(SealRequest),
 }
 
 impl QueryDispatch {
@@ -336,6 +339,7 @@ impl QueryDispatch {
             QueryDispatch::AccountEvidence(requirement) => &requirement.target,
             QueryDispatch::Fields(requirement) => &requirement.target,
             QueryDispatch::Reconcile(dataset) => &dataset.target,
+            QueryDispatch::Seal(request) => &request.dataset.target,
         }
     }
 }
@@ -785,10 +789,11 @@ impl QuerySession {
     }
 
     fn apply_after_collect(&mut self, attributed: AttributedDataset) {
-        let assessment = assess_dataset(&attributed);
+        let assessment = SealReportSession::assess(&attributed);
         if !assessment.usable_facts {
             self.advance(query_flow::Event::NoUsableFacts);
-            let report = self.emit_report(&attributed);
+            let report = self.seal_internal(&attributed, Vec::new());
+            self.reports_emitted += 1;
             let terminal = QueryTerminal::Error(report.clone());
             self.report = Some(report);
             self.terminal = Some(terminal);
@@ -829,7 +834,7 @@ impl QuerySession {
 
         if planned.is_empty() {
             self.advance(query_flow::Event::NoMoreFields);
-            self.seal_and_terminal(&attributed);
+            self.dispatch_seal(attributed, Vec::new());
             return;
         }
 
@@ -851,33 +856,107 @@ impl QuerySession {
         }
     }
 
-    fn apply_before_seal(&mut self, mut attributed: AttributedDataset) {
-        add_missing_required_fields(&mut attributed, &self.plan);
+    fn apply_before_seal(&mut self, attributed: AttributedDataset) {
+        let missing_fields = missing_required_fields(&attributed, &self.plan);
         self.advance(query_flow::Event::FieldsResolved);
-        self.seal_and_terminal(&attributed);
+        self.dispatch_seal(attributed, missing_fields);
     }
 
-    fn seal_and_terminal(&mut self, dataset: &AttributedDataset) {
-        let report = self.emit_report(dataset);
-        let event = match report.status {
-            Completeness::Complete => query_flow::Event::SealedComplete,
-            Completeness::Partial => query_flow::Event::SealedPartial,
-            Completeness::Error => query_flow::Event::SealedError,
+    fn dispatch_seal(
+        &mut self,
+        dataset: AttributedDataset,
+        missing_fields: Vec<MissingRequiredField>,
+    ) {
+        self.pending_dispatches
+            .push_back(QueryDispatch::Seal(SealRequest {
+                binding: self.frozen_binding.clone(),
+                dataset,
+                missing_fields,
+            }));
+    }
+
+    /// Consume the Host-driven SealReport answer. Only the Seal stage accepts
+    /// it; the answer itself is the single source of completeness, empty-set
+    /// evidence, gaps and stable ordering.
+    pub(crate) fn accept_sealed(&mut self, outcome: SealReportOutcome) -> ReplyDisposition {
+        if self.terminal.is_some() {
+            self.record_contract_error(
+                "seal answer arrived after the query reached a terminal state",
+            );
+            return ReplyDisposition::IgnoredTerminal;
+        }
+        if self.stage != query_flow::State::Seal {
+            self.record_contract_error("seal answer has no matching dispatched query task");
+            return ReplyDisposition::IgnoredWrongType;
+        }
+        let (event, report, terminal) = match outcome {
+            SealReportOutcome::Complete(report) => (
+                query_flow::Event::SealedComplete,
+                report.clone(),
+                QueryTerminal::Complete(report),
+            ),
+            SealReportOutcome::Partial(report) => (
+                query_flow::Event::SealedPartial,
+                report.clone(),
+                QueryTerminal::Partial(report),
+            ),
+            SealReportOutcome::Error(report) => (
+                query_flow::Event::SealedError,
+                report.clone(),
+                QueryTerminal::Error(report),
+            ),
+            SealReportOutcome::InvalidEvidence(error) | SealReportOutcome::Failed(error) => {
+                self.record_contract_error(&error.message);
+                return ReplyDisposition::RejectedSource(error);
+            }
         };
         self.advance(event);
-        let terminal = match report.status {
-            Completeness::Complete => QueryTerminal::Complete(report.clone()),
-            Completeness::Partial => QueryTerminal::Partial(report.clone()),
-            Completeness::Error => QueryTerminal::Error(report.clone()),
-        };
+        self.reports_emitted += 1;
         self.report = Some(report);
         self.terminal = Some(terminal);
+        ReplyDisposition::Accepted
     }
 
-    fn emit_report(&mut self, dataset: &AttributedDataset) -> Report {
-        let report = seal_dataset(&self.frozen_binding, dataset);
-        self.reports_emitted += 1;
-        report
+    /// Seal an early no-usable-facts report through the same SealReport
+    /// operation; no Host dispatch is needed because the flow terminates at
+    /// ErrorReport from NoUsableFacts.
+    fn seal_internal(
+        &mut self,
+        dataset: &AttributedDataset,
+        missing_fields: Vec<MissingRequiredField>,
+    ) -> Report {
+        let mut session = SealReportSession::new();
+        match session.advance(SealReportInput::Start(SealReportStart {
+            request: SealRequest {
+                binding: self.frozen_binding.clone(),
+                dataset: dataset.clone(),
+                missing_fields,
+            },
+        })) {
+            SealReportOutcome::Complete(report)
+            | SealReportOutcome::Partial(report)
+            | SealReportOutcome::Error(report) => report,
+            SealReportOutcome::InvalidEvidence(error) | SealReportOutcome::Failed(error) => {
+                self.record_contract_error(&error.message);
+                self.error_seal_report(&error, "discard the mismatched task result and retry")
+            }
+        }
+    }
+
+    fn error_seal_report(&self, error: &SafeError, next_step: &str) -> Report {
+        let mut session = SealReportSession::new();
+        match session.seal_error(SealErrorStart {
+            binding: self.frozen_binding.clone(),
+            scope: Some(self.target.scope.clone()),
+            target: Some(self.target.clone()),
+            observed_at: self.target.read_started_at,
+            page_version: self.target.page_version.clone(),
+            error: error.clone(),
+            next_step: next_step.to_string(),
+        }) {
+            SealReportOutcome::Error(report) => report,
+            other => unreachable!("error sealing must answer Error, got {other:?}"),
+        }
     }
 
     fn collect_dataset(&self) -> Dataset {
@@ -947,16 +1026,14 @@ fn merge_evidence(
         .extend(evidence.observations.iter().cloned());
     dataset.sections.extend(evidence.sections.iter().cloned());
     dataset.accounts.extend(evidence.accounts.iter().cloned());
-    for issue in &evidence.issues {
-        push_issue(&mut dataset.issues, issue.clone());
-    }
+    dataset.issues.extend(evidence.issues.iter().cloned());
     if let Some(issue) = issue_for_evidence_outcome(evidence, subject)
         && !evidence
             .issues
             .iter()
             .any(|existing| existing.code == issue.code)
     {
-        push_issue(&mut dataset.issues, issue);
+        dataset.issues.push(issue);
     }
     dataset.slot_range =
         crate::query::seal::combine_slot_range_with_range(dataset.slot_range, evidence.slot_range);
@@ -1002,9 +1079,12 @@ fn has_known_field(dataset: &AttributedDataset, key: &PositionKey, field: &Field
     })
 }
 
-fn add_missing_required_fields(dataset: &mut AttributedDataset, plan: &QueryPlan) {
-    let keys = attributed_keys(dataset);
-    for key in keys {
+fn missing_required_fields(
+    dataset: &AttributedDataset,
+    plan: &QueryPlan,
+) -> Vec<MissingRequiredField> {
+    let mut missing = Vec::new();
+    for key in attributed_keys(dataset) {
         let requirements = plan.requirements_for(key.kind);
         if requirements.is_empty() {
             continue;
@@ -1019,13 +1099,11 @@ fn add_missing_required_fields(dataset: &mut AttributedDataset, plan: &QueryPlan
             if any_observation || known {
                 continue;
             }
-            if let Some(issue) = issue_for_missing_value(
-                &key,
-                field,
-                &ObservationValue::Missing(MissingReason::FieldAbsent),
-            ) {
-                push_issue(&mut dataset.issues, issue);
-            }
+            missing.push(MissingRequiredField {
+                key: key.clone(),
+                field: field.clone(),
+            });
         }
     }
+    missing
 }

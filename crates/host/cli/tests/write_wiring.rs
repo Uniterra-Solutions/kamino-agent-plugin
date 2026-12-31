@@ -267,6 +267,8 @@ fn read_only_host_route_never_initializes_write_tasks() {
         slot_range: None,
         scope_version: PageVersion::new(PAGE_VERSION),
         status: Completeness::Complete,
+        proven_empty_scope: false,
+        requires_retry: false,
         coverage: Coverage {
             sections: Vec::new(),
             accounts: Vec::new(),

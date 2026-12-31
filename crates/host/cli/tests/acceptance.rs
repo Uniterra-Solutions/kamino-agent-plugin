@@ -17,7 +17,8 @@ use uniclaviger_component_position_reconcile::reconcile::ReconcileTask;
 use uniclaviger_component_positions_query::query_flow;
 use uniclaviger_component_positions_query::query_task::{
     FreezeTargetInput, FreezeTargetOutcome, FreezeTargetSession, FreezeTargetStart, QueryPlan,
-    QueryTaskInput, QueryTaskOutcome, RequiredField, freeze_target_flow,
+    QueryTaskInput, QueryTaskOutcome, RequiredField, SealReportInput, SealReportOutcome,
+    SealReportSession, SealReportStart, freeze_target_flow, seal_report_flow,
 };
 use uniclaviger_component_task_contract::contracts::*;
 use uniclaviger_component_wallet_binding::binding_task::{
@@ -88,18 +89,6 @@ fn read_binding(store: &LocalStore, scope: &Scope) -> Result<Binding, SafeError>
         ProcessResult::Failed(error) => Err(error),
         other => panic!("expected binding read result, got {other:?}"),
     }
-}
-
-fn report_may_claim_empty(report: &Report) -> bool {
-    report.status == Completeness::Complete
-        && report.positions.is_empty()
-        && report.groups.is_empty()
-        && report.issues.is_empty()
-        && report.coverage.conflicts.is_empty()
-}
-
-fn report_requires_retry(report: &Report) -> bool {
-    report.issues.iter().any(|issue| issue.retryable)
 }
 
 fn versions() -> &'static ContractVersions {
@@ -2215,8 +2204,8 @@ fn coverage_distinguishes_complete_empty_partial_error_and_unprovable_scope() {
     let report = outcome.report.unwrap();
     assert_eq!(report.status, Completeness::Complete);
     assert!(report.positions.is_empty());
-    assert!(report_may_claim_empty(&report));
-    assert!(!report_requires_retry(&report));
+    assert!(report.proven_empty_scope);
+    assert!(!report.requires_retry);
     assert!(output.contains("no positions found in the verified scope"));
     assert!(!output.contains("partial"));
     assert!(!output.contains("error"));
@@ -2239,9 +2228,9 @@ fn coverage_distinguishes_complete_empty_partial_error_and_unprovable_scope() {
     );
     let report = outcome.report.unwrap();
     assert_ne!(report.status, Completeness::Complete);
-    assert!(!report_may_claim_empty(&report));
+    assert!(!report.proven_empty_scope);
     assert!(has_issue(&report, IssueCode::SourceFailed));
-    assert!(report_requires_retry(&report));
+    assert!(report.requires_retry);
     assert!(!output.contains("no positions found"));
 
     // Complete non-empty scope lists positions and never claims empty.
@@ -2263,7 +2252,7 @@ fn coverage_distinguishes_complete_empty_partial_error_and_unprovable_scope() {
     let report = outcome.report.unwrap();
     assert_eq!(report.status, Completeness::Complete);
     assert_eq!(report.positions.len(), 1);
-    assert!(!report_may_claim_empty(&report));
+    assert!(!report.proven_empty_scope);
     assert!(output.contains(OBLIGATION_A1));
     assert!(output.contains("10"));
 
@@ -2279,8 +2268,8 @@ fn coverage_distinguishes_complete_empty_partial_error_and_unprovable_scope() {
     assert_eq!(report.status, Completeness::Partial);
     assert_eq!(report.positions.len(), 2, "known positions preserved");
     assert!(has_issue(&report, IssueCode::DecodeFailure));
-    assert!(report_requires_retry(&report));
-    assert!(!report_may_claim_empty(&report));
+    assert!(report.requires_retry);
+    assert!(!report.proven_empty_scope);
     assert!(output.contains("partial"));
     assert!(output.contains("retry"));
     assert!(output.contains("decode_failure"));
@@ -2307,8 +2296,8 @@ fn coverage_distinguishes_complete_empty_partial_error_and_unprovable_scope() {
     assert_eq!(report.positions.len(), 1);
     assert_eq!(record_obligation(&report.positions[0]), Some(OBLIGATION_A1));
     assert!(has_issue(&report, IssueCode::MissingSection));
-    assert!(report_requires_retry(&report));
-    assert!(!report_may_claim_empty(&report));
+    assert!(report.requires_retry);
+    assert!(!report.proven_empty_scope);
     assert!(output.contains("partial"));
     assert!(output.contains("retry"));
     assert!(output.contains("missing_section"));
@@ -2327,9 +2316,9 @@ fn coverage_distinguishes_complete_empty_partial_error_and_unprovable_scope() {
     let report = outcome.report.unwrap();
     assert_eq!(report.status, Completeness::Error);
     assert!(report.positions.is_empty());
-    assert!(!report_may_claim_empty(&report));
+    assert!(!report.proven_empty_scope);
     assert!(has_issue(&report, IssueCode::Timeout));
-    assert!(report_requires_retry(&report));
+    assert!(report.requires_retry);
     assert!(output.contains("error"));
     assert!(output.contains("retry"));
     assert!(output.contains("could not be determined"));
@@ -2361,8 +2350,8 @@ fn coverage_distinguishes_complete_empty_partial_error_and_unprovable_scope() {
     let report = outcome.report.unwrap();
     assert_eq!(report.status, Completeness::Error);
     assert!(has_issue(&report, IssueCode::IndexedFalseUnproven));
-    assert!(!report_may_claim_empty(&report));
-    assert!(report_requires_retry(&report));
+    assert!(!report.proven_empty_scope);
+    assert!(report.requires_retry);
     assert!(output.contains("indexed_false_unproven"));
     assert!(output.contains("retry"));
 
@@ -2399,8 +2388,8 @@ fn coverage_distinguishes_complete_empty_partial_error_and_unprovable_scope() {
     let report = outcome.report.unwrap();
     assert_eq!(report.status, Completeness::Partial);
     assert!(has_issue(&report, IssueCode::StreamHeld));
-    assert!(!report_may_claim_empty(&report));
-    assert!(report_requires_retry(&report));
+    assert!(!report.proven_empty_scope);
+    assert!(report.requires_retry);
     assert!(output.contains("stream_held"));
     assert!(output.contains("retry"));
 }
@@ -2589,7 +2578,7 @@ fn wallet_switch_after_freeze_missing_conversion_stale_and_different_slots() {
     let report = outcome.report.unwrap();
     assert_eq!(report.status, Completeness::Partial);
     assert!(has_issue(&report, IssueCode::MissingConverter));
-    assert!(report_requires_retry(&report));
+    assert!(report.requires_retry);
     let quantity = field_observation(&report, "borrowing.deposit_quantity");
     assert_eq!(
         quantity.value,
@@ -3041,7 +3030,7 @@ fn frontend_field_catalog_and_source_map_cover_page_groups_and_pending_gaps() {
     assert_eq!(outcome.status, HostStatus::Reported);
     let report = outcome.report.unwrap();
     assert_eq!(report.status, Completeness::Partial);
-    assert!(!report_may_claim_empty(&report));
+    assert!(!report.proven_empty_scope);
     let groups: BTreeSet<PageGroup> = report.groups.iter().map(|group| group.group).collect();
     assert_eq!(
         groups,
@@ -4472,6 +4461,191 @@ fn expected_event_sequences_drive_public_declared_machines_and_host_routes() {
         }
     }
 
+    // SealReport is its own closed machine: Requested --Start--> private
+    // coverage/empty/gap/ordering judgement -> Complete / Partial / Error or
+    // InvalidEvidence. No Host or terminal re-derivation is allowed.
+    let seal_spec = &seal_report_flow::SPEC;
+    assert_eq!(seal_spec.initial, "Requested");
+    assert!(seal_spec.open.is_empty());
+    assert_eq!(
+        seal_spec.terminal,
+        &["Complete", "Partial", "Error", "InvalidEvidence"]
+    );
+    for (from, event, to) in [
+        (
+            seal_report_flow::State::Requested,
+            seal_report_flow::Event::Start,
+            seal_report_flow::State::Reducing,
+        ),
+        (
+            seal_report_flow::State::Reducing,
+            seal_report_flow::Event::SealedComplete,
+            seal_report_flow::State::Complete,
+        ),
+        (
+            seal_report_flow::State::Reducing,
+            seal_report_flow::Event::SealedPartial,
+            seal_report_flow::State::Partial,
+        ),
+        (
+            seal_report_flow::State::Reducing,
+            seal_report_flow::Event::SealedError,
+            seal_report_flow::State::Error,
+        ),
+        (
+            seal_report_flow::State::Reducing,
+            seal_report_flow::Event::EvidenceRejected,
+            seal_report_flow::State::InvalidEvidence,
+        ),
+    ] {
+        assert_eq!(
+            from.step(event),
+            Some(to),
+            "seal_report_flow step {} --{}--> {}",
+            from.name(),
+            event.name(),
+            to.name()
+        );
+    }
+    for (state, event) in [
+        (
+            seal_report_flow::State::Requested,
+            seal_report_flow::Event::SealedComplete,
+        ),
+        (
+            seal_report_flow::State::Requested,
+            seal_report_flow::Event::SealedPartial,
+        ),
+        (
+            seal_report_flow::State::Requested,
+            seal_report_flow::Event::SealedError,
+        ),
+        (
+            seal_report_flow::State::Requested,
+            seal_report_flow::Event::EvidenceRejected,
+        ),
+        (
+            seal_report_flow::State::Reducing,
+            seal_report_flow::Event::Start,
+        ),
+    ] {
+        assert!(
+            state.step(event).is_none(),
+            "closed seal_report_flow machine must reject {state:?}/{event:?}"
+        );
+    }
+    for forbidden in ["Commit", "Store", "StoreApplied", "Write"] {
+        assert!(
+            !seal_spec.states.contains(&forbidden) && !seal_spec.events.contains(&forbidden),
+            "SealReport must have no write permit: {forbidden}"
+        );
+    }
+    {
+        let target = QueryTarget {
+            request_id: RequestId("req-seal-invalid".to_string()),
+            scope: default_scope(),
+            wallet: wallet(WALLET_A),
+            binding_revision: Revision(1),
+            read_started_at: Timestamp::from_millis(NOW),
+            page_version: PageVersion::new(PAGE_VERSION),
+        };
+        let key = PositionKey::obligation(
+            Network::MainnetBeta,
+            wallet(WALLET_A),
+            EquityKind::Lending,
+            "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
+            "g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT",
+        );
+        let invalid = AttributedDataset {
+            target: target.clone(),
+            observations: vec![Observation {
+                key,
+                line: None,
+                field: FieldId::new("borrowing.deposit_quantity"),
+                value: ObservationValue::Decimal(ExactDecimal::parse("10").unwrap()),
+                unit: Unit::TokenAmount(9),
+                source: SourceRef {
+                    origin: SourceOrigin::PortfolioApi,
+                    locator: "fixture:seal-invalid".to_string(),
+                },
+                observed_at: Timestamp::from_millis(NOW),
+                data_time: None,
+                slot: Some(Slot(2000)),
+                corroborating_sources: Vec::new(),
+            }],
+            conflicts: Vec::new(),
+            issues: Vec::new(),
+            foreign_issues: Vec::new(),
+            field_applicability: AttributedFieldApplicability {
+                observation_fields: Vec::new(),
+                positions: Vec::new(),
+                groups: Vec::new(),
+                group_breaking_issue_codes: Vec::new(),
+            },
+            sections: Vec::new(),
+            accounts: Vec::new(),
+            slot_range: None,
+            observed_at: Timestamp::from_millis(NOW),
+        };
+        let mut seal = SealReportSession::new();
+        let outcome = seal.advance(SealReportInput::Start(SealReportStart {
+            request: SealRequest {
+                binding: Binding::bound(Revision(1), wallet(WALLET_A)),
+                dataset: invalid,
+                missing_fields: Vec::new(),
+            },
+        }));
+        assert!(matches!(
+            outcome,
+            SealReportOutcome::InvalidEvidence(ref error)
+                if error.code == SafeErrorCode::ContractViolation
+        ));
+        assert!(matches!(
+            seal.advance(SealReportInput::Start(SealReportStart {
+                request: SealRequest {
+                    binding: Binding::bound(Revision(1), wallet(WALLET_A)),
+                    dataset: AttributedDataset {
+                        target,
+                        observations: Vec::new(),
+                        conflicts: Vec::new(),
+                        issues: Vec::new(),
+                        foreign_issues: Vec::new(),
+                        field_applicability: AttributedFieldApplicability {
+                            observation_fields: Vec::new(),
+                            positions: Vec::new(),
+                            groups: Vec::new(),
+                            group_breaking_issue_codes: Vec::new(),
+                        },
+                        sections: Vec::new(),
+                        accounts: Vec::new(),
+                        slot_range: None,
+                        observed_at: Timestamp::from_millis(NOW),
+                    },
+                    missing_fields: Vec::new(),
+                },
+            })),
+            SealReportOutcome::Failed(ref error)
+                if error.code == SafeErrorCode::ContractViolation
+        ));
+    }
+    assert!(host_mod_source.contains("fn seal_report("));
+    assert!(host_mod_source.contains("SealReportSession::new().advance"));
+    assert!(host_mod_source.contains("QueryDispatch::Seal"));
+    assert!(host_mod_source.contains("TaskKind::SealReport"));
+    for source in [&host_mod_source, &host_tasks_source] {
+        for forbidden in [
+            "may_claim_no_positions",
+            "requires_retry",
+            "seal_dataset",
+            "InvalidEvidence",
+        ] {
+            assert!(
+                !source.contains(forbidden),
+                "Host must not keep a second empty/gap/sealing judgement: {forbidden}"
+            );
+        }
+    }
+
     fn query_state_by_name(name: &str) -> query_flow::State {
         query_flow::State::ALL
             .iter()
@@ -4942,7 +5116,7 @@ fn live_query_non_mainnet_reports_unsupported_with_zero_requests() {
             assert_eq!(outcome.status, HostStatus::Reported);
             let report = outcome.report.expect("non-mainnet report");
             assert_eq!(report.status, Completeness::Error);
-            assert!(!report_may_claim_empty(&report));
+            assert!(!report.proven_empty_scope);
             assert!(
                 report
                     .issues
@@ -4986,8 +5160,8 @@ fn live_query_default_rpc_failure_is_a_gap_without_fallback() {
     assert_eq!(outcome.status, HostStatus::Reported);
     let report = outcome.report.expect("default RPC failure report");
     assert_ne!(report.status, Completeness::Complete);
-    assert!(!report_may_claim_empty(&report));
-    assert!(report_requires_retry(&report));
+    assert!(!report.proven_empty_scope);
+    assert!(report.requires_retry);
     assert!(has_issue(&report, IssueCode::SourceFailed));
     assert!(!has_issue(&report, IssueCode::UnsupportedNetwork));
     let requests = transport.requests();
@@ -5048,7 +5222,7 @@ fn live_query_rejected_host_endpoints_issue_zero_requests_without_fallback() {
     assert_eq!(outcome.status, HostStatus::Reported);
     let report = outcome.report.expect("rejected endpoint report");
     assert_eq!(report.status, Completeness::Error);
-    assert!(!report_may_claim_empty(&report));
+    assert!(!report.proven_empty_scope);
     assert!(has_issue(&report, IssueCode::SourceFailed));
     assert!(sleeper_probe.sleeps().is_empty());
 }
@@ -5262,7 +5436,7 @@ fn live_sources_keep_http_failures_as_gaps_and_never_claim_empty() {
     assert_eq!(outcome.status, HostStatus::Reported);
     let report = outcome.report.expect("rate limit report");
     assert_eq!(report.status, Completeness::Error);
-    assert!(!report_may_claim_empty(&report));
+    assert!(!report.proven_empty_scope);
     assert!(has_issue(&report, IssueCode::LimitReached));
     assert_eq!(limited_portfolio.call_count(), 1);
 
@@ -5308,7 +5482,7 @@ fn live_sources_keep_http_failures_as_gaps_and_never_claim_empty() {
     assert_eq!(outcome.status, HostStatus::Reported);
     let report = outcome.report.expect("metrics timeout report");
     assert_eq!(report.status, Completeness::Partial);
-    assert!(!report_may_claim_empty(&report));
+    assert!(!report.proven_empty_scope);
     assert!(has_issue(&report, IssueCode::Timeout));
     assert_eq!(
         field_observation(&report, "multiply.net_value").value,

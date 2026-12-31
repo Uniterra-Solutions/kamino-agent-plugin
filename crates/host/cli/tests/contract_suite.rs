@@ -1610,6 +1610,61 @@ fn host_query_attribution_uses_reconcile_owner_and_seal_has_no_duplicate_ownersh
         task_contract.contains("ReconcilePositions,"),
         "Host task-order TaskKind::ReconcilePositions remains until I32"
     );
+    assert!(
+        !task_contract.contains("pub struct SealReportTask;"),
+        "SealReportTask descriptor must be withdrawn into the SealReport owner"
+    );
+    assert!(
+        task_contract.contains("SealReport,"),
+        "Host task-order TaskKind::SealReport remains until I32"
+    );
+    assert!(
+        host_source.contains("QueryDispatch::Seal(request)"),
+        "Host must dispatch the Seal permit to the SealReport owner"
+    );
+    assert!(
+        host_source.contains("TaskKind::SealReport"),
+        "Host must record the SealReport task for Host task-order tracking"
+    );
+    assert!(
+        host_source.contains("fn seal_report(") && host_source.contains("SealReportSession::new()"),
+        "Host default seal port must invoke the single SealReport operation"
+    );
+    let terminal_render = fs::read_to_string(root.join("crates/plugins/terminal/src/render.rs"))
+        .expect("read terminal render");
+    assert!(
+        terminal_render.contains("report.proven_empty_scope"),
+        "terminal projection must consume the sealed empty-scope answer"
+    );
+    for forbidden in ["report_may_claim_empty", "report_requires_retry"] {
+        assert!(
+            !host_source.contains(forbidden),
+            "Host must not keep a second empty/gap judgement: {forbidden}"
+        );
+    }
+    let acceptance_source = fs::read_to_string(root.join("crates/host/cli/tests/acceptance.rs"))
+        .expect("read Host acceptance tests");
+    for forbidden in ["fn report_may_claim_empty(", "fn report_requires_retry("] {
+        assert!(
+            !acceptance_source.contains(forbidden),
+            "Host acceptance must consume sealed answer facts instead of re-deriving empty/gap judgement: {forbidden}"
+        );
+    }
+    let data_contracts = fs::read_to_string(root.join("crates/data/shared/src/contracts.rs"))
+        .expect("read data contracts");
+    assert!(
+        data_contracts.contains("pub struct MissingRequiredField {")
+            && data_contracts.contains("pub struct SealRequest {")
+            && data_contracts.contains("pub dataset: AttributedDataset,"),
+        "SealRequest must carry attributed evidence and missing required field facts"
+    );
+    let data_shapes = fs::read_to_string(root.join("crates/data/shared/src/shapes.rs"))
+        .expect("read data shapes");
+    assert!(
+        data_shapes.contains("pub proven_empty_scope: bool,")
+            && data_shapes.contains("pub requires_retry: bool,"),
+        "Report must carry the sealed empty-scope and retry facts for projections"
+    );
 }
 
 #[test]
@@ -1716,17 +1771,47 @@ fn query_key_normalization_uses_reconcile_owner_and_seal_has_no_input_duplicates
             "seal must not duplicate reconcile conflict detection, value decision or ordering: {forbidden}"
         );
     }
-    assert!(
-        seal_source.contains("I12 pending owner:"),
-        "seal must document the remaining I12 pending owner for issue normalization"
-    );
-    assert!(
-        !seal_source.contains("I11b pending owner:")
-            && !seal_source.contains("I11c pending owner:")
-            && !seal_source.contains("I11d pending owner:")
-            && !seal_source.contains("I11e pending owner:"),
-        "seal must not keep resolved I11b/I11c/I11d/I11e pending-owner markers"
-    );
+    for required in [
+        "pub seal_report_flow {",
+        "pub enum SealReportOutcome {",
+        "Complete(Report)",
+        "Partial(Report)",
+        "Error(Report)",
+        "InvalidEvidence(SafeError)",
+        "fn reduce(",
+        "fn issue_affected_sort_key(",
+        "fn position_subject_sort_key(",
+        "fn push_issue(",
+        "fn require_position_fact",
+    ] {
+        assert!(
+            seal_source.contains(required),
+            "SealReport must own the single completeness, empty-scope, gap, ordering and invalid-evidence judgement: {required}"
+        );
+    }
+    for forbidden in [
+        "fn seal_dataset(",
+        "fn assess_dataset(",
+        "fn may_claim_no_positions(",
+        "fn requires_retry(",
+    ] {
+        assert!(
+            !seal_source.contains(forbidden),
+            "SealReport must be the only sealing entry, not a loose free helper: {forbidden}"
+        );
+    }
+    for marker in [
+        "I12 pending owner:",
+        "I11b pending owner:",
+        "I11c pending owner:",
+        "I11d pending owner:",
+        "I11e pending owner:",
+    ] {
+        assert!(
+            !seal_source.contains(marker),
+            "seal must not keep pending-owner markers: {marker}"
+        );
+    }
     for forbidden in [
         "fn catalog_field(",
         "fn catalog_pending(",

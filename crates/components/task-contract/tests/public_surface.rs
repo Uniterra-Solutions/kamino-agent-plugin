@@ -63,7 +63,6 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
         "pub authority: WriteAuthority,",
         "pub trait TaskContract {",
         "pub struct CollectKlendTask;",
-        "pub struct SealReportTask;",
         "pub struct ProjectOutputTask;",
         "pub struct ValidateWriteIntentTask;",
         "pub struct ConfirmWriteIntentTask;",

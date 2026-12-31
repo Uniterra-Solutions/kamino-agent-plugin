@@ -351,17 +351,20 @@ fn render_report_text(report: &Report, read_only_purpose: &str) -> String {
                 .collect()
         };
         if records.is_empty() {
-            match report.status {
-                Completeness::Complete => {
+            match (report.status, report.proven_empty_scope) {
+                (Completeness::Complete, true) => {
                     push_line(&mut out, "Positions: none (the verified scope is empty).");
                 }
-                Completeness::Partial => {
+                (Completeness::Complete, false) => {
+                    push_line(&mut out, "Positions: none reported in this sealed result.");
+                }
+                (Completeness::Partial, _) => {
                     push_line(
                         &mut out,
                         "Positions: none confirmed in the examined scope; coverage is incomplete.",
                     );
                 }
-                Completeness::Error => {
+                (Completeness::Error, _) => {
                     push_line(&mut out, "Positions: unavailable in this error result.");
                 }
             }
@@ -399,7 +402,7 @@ fn status_line(report: &Report) -> String {
 
 fn query_status_summary(report: &Report) -> String {
     match report.status {
-        Completeness::Complete if report.positions.is_empty() => {
+        Completeness::Complete if report.proven_empty_scope => {
             "Result: complete — no positions found in the verified scope.".to_string()
         }
         Completeness::Complete => format!(

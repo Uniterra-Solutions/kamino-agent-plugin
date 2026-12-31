@@ -1,20 +1,19 @@
 //! Query task: freeze the query target, collect evidence, map equity keys,
-//! supplement required fields and seal exactly one report.
+//! supplement required fields and seal exactly one report through SealReport.
 //!
 //! The shared boundary declarations live in `uniclaviger-data`,
 //! `uniclaviger-kernel` and `crate::contracts`. This module owns only the target
-//! freeze judgement and the query task stages/coverage reduction. It performs
-//! no I/O and reads no hidden clock: the Host injects the binding read result,
-//! evidence replies, cancellation and time values.
+//! freeze judgement, the SealReport operation and the query task stages. It
+//! performs no I/O and reads no hidden clock: the Host injects the binding read
+//! result, evidence replies, cancellation and time values.
 
 mod seal;
 mod session;
 
-pub(crate) use seal::{
-    assess_dataset, issue_for_evidence_outcome, issue_for_missing_value, seal_dataset,
+pub(crate) use seal::SealErrorStart;
+pub use seal::{
+    SealReportInput, SealReportOutcome, SealReportSession, SealReportStart, seal_report_flow,
 };
-#[cfg(test)]
-pub(crate) use seal::{may_claim_no_positions, requires_retry};
 pub use session::{
     AccountEvidenceRequirement, FieldSupplementGroup, FieldSupplementRequirement,
     FreezeTargetInput, FreezeTargetOutcome, FreezeTargetSession, FreezeTargetStart, QueryDispatch,

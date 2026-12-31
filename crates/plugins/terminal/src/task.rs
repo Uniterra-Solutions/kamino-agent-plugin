@@ -49,7 +49,9 @@ uniclaviger_kernel::machine! {
 }
 
 uniclaviger_kernel::machine! {
-    /// Output projection: one sealed report -> text or JSON document.
+    /// Output projection: one sealed report answer -> text or JSON document.
+    /// The projection reads the sealed completeness/empty-scope/retry facts
+    /// directly and never re-derives a gap or empty-wallet judgement.
     pub output_projection_flow {
         initial: Accepted;
         states { Accepted, Rendering }

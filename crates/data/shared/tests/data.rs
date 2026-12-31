@@ -147,6 +147,7 @@ fn every_data_shape_is_declared_with_the_data_macro() {
     assert_valid_shape::<AttributedFieldApplicability>();
     assert_valid_shape::<AttributedDataset>();
     assert_valid_shape::<ReconciledPositions>();
+    assert_valid_shape::<MissingRequiredField>();
     assert_valid_shape::<SealRequest>();
     assert_valid_shape::<OutputMode>();
     assert_valid_shape::<OutputRequest>();
@@ -401,6 +402,8 @@ fn sample_report() -> Report {
         slot_range: Some(SlotRange::new(Some(Slot(1000)), Some(Slot(1000)))),
         scope_version: PageVersion::new(PAGE_VERSION),
         status: Completeness::Partial,
+        proven_empty_scope: false,
+        requires_retry: true,
         coverage: Coverage {
             sections: Vec::new(),
             accounts: Vec::new(),

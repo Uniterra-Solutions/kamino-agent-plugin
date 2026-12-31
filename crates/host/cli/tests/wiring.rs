@@ -75,6 +75,8 @@ fn sample_report(command: CommandKind) -> Report {
         slot_range: None,
         scope_version: PageVersion::new(PAGE_VERSION),
         status: Completeness::Complete,
+        proven_empty_scope: false,
+        requires_retry: false,
         coverage: Coverage {
             sections: Vec::new(),
             accounts: Vec::new(),
@@ -337,6 +339,7 @@ impl HostTasks for ScriptedTasks {
                 "AcceptReply"
             }
             QueryTaskInput::AcceptReconciled(_) => "AcceptReconciled",
+            QueryTaskInput::AcceptSealed(_) => "AcceptSealed",
             QueryTaskInput::Cancel => "Cancel",
             QueryTaskInput::RejectDispatch(_) => "RejectDispatch",
             QueryTaskInput::ObserveIntruder(reply) => {

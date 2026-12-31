@@ -40,7 +40,8 @@ use uniclaviger_component_position_reconcile::reconcile::ReconcileTask;
 use uniclaviger_component_positions_query::query_task::{
     AccountEvidenceRequirement, FieldSupplementRequirement, FreezeTargetInput, FreezeTargetOutcome,
     FreezeTargetSession, FreezeTargetStart, QueryDispatch, QueryPlan, QueryReply, QueryStart,
-    QueryTask, QueryTaskInput, QueryTaskOutcome, QueryTaskReport, SectionKind, SectionRequirement,
+    QueryTask, QueryTaskInput, QueryTaskOutcome, QueryTaskReport, SealReportInput,
+    SealReportOutcome, SealReportSession, SealReportStart, SectionKind, SectionRequirement,
 };
 use uniclaviger_component_task_contract::contracts::*;
 use uniclaviger_component_wallet_binding::binding_task::{
@@ -715,6 +716,13 @@ pub trait HostTasks {
         ReconcileTask::attribute_dataset(dataset, field_catalog)
     }
 
+    /// Advance the component SealReport operation over one attributed dataset
+    /// and frozen binding. The answer is the single source of completeness,
+    /// empty-scope evidence, gaps and stable ordering.
+    fn seal_report(&mut self, request: SealRequest) -> SealReportOutcome {
+        SealReportSession::new().advance(SealReportInput::Start(SealReportStart { request }))
+    }
+
     fn validate_address(&mut self, input: ValidateAddressInput) -> ValidateAddressOutcome;
     fn read_binding(&mut self, input: Scope) -> StoreReadOutcome;
     fn confirm_rebind(&mut self, input: RebindConfirmation) -> ProcessResult<ConfirmationOutcome>;
@@ -985,6 +993,7 @@ struct QueryPending {
 enum CollectedQuery {
     Evidence(QueryReply),
     Reconciled(AttributedDataset),
+    Sealed(SealReportOutcome),
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -1282,6 +1291,9 @@ impl<'a> Host<'a> {
                         CollectedQuery::Reconciled(attributed) => {
                             self.call_query_task(run, QueryTaskInput::AcceptReconciled(attributed))
                         }
+                        CollectedQuery::Sealed(sealed) => {
+                            self.call_query_task(run, QueryTaskInput::AcceptSealed(sealed))
+                        }
                     };
                     query_outcome_event(outcome, &mut pending, run)
                 }
@@ -1478,6 +1490,11 @@ impl<'a> Host<'a> {
                     .tasks
                     .reconcile_positions(dataset.clone(), &self.config.field_catalog);
                 CollectedQuery::Reconciled(attributed)
+            }
+            QueryDispatch::Seal(request) => {
+                run.task_order.push(TaskKind::SealReport);
+                let sealed = self.tasks.seal_report(request.clone());
+                CollectedQuery::Sealed(sealed)
             }
         }
     }

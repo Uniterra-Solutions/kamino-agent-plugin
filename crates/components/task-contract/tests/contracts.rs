@@ -5,15 +5,15 @@ use std::collections::BTreeSet;
 use std::str::FromStr;
 
 use uniclaviger_component_task_contract::contracts::{
-    CollectKlendTask, ProjectOutputTask, SealReportTask, TaskContract, TaskKind, TaskSignature,
-    WriteAuthority,
+    CollectKlendTask, ProjectOutputTask, TaskContract, TaskKind, TaskSignature, WriteAuthority,
 };
 use uniclaviger_data::contracts::{
-    AddressCandidate, BindingChange, ConditionalWriteProposal, ConfirmationOutcome, Currency,
-    EvidenceOutcome, ExternalEvidence, FieldAnswer, KlendReadRequest, MetricsReadRequest,
-    ObservationPeriod, OutputMode, OutputRequest, PortfolioReadRequest, PricingBasis,
-    ProcessResult, QueryTargetRequest, RebindConfirmation, ReconciledPositions, RenderedOutput,
-    SealRequest, StoreWriteResult, UnexaminedScope, WriteConflict,
+    AddressCandidate, AttributedDataset, AttributedFieldApplicability, BindingChange,
+    ConditionalWriteProposal, ConfirmationOutcome, Currency, EvidenceOutcome, ExternalEvidence,
+    FieldAnswer, KlendReadRequest, MetricsReadRequest, ObservationPeriod, OutputMode,
+    OutputRequest, PortfolioReadRequest, PricingBasis, ProcessResult, QueryTargetRequest,
+    RebindConfirmation, ReconciledPositions, RenderedOutput, SealRequest, StoreWriteResult,
+    UnexaminedScope, WriteConflict,
 };
 use uniclaviger_data::positions::{
     CONFIG_VERSION, CONTRACT_VERSION, FieldCatalog, JSON_SCHEMA_VERSION, PAGE_VERSION,
@@ -493,6 +493,8 @@ fn positive_data_samples_and_report_roundtrip() {
         slot_range: dataset.slot_range,
         scope_version: PageVersion::new(PAGE_VERSION),
         status: Completeness::Partial,
+        proven_empty_scope: false,
+        requires_retry: true,
         coverage,
         groups: vec![group],
         positions: vec![record],
@@ -518,6 +520,8 @@ fn positive_data_samples_and_report_roundtrip() {
         slot_range: None,
         scope_version: PageVersion::new(PAGE_VERSION),
         status: Completeness::Complete,
+        proven_empty_scope: false,
+        requires_retry: false,
         coverage: Coverage {
             sections: Vec::new(),
             accounts: Vec::new(),
@@ -594,17 +598,12 @@ fn abstract_task_declarations_and_conditional_write_contract() {
 
     assert_ne!(TaskKind::StoreBinding, TaskKind::PreviewStore);
     assert_eq!(CollectKlendTask::KIND, TaskKind::CollectKlend);
-    assert_eq!(SealReportTask::KIND, TaskKind::SealReport);
     assert_eq!(ProjectOutputTask::KIND, TaskKind::ProjectOutput);
 
     // The shared-write descriptor is withdrawn; the store CommitBinding task
     // machine owns shared write authority and no remaining task descriptor
     // declares it.
-    let authorities = [
-        CollectKlendTask::AUTHORITY,
-        SealReportTask::AUTHORITY,
-        ProjectOutputTask::AUTHORITY,
-    ];
+    let authorities = [CollectKlendTask::AUTHORITY, ProjectOutputTask::AUTHORITY];
     assert_eq!(
         authorities
             .iter()
@@ -715,16 +714,24 @@ fn abstract_task_declarations_and_conditional_write_contract() {
     };
     let seal_request = SealRequest {
         binding: Binding::bound(Revision(2), wallet.clone()),
-        dataset: Dataset {
+        dataset: AttributedDataset {
             target: target.clone(),
             observations: vec![obs.clone()],
             conflicts: vec![],
+            issues: vec![issue.clone()],
+            foreign_issues: vec![],
+            field_applicability: AttributedFieldApplicability {
+                observation_fields: vec![],
+                positions: vec![],
+                groups: vec![],
+                group_breaking_issue_codes: vec![],
+            },
             sections: vec![],
             accounts: vec![],
-            issues: vec![issue.clone()],
             slot_range: None,
             observed_at: target.read_started_at,
         },
+        missing_fields: vec![],
     };
     let output_request = OutputRequest {
         read_only_purpose: uniclaviger_data::contracts::READ_ONLY_PURPOSE.to_string(),
@@ -738,6 +745,8 @@ fn abstract_task_declarations_and_conditional_write_contract() {
             slot_range: None,
             scope_version: PageVersion::new(PAGE_VERSION),
             status: Completeness::Partial,
+            proven_empty_scope: false,
+            requires_retry: true,
             coverage: Coverage {
                 sections: vec![],
                 accounts: vec![],

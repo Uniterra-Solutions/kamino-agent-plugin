@@ -1,25 +1,30 @@
-//! Positions query component: FreezeTarget target machine, query task state
-//! machine, consumption of reconcile-owned field applicability, coverage
-//! reduction, report sealing and the host-facing sessions.
+//! Positions query component: FreezeTarget target machine, SealReport
+//! operation machine, query task state machine, consumption of
+//! reconcile-owned field applicability and the host-facing sessions.
 //!
-//! The outward contract is only the FreezeTarget and query task
+//! The outward contract is only the FreezeTarget, SealReport and query task
 //! machines/sessions and their declared input/answer/outcome types. Sealing,
-//! coverage and private target judgement internals stay inside the crate:
+//! coverage, gaps and private target judgement internals stay inside the
+//! crate:
 //!
 //! ```compile_fail
-//! use uniclaviger_component_positions_query::query::seal_dataset;
+//! use uniclaviger_component_positions_query::query::SealReportSession;
 //! ```
 //!
 //! ```compile_fail
-//! use uniclaviger_component_positions_query::query::assess_dataset;
+//! use uniclaviger_component_positions_query::query::seal_report_flow::State;
 //! ```
 //!
 //! ```compile_fail
-//! use uniclaviger_component_positions_query::query::may_claim_no_positions;
+//! use uniclaviger_component_positions_query::query::SealReportOutcome;
 //! ```
 //!
 //! ```compile_fail
-//! use uniclaviger_component_positions_query::query::requires_retry;
+//! use uniclaviger_component_positions_query::query::SealReportStart;
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_component_positions_query::query::seal::SealErrorStart;
 //! ```
 //!
 //! ```compile_fail
@@ -91,6 +96,7 @@ pub use query_task::{
     AccountEvidenceRequirement, FieldSupplementGroup, FieldSupplementRequirement,
     FreezeTargetInput, FreezeTargetOutcome, FreezeTargetSession, FreezeTargetStart, QueryDispatch,
     QueryPlan, QueryReply, QueryStart, QueryTask, QueryTaskInput, QueryTaskOutcome,
-    QueryTaskReport, QueryTaskSession, ReplyKind, RequiredField, SectionKind, SectionRequirement,
-    freeze_target_flow, query_flow,
+    QueryTaskReport, QueryTaskSession, ReplyKind, RequiredField, SealReportInput,
+    SealReportOutcome, SealReportSession, SealReportStart, SectionKind, SectionRequirement,
+    freeze_target_flow, query_flow, seal_report_flow,
 };
