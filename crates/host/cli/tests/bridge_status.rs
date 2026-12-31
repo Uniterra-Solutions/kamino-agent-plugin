@@ -111,7 +111,7 @@ fn sol_signature(seed: u8) -> SignatureBytes {
 
 fn base_spec<'a>(transfer_id: &'a str) -> RecordSpec<'a> {
     let route =
-        BridgeRoute::new(BridgeChain::EthereumMainnet, BridgeChain::SolanaMainnetBeta).unwrap();
+        BridgeRoute::new(BridgeChain::EthereumMainnet, BridgeChain::SolanaMainnetBeta);
     let payer = ChainAccountAddress::evm(
         BridgeChain::EthereumMainnet,
         EvmAddress::parse("0x1111111111111111111111111111111111111111").unwrap(),

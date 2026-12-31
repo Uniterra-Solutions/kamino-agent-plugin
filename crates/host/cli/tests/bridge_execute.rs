@@ -109,7 +109,7 @@ fn insert_confirmed_solana_burn_record(
     now: Timestamp,
 ) -> BridgeTransferId {
     let route =
-        BridgeRoute::new(BridgeChain::SolanaMainnetBeta, BridgeChain::EthereumMainnet).unwrap();
+        BridgeRoute::new(BridgeChain::SolanaMainnetBeta, BridgeChain::EthereumMainnet);
     let transfer_id = BridgeTransferId::parse(transfer_id).unwrap();
     let payer = ChainAccountAddress::solana(source_payer.clone());
     let recipient = BridgeRecipient::evm(

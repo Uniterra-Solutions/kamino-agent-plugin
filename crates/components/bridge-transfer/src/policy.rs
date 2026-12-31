@@ -1,9 +1,12 @@
-//! Bridge request policy gates, fee bounds and preview time-window checks.
+//! Bridge route list, request policy gates, fee bounds and preview time-window
+//! checks.
 //!
-//! This module owns the pure route/amount/quote policy flow and inclusive
-//! fee-bound checks. It never reads a clock, performs I/O, names a chain
-//! adapter or plugin, or keeps retry or attestation waiting inside the
-//! state machine. Time is supplied by the Host as discrete timestamps.
+//! ListRoutes owns the four approved bidirectional native-USDC routes, their
+//! product direction policy and the unsupported-route refusal. The request
+//! policy flow owns precheck/quote/approval gates and inclusive fee-bound
+//! checks. This module never reads a clock, performs I/O, names a chain
+//! adapter or plugin, or keeps retry or attestation waiting inside a state
+//! machine. Time is supplied by the Host as discrete timestamps.
 //!
 //! The canonical digest encoder stays private to this crate:
 //!
@@ -13,6 +16,117 @@
 
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::shapes::Timestamp;
+
+uniclaviger_kernel::machine! {
+    /// ListRoutes operation: Requested + Start runs the private approved-route
+    /// judgement and answers Routes or UnsupportedRoute. Every other cell is
+    /// an explicit reject returning None with no self-loop.
+    pub list_routes_flow {
+        initial: Requested;
+        states { Requested, Classifying }
+        terminal { Routes, UnsupportedRoute }
+        events { Start, Routes, UnsupportedRoute }
+        open {}
+        transitions {
+            Requested {
+                Start => Classifying,
+            }
+            Classifying {
+                Routes => Routes,
+                UnsupportedRoute => UnsupportedRoute,
+            }
+        }
+        reject {
+            Requested { Routes, UnsupportedRoute }
+            Classifying { Start }
+        }
+    }
+}
+
+/// Declared input for one ListRoutes call. `All` lists the approved routes;
+/// `Route` asks whether the requested direction is one of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListRoutesInput {
+    All,
+    Route {
+        source: BridgeChain,
+        destination: BridgeChain,
+    },
+}
+
+/// Typed answer of the single ListRoutes operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListRoutesOutcome {
+    Routes([BridgeRoute; 4]),
+    UnsupportedRoute,
+}
+
+impl ListRoutesOutcome {
+    pub fn terminal_state(self) -> list_routes_flow::State {
+        match self {
+            Self::Routes(_) => list_routes_flow::State::Routes,
+            Self::UnsupportedRoute => list_routes_flow::State::UnsupportedRoute,
+        }
+    }
+}
+
+/// The single public ListRoutes operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ListRoutesTask;
+
+impl ListRoutesTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn list_routes(&self, input: ListRoutesInput) -> ListRoutesOutcome {
+        let mut state = list_routes_flow::State::Requested;
+        state = state
+            .step(list_routes_flow::Event::Start)
+            .expect("list_routes_flow accepts Start from Requested");
+        let outcome = judge_list_routes(input);
+        let event = match outcome {
+            ListRoutesOutcome::Routes(_) => list_routes_flow::Event::Routes,
+            ListRoutesOutcome::UnsupportedRoute => list_routes_flow::Event::UnsupportedRoute,
+        };
+        let terminal = state
+            .step(event)
+            .expect("list_routes_flow declares the judged terminal");
+        debug_assert_eq!(terminal, outcome.terminal_state());
+        outcome
+    }
+}
+
+fn approved_routes() -> [BridgeRoute; 4] {
+    [
+        BridgeRoute::new(BridgeChain::EthereumMainnet, BridgeChain::SolanaMainnetBeta),
+        BridgeRoute::new(BridgeChain::SolanaMainnetBeta, BridgeChain::EthereumMainnet),
+        BridgeRoute::new(BridgeChain::ArbitrumOne, BridgeChain::SolanaMainnetBeta),
+        BridgeRoute::new(BridgeChain::SolanaMainnetBeta, BridgeChain::ArbitrumOne),
+    ]
+}
+
+fn route_approved(source: BridgeChain, destination: BridgeChain) -> bool {
+    approved_routes()
+        .iter()
+        .any(|route| route.source() == source && route.destination() == destination)
+}
+
+fn judge_list_routes(input: ListRoutesInput) -> ListRoutesOutcome {
+    match input {
+        ListRoutesInput::All => ListRoutesOutcome::Routes(approved_routes()),
+        ListRoutesInput::Route {
+            source,
+            destination,
+        } => {
+            if route_approved(source, destination) {
+                ListRoutesOutcome::Routes(approved_routes())
+            } else {
+                ListRoutesOutcome::UnsupportedRoute
+            }
+        }
+    }
+}
 
 uniclaviger_kernel::machine! {
     /// Request policy gate: request mode -> explicit execution authorization ->
@@ -289,7 +403,7 @@ impl BridgePrecheckRequest {
 
 /// Validate that the fee bound is strictly below the transfer amount so the
 /// minimum received amount stays positive. Equality with the amount is refused.
-pub fn validate_fee_bound(amount: UsdcAmount, fee_bound: UsdcFee) -> Result<(), BridgeError> {
+pub(crate) fn validate_fee_bound(amount: UsdcAmount, fee_bound: UsdcFee) -> Result<(), BridgeError> {
     if fee_bound.base_units() >= amount.base_units() {
         return Err(bridge_error(
             BridgeErrorCode::InvalidFeeBound,
@@ -312,7 +426,7 @@ pub fn validate_fee_bound(amount: UsdcAmount, fee_bound: UsdcFee) -> Result<(), 
 /// Validate that a quote answers the exact prechecked request. The quoted fee
 /// bound may be lower than the caller ceiling but never above it. Equality with
 /// the ceiling is accepted and one base unit above is refused.
-pub fn validate_quote(
+pub(crate) fn validate_quote(
     request: &BridgePrecheckRequest,
     quote: &BridgeQuote,
 ) -> Result<(), BridgeError> {
@@ -351,7 +465,7 @@ pub fn validate_quote(
 
 /// Inclusive measured-fee check against a confirmed fee bound. Equality is
 /// accepted; one base unit over the bound is refused.
-pub fn check_measured_fee(fee_bound: UsdcFee, measured: UsdcFee) -> Result<(), BridgeError> {
+pub(crate) fn check_measured_fee(fee_bound: UsdcFee, measured: UsdcFee) -> Result<(), BridgeError> {
     if measured.base_units() > fee_bound.base_units() {
         return Err(bridge_error(
             BridgeErrorCode::FeeExceeded,
@@ -366,7 +480,7 @@ pub fn check_measured_fee(fee_bound: UsdcFee, measured: UsdcFee) -> Result<(), B
 /// Validate the fixed 300000 ms preview TTL and inclusive-before-expiry window
 /// against a Host-supplied clock. Clock regression and `now >= expires_at` are
 /// refused. The exact TTL is accepted; one millisecond short or long is refused.
-pub fn validate_preview_time(
+pub(crate) fn validate_preview_time(
     issued_at: Timestamp,
     expires_at: Timestamp,
     now: Timestamp,

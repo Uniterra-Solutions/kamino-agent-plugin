@@ -113,20 +113,11 @@ fn invalid(message: &'static str) -> SafeError {
     SafeError::new(SafeErrorCode::InvalidInput, message)
 }
 
-fn unsupported(message: &'static str) -> SafeError {
-    SafeError::new(SafeErrorCode::UnsupportedSource, message)
-}
-
 fn is_evm_chain(chain: BridgeChain) -> bool {
     matches!(
         chain,
         BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne
     )
-}
-
-fn route_allowed(source: BridgeChain, destination: BridgeChain) -> bool {
-    (is_evm_chain(source) && destination == BridgeChain::SolanaMainnetBeta)
-        || (source == BridgeChain::SolanaMainnetBeta && is_evm_chain(destination))
 }
 
 fn is_hex_digit(byte: &u8) -> bool {
@@ -404,8 +395,9 @@ impl<'de> Deserialize<'de> for CctpDomain {
 }
 
 data! {
-    /// One approved bidirectional native USDC route between an EVM chain and
-    /// Solana mainnet-beta. Only the four approved pairs can be constructed.
+    /// Source/destination chain fact for one bridge route. The approved route
+    /// set and product direction policy live in the bridge-transfer
+    /// ListRoutes operation; this shape only records the two endpoints.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", try_from = "RawBridgeRoute")]
     pub struct BridgeRoute {
@@ -415,33 +407,11 @@ data! {
 }
 
 impl BridgeRoute {
-    pub const ALL: [BridgeRoute; 4] = [
-        BridgeRoute {
-            source: BridgeChain::EthereumMainnet,
-            destination: BridgeChain::SolanaMainnetBeta,
-        },
-        BridgeRoute {
-            source: BridgeChain::SolanaMainnetBeta,
-            destination: BridgeChain::EthereumMainnet,
-        },
-        BridgeRoute {
-            source: BridgeChain::ArbitrumOne,
-            destination: BridgeChain::SolanaMainnetBeta,
-        },
-        BridgeRoute {
-            source: BridgeChain::SolanaMainnetBeta,
-            destination: BridgeChain::ArbitrumOne,
-        },
-    ];
-
-    pub fn new(source: BridgeChain, destination: BridgeChain) -> Result<Self, SafeError> {
-        if source == destination || !route_allowed(source, destination) {
-            return Err(unsupported("unsupported bridge route"));
-        }
-        Ok(Self {
+    pub fn new(source: BridgeChain, destination: BridgeChain) -> Self {
+        Self {
             source,
             destination,
-        })
+        }
     }
 
     pub fn source(&self) -> BridgeChain {
@@ -472,7 +442,7 @@ impl TryFrom<RawBridgeRoute> for BridgeRoute {
     type Error = SafeError;
 
     fn try_from(raw: RawBridgeRoute) -> Result<Self, Self::Error> {
-        Self::new(raw.source, raw.destination)
+        Ok(Self::new(raw.source, raw.destination))
     }
 }
 
@@ -2035,8 +2005,6 @@ impl BurnMessage {
     ) -> Result<Self, SafeError> {
         let source = source_domain.chain();
         let destination = destination_domain.chain();
-        BridgeRoute::new(source, destination)
-            .map_err(|_| invalid("burn message domains are not an approved route"))?;
         if asset.chain() != source {
             return Err(invalid(
                 "burn message asset does not match the source chain",
@@ -3017,8 +2985,6 @@ impl VerifiedTransferFacts {
     ) -> Result<Self, SafeError> {
         let source = source_domain.chain();
         let destination = destination_domain.chain();
-        BridgeRoute::new(source, destination)
-            .map_err(|_| invalid("verified transfer domains are not an approved route"))?;
         if asset.chain() != source {
             return Err(invalid("verified asset does not match the source chain"));
         }

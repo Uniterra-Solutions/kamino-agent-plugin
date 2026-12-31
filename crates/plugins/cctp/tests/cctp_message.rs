@@ -52,7 +52,7 @@ fn route_from_id(id: &str) -> BridgeRoute {
     let mut parts = id.split("->");
     let source = chain_from_id(parts.next().expect("source chain"));
     let destination = chain_from_id(parts.next().expect("destination chain"));
-    BridgeRoute::new(source, destination).expect("approved route")
+    BridgeRoute::new(source, destination)
 }
 
 fn message_id_from_fixture(text: &str) -> MessageId {
@@ -396,52 +396,8 @@ fn proof_binding_rejects_other_transfer_proof_and_invalid_length() {
 }
 
 #[test]
-fn route_allowlist_and_native_usdc_constants_are_exact() {
+fn native_usdc_constants_are_exact() {
     let task = CctpProtocolTask::new();
-    for (source, destination, src_domain, dst_domain) in [
-        (
-            BridgeChain::EthereumMainnet,
-            BridgeChain::SolanaMainnetBeta,
-            0,
-            5,
-        ),
-        (
-            BridgeChain::SolanaMainnetBeta,
-            BridgeChain::EthereumMainnet,
-            5,
-            0,
-        ),
-        (
-            BridgeChain::ArbitrumOne,
-            BridgeChain::SolanaMainnetBeta,
-            3,
-            5,
-        ),
-        (
-            BridgeChain::SolanaMainnetBeta,
-            BridgeChain::ArbitrumOne,
-            5,
-            3,
-        ),
-    ] {
-        let outcome = task.route(source, destination);
-        assert!(outcome.accepted);
-        assert_eq!(outcome.source_domain.unwrap().get(), src_domain);
-        assert_eq!(outcome.destination_domain.unwrap().get(), dst_domain);
-    }
-    for (source, destination) in [
-        (BridgeChain::EthereumMainnet, BridgeChain::ArbitrumOne),
-        (BridgeChain::ArbitrumOne, BridgeChain::EthereumMainnet),
-        (BridgeChain::EthereumMainnet, BridgeChain::EthereumMainnet),
-        (
-            BridgeChain::SolanaMainnetBeta,
-            BridgeChain::SolanaMainnetBeta,
-        ),
-    ] {
-        let outcome = task.route(source, destination);
-        assert!(!outcome.accepted);
-        assert_eq!(outcome.error_code, Some(CctpErrorCode::UnsupportedRoute));
-    }
     let eth = task.native_usdc(BridgeChain::EthereumMainnet);
     assert_eq!(
         address_string(eth.address()),

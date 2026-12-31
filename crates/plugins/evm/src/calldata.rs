@@ -218,8 +218,7 @@ pub fn build_deposit_for_burn_call(
     if recipient.chain() != BridgeChain::SolanaMainnetBeta {
         return Err(EvmError::UnsupportedNetwork);
     }
-    let route = BridgeRoute::new(profile.chain(), recipient.chain())
-        .map_err(|_| EvmError::UnsupportedNetwork)?;
+    let route = BridgeRoute::new(profile.chain(), recipient.chain());
     if max_fee.base_units() >= amount.base_units() {
         return Err(EvmError::InvalidRequest);
     }

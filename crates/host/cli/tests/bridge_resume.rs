@@ -42,7 +42,7 @@ fn insert_confirmed_record(
     now: Timestamp,
 ) -> BridgeTransferId {
     let route =
-        BridgeRoute::new(BridgeChain::EthereumMainnet, BridgeChain::SolanaMainnetBeta).unwrap();
+        BridgeRoute::new(BridgeChain::EthereumMainnet, BridgeChain::SolanaMainnetBeta);
     let payer = ChainAccountAddress::evm(
         BridgeChain::EthereumMainnet,
         EvmAddress::parse("0x1111111111111111111111111111111111111111").unwrap(),

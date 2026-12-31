@@ -71,7 +71,7 @@ fn mint() -> MintId {
 }
 
 fn eth_to_sol() -> BridgeRoute {
-    BridgeRoute::new(BridgeChain::EthereumMainnet, BridgeChain::SolanaMainnetBeta).unwrap()
+    BridgeRoute::new(BridgeChain::EthereumMainnet, BridgeChain::SolanaMainnetBeta)
 }
 
 fn solana_recipient(owner: u8, ata: u8) -> BridgeRecipient {

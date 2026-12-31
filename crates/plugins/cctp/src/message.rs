@@ -173,14 +173,12 @@ pub(crate) fn decode_and_bind(
     let parsed = parse_raw(raw)?;
     let source_chain = parsed.header.source_domain.chain();
     let destination_chain = parsed.header.destination_domain.chain();
-    let route = constants::route_result(source_chain, destination_chain)
-        .ok_or(CctpErrorCode::WrongDomain)?;
-    if route != expected.route
-        || parsed.header.source_domain != expected.route.source_domain()
+    if parsed.header.source_domain != expected.route.source_domain()
         || parsed.header.destination_domain != expected.route.destination_domain()
     {
         return Err(CctpErrorCode::WrongDomain);
     }
+    let route = expected.route;
     let native_asset = constants::native_usdc(source_chain);
     if expected.asset != native_asset || expected.asset.chain() != source_chain {
         return Err(CctpErrorCode::WrongAsset);

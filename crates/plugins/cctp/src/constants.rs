@@ -1,8 +1,9 @@
-//! CCTP V2 protocol constants and the frozen route/domain/native-USDC
-//! allowlist. Everything here is crate-private; the public surface only
-//! exposes task shapes and declared result types.
+//! CCTP V2 protocol constants: versions, domains, finality thresholds, native
+//! USDC addresses and TokenMessenger deployments. Product route direction and
+//! the four approved routes live in the bridge-transfer ListRoutes operation;
+//! this module owns only protocol constants.
 
-use uniclaviger_data::bridge::{BridgeChain, BridgeMode, BridgeRoute, EvmAddress, NativeUsdcAsset};
+use uniclaviger_data::bridge::{BridgeChain, BridgeMode, EvmAddress, NativeUsdcAsset};
 use uniclaviger_data::shapes::{MintId, WalletAddress};
 
 /// CCTP V2 message header version.
@@ -106,9 +107,4 @@ pub(crate) const fn mode_for_threshold(threshold: u32) -> Option<BridgeMode> {
         FINALITY_STANDARD => Some(BridgeMode::Standard),
         _ => None,
     }
-}
-
-/// Only the four approved bidirectional native USDC routes exist.
-pub(crate) fn route_result(source: BridgeChain, destination: BridgeChain) -> Option<BridgeRoute> {
-    BridgeRoute::new(source, destination).ok()
 }

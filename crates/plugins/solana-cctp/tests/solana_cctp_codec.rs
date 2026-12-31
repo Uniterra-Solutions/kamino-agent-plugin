@@ -128,8 +128,7 @@ fn burn_request(
     ata: &WalletAddress,
 ) -> BurnPlanRequest {
     BurnPlanRequest {
-        route: BridgeRoute::new(BridgeChain::SolanaMainnetBeta, BridgeChain::EthereumMainnet)
-            .unwrap(),
+        route: BridgeRoute::new(BridgeChain::SolanaMainnetBeta, BridgeChain::EthereumMainnet),
         owner: owner.clone(),
         burn_token_account: token_account(owner, &wallet(USDC_MINT), ata),
         usdc_mint_account: valid_mint_account(),
