@@ -12,10 +12,11 @@
 //! attestation waiting inside a state machine. Time is supplied by the Host as
 //! discrete timestamps.
 //!
-//! The canonical digest encoder stays private to this crate:
+//! Policy judgements and the prepare/quote/amount/route operation flows stay
+//! crate private outside their public task handles:
 //!
 //! ```compile_fail
-//! use uniclaviger_component_bridge_transfer::policy::validate_preview_time;
+//! use uniclaviger_component_bridge_transfer::policy::prepare_transfer_flow;
 //! ```
 
 use uniclaviger_data::bridge::*;
@@ -944,136 +945,649 @@ fn judge_quote_costs(
 }
 
 uniclaviger_kernel::machine! {
-    /// Request policy gate: request mode -> explicit execution authorization ->
-    /// route/amount precheck -> quote -> approval decision -> permit/refuse.
-    pub bridge_policy_flow {
+    /// PrepareTransfer operation: Requested + Start resolves the recipient
+    /// precondition, then validates the exact quote, optionally resolves the
+    /// source allowance fact and answers Ready, ApprovalNeeded, Gaps or the
+    /// named MissingRecipient/InvalidQuote refusals. Every other cell is an
+    /// explicit reject returning None with no self-loop.
+    pub prepare_transfer_flow {
         initial: Requested;
         states {
-            Requested, SimulateRequested, ExecuteRequested, ExecuteAuthorized,
-            Prechecked, Quoted, ApproveNeeded, ApproveSkipped
+            Requested, ResolvingRecipient, ResolvingQuote, ResolvingAllowance, Finalizing
         }
-        terminal { Permitted, Refused }
+        terminal { Ready, ApprovalNeeded, Gaps, MissingRecipient, InvalidQuote }
         events {
-            ModeSimulate,
-            ModeExecute,
-            ExplicitlyAuthorized,
-            AuthorizationMissing,
-            PrecheckPassed,
-            PrecheckFailed,
-            QuoteReady,
-            QuoteFailed,
-            ApproveRequired,
-            ApproveNotRequired,
-            Permit
+            Begin, RecipientAccepted, RecipientMissing, QuoteAccepted, QuoteInvalid,
+            AllowanceNotApplicable, AllowanceSkip, AllowanceNeeded, AllowanceUnknown,
+            Finalize, ReachReady, ReachApprovalNeeded, ReachGaps,
+            ReachMissingRecipient, ReachInvalidQuote
         }
         open {}
         transitions {
             Requested {
-                ModeSimulate => SimulateRequested,
-                ModeExecute => ExecuteRequested,
-                ExplicitlyAuthorized => Requested,
-                AuthorizationMissing => Requested,
-                PrecheckPassed => Requested,
-                PrecheckFailed => Requested,
-                QuoteReady => Requested,
-                QuoteFailed => Requested,
-                ApproveRequired => Requested,
-                ApproveNotRequired => Requested,
-                Permit => Requested,
+                Begin => ResolvingRecipient,
             }
-            SimulateRequested {
-                ModeSimulate => SimulateRequested,
-                ModeExecute => SimulateRequested,
-                ExplicitlyAuthorized => SimulateRequested,
-                AuthorizationMissing => SimulateRequested,
-                PrecheckPassed => Prechecked,
-                PrecheckFailed => Refused,
-                QuoteReady => SimulateRequested,
-                QuoteFailed => SimulateRequested,
-                ApproveRequired => SimulateRequested,
-                ApproveNotRequired => SimulateRequested,
-                Permit => SimulateRequested,
+            ResolvingRecipient {
+                RecipientAccepted => ResolvingQuote,
+                RecipientMissing => Finalizing,
+                QuoteInvalid => Finalizing,
             }
-            ExecuteRequested {
-                ModeSimulate => ExecuteRequested,
-                ModeExecute => ExecuteRequested,
-                ExplicitlyAuthorized => ExecuteAuthorized,
-                AuthorizationMissing => Refused,
-                PrecheckPassed => ExecuteRequested,
-                PrecheckFailed => ExecuteRequested,
-                QuoteReady => ExecuteRequested,
-                QuoteFailed => ExecuteRequested,
-                ApproveRequired => ExecuteRequested,
-                ApproveNotRequired => ExecuteRequested,
-                Permit => ExecuteRequested,
+            ResolvingQuote {
+                QuoteAccepted => ResolvingAllowance,
+                QuoteInvalid => Finalizing,
             }
-            ExecuteAuthorized {
-                ModeSimulate => ExecuteAuthorized,
-                ModeExecute => ExecuteAuthorized,
-                ExplicitlyAuthorized => ExecuteAuthorized,
-                AuthorizationMissing => ExecuteAuthorized,
-                PrecheckPassed => Prechecked,
-                PrecheckFailed => Refused,
-                QuoteReady => ExecuteAuthorized,
-                QuoteFailed => ExecuteAuthorized,
-                ApproveRequired => ExecuteAuthorized,
-                ApproveNotRequired => ExecuteAuthorized,
-                Permit => ExecuteAuthorized,
+            ResolvingAllowance {
+                AllowanceNotApplicable => Finalizing,
+                AllowanceSkip => Finalizing,
+                AllowanceNeeded => Finalizing,
+                AllowanceUnknown => Finalizing,
             }
-            Prechecked {
-                ModeSimulate => Prechecked,
-                ModeExecute => Prechecked,
-                ExplicitlyAuthorized => Prechecked,
-                AuthorizationMissing => Prechecked,
-                PrecheckPassed => Prechecked,
-                PrecheckFailed => Prechecked,
-                QuoteReady => Quoted,
-                QuoteFailed => Refused,
-                ApproveRequired => Prechecked,
-                ApproveNotRequired => Prechecked,
-                Permit => Prechecked,
-            }
-            Quoted {
-                ModeSimulate => Quoted,
-                ModeExecute => Quoted,
-                ExplicitlyAuthorized => Quoted,
-                AuthorizationMissing => Quoted,
-                PrecheckPassed => Quoted,
-                PrecheckFailed => Quoted,
-                QuoteReady => Quoted,
-                QuoteFailed => Refused,
-                ApproveRequired => ApproveNeeded,
-                ApproveNotRequired => ApproveSkipped,
-                Permit => Quoted,
-            }
-            ApproveNeeded {
-                ModeSimulate => ApproveNeeded,
-                ModeExecute => ApproveNeeded,
-                ExplicitlyAuthorized => ApproveNeeded,
-                AuthorizationMissing => ApproveNeeded,
-                PrecheckPassed => ApproveNeeded,
-                PrecheckFailed => ApproveNeeded,
-                QuoteReady => ApproveNeeded,
-                QuoteFailed => ApproveNeeded,
-                ApproveRequired => ApproveNeeded,
-                ApproveNotRequired => ApproveNeeded,
-                Permit => Permitted,
-            }
-            ApproveSkipped {
-                ModeSimulate => ApproveSkipped,
-                ModeExecute => ApproveSkipped,
-                ExplicitlyAuthorized => ApproveSkipped,
-                AuthorizationMissing => ApproveSkipped,
-                PrecheckPassed => ApproveSkipped,
-                PrecheckFailed => ApproveSkipped,
-                QuoteReady => ApproveSkipped,
-                QuoteFailed => ApproveSkipped,
-                ApproveRequired => ApproveSkipped,
-                ApproveNotRequired => ApproveSkipped,
-                Permit => Permitted,
+            Finalizing {
+                Finalize => Finalizing,
+                ReachReady => Ready,
+                ReachApprovalNeeded => ApprovalNeeded,
+                ReachGaps => Gaps,
+                ReachMissingRecipient => MissingRecipient,
+                ReachInvalidQuote => InvalidQuote,
             }
         }
+        reject {
+            Requested { RecipientAccepted, RecipientMissing, QuoteAccepted, QuoteInvalid, AllowanceNotApplicable, AllowanceSkip, AllowanceNeeded, AllowanceUnknown, Finalize, ReachReady, ReachApprovalNeeded, ReachGaps, ReachMissingRecipient, ReachInvalidQuote }
+            ResolvingRecipient { Begin, QuoteAccepted, AllowanceNotApplicable, AllowanceSkip, AllowanceNeeded, AllowanceUnknown, Finalize, ReachReady, ReachApprovalNeeded, ReachGaps, ReachMissingRecipient, ReachInvalidQuote }
+            ResolvingQuote { Begin, RecipientAccepted, RecipientMissing, AllowanceNotApplicable, AllowanceSkip, AllowanceNeeded, AllowanceUnknown, Finalize, ReachReady, ReachApprovalNeeded, ReachGaps, ReachMissingRecipient, ReachInvalidQuote }
+            ResolvingAllowance { Begin, RecipientAccepted, RecipientMissing, QuoteAccepted, QuoteInvalid, Finalize, ReachReady, ReachApprovalNeeded, ReachGaps, ReachMissingRecipient, ReachInvalidQuote }
+            Finalizing { Begin, RecipientAccepted, RecipientMissing, QuoteAccepted, QuoteInvalid, AllowanceNotApplicable, AllowanceSkip, AllowanceNeeded, AllowanceUnknown }
+        }
     }
+}
+
+/// Declared recipient fact for the PrepareTransfer recipient permit. A
+/// resolved recipient carries the checked destination binding; an unavailable
+/// recipient carries the original refusal (for example a missing Solana ATA)
+/// without converting it into an empty or zero value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrepareRecipientFact {
+    Resolved(BridgeRecipient),
+    Unavailable(BridgeError),
+}
+
+/// Declared input for the PrepareTransfer recipient permit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrepareTransferRecipientInput {
+    pub route: BridgeRoute,
+    pub payer: ChainAccountAddress,
+    pub recipient: PrepareRecipientFact,
+    pub amount: UsdcAmount,
+    pub mode: BridgeMode,
+    pub fee_bound: UsdcFee,
+}
+
+/// Opaque request token returned after the recipient precondition passes and
+/// consumed by the PrepareTransfer quote permit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrepareTransferQuoteRequest {
+    route: BridgeRoute,
+    payer: ChainAccountAddress,
+    recipient: BridgeRecipient,
+    amount: UsdcAmount,
+    mode: BridgeMode,
+    fee_bound: UsdcFee,
+}
+
+/// Declared quote fact supplied to the PrepareTransfer quote permit. A quote
+/// refusal carries the original error; a quoted answer records the exact
+/// owner-supplied quote facts for validation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrepareTransferQuoteFact {
+    Quoted(BridgeQuote),
+    Unavailable(BridgeError),
+}
+
+/// Opaque request token returned after quote validation when the source chain
+/// requires an allowance check. It carries the validated quote and known gaps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrepareTransferAllowanceRequest {
+    request: PrepareTransferQuoteRequest,
+    quote: BridgeQuote,
+    gaps: Vec<BridgeFieldReason>,
+}
+
+/// Declared allowance fact for the optional PrepareTransfer allowance permit.
+/// Unknown allowance is an explicit unknown reason and is never treated as
+/// zero or as sufficient. Required carries the exact reviewed suggestion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrepareTransferAllowanceFact {
+    NotApplicable,
+    NotRequired,
+    Required {
+        spender: EvmAddress,
+        amount: UsdcAmount,
+    },
+    Unknown(UnknownReason),
+    Unavailable(BridgeError),
+}
+
+/// Approval recommendation answered by PrepareTransfer. Prepare only reports
+/// the recommendation; it performs no approve effect.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrepareTransferApproval {
+    NotApplicable,
+    NotRequired,
+    Required {
+        spender: EvmAddress,
+        amount: UsdcAmount,
+    },
+    Unknown(UnknownReason),
+}
+
+/// Complete PrepareTransfer answer with the sealed terminal, validated quote,
+/// known gaps, approval recommendation and original refusal when one applies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrepareTransferOutcome {
+    pub terminal: prepare_transfer_flow::State,
+    pub route: BridgeRoute,
+    pub payer: ChainAccountAddress,
+    pub recipient: Option<BridgeRecipient>,
+    pub amount: UsdcAmount,
+    pub mode: BridgeMode,
+    pub fee_bound: UsdcFee,
+    pub quote: Option<BridgeQuote>,
+    pub approval: PrepareTransferApproval,
+    pub gaps: Vec<BridgeFieldReason>,
+    pub error: Option<BridgeError>,
+}
+
+impl PrepareTransferOutcome {
+    pub fn terminal_state(&self) -> prepare_transfer_flow::State {
+        self.terminal
+    }
+}
+
+/// Intermediate result of one PrepareTransfer permit: either the next permit
+/// request or a complete terminal outcome.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrepareTransferStep {
+    NeedsQuote(PrepareTransferQuoteRequest),
+    NeedsAllowance(PrepareTransferAllowanceRequest),
+    Complete(PrepareTransferOutcome),
+}
+
+/// The single public PrepareTransfer operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct PrepareTransferTask;
+
+impl PrepareTransferTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    /// Recipient permit: validate recipient/payer/amount/fee-bound
+    /// preconditions and answer MissingRecipient or InvalidQuote, or return
+    /// the quote permit request.
+    pub fn recipient(&self, input: PrepareTransferRecipientInput) -> PrepareTransferStep {
+        let state = prepare_transfer_flow::State::Requested
+            .step(prepare_transfer_flow::Event::Begin)
+            .expect("prepare_transfer_flow accepts Begin from Requested");
+        debug_assert_eq!(state, prepare_transfer_flow::State::ResolvingRecipient);
+        let route = input.route;
+        let payer = input.payer;
+        let amount = input.amount;
+        let mode = input.mode;
+        let fee_bound = input.fee_bound;
+        let (recipient, refusal) = match input.recipient {
+            PrepareRecipientFact::Resolved(recipient) => {
+                if recipient.chain() != route.destination() {
+                    (
+                        None,
+                        Some((
+                            PrepareTransferFailureKind::MissingRecipient,
+                            bridge_error(
+                                BridgeErrorCode::WrongChain,
+                                BridgeStage::Precheck,
+                                false,
+                                "use a recipient account on the route destination chain",
+                            ),
+                        )),
+                    )
+                } else {
+                    (Some(recipient), None)
+                }
+            }
+            PrepareRecipientFact::Unavailable(error) => (
+                None,
+                Some((PrepareTransferFailureKind::MissingRecipient, error)),
+            ),
+        };
+        if let Some((kind, error)) = refusal {
+            let event = match kind {
+                PrepareTransferFailureKind::MissingRecipient => {
+                    prepare_transfer_flow::Event::RecipientMissing
+                }
+            };
+            let outcome = prepare_failure_outcome(
+                match kind {
+                    PrepareTransferFailureKind::MissingRecipient => {
+                        prepare_transfer_flow::State::MissingRecipient
+                    }
+                },
+                route,
+                payer,
+                None,
+                amount,
+                mode,
+                fee_bound,
+                None,
+                Vec::new(),
+                error,
+            );
+            let terminal = drive_prepare_terminal(state, event, outcome.terminal);
+            debug_assert_eq!(terminal, outcome.terminal);
+            return PrepareTransferStep::Complete(outcome);
+        }
+        let recipient = recipient.expect("checked recipient exists");
+        if let Err(error) = validate_prepare_preconditions(route, payer.chain(), amount, fee_bound) {
+            let outcome = prepare_failure_outcome(
+                prepare_transfer_flow::State::InvalidQuote,
+                route,
+                payer,
+                Some(recipient),
+                amount,
+                mode,
+                fee_bound,
+                None,
+                Vec::new(),
+                error,
+            );
+            let terminal = drive_prepare_terminal(
+                state,
+                prepare_transfer_flow::Event::QuoteInvalid,
+                outcome.terminal,
+            );
+            debug_assert_eq!(terminal, outcome.terminal);
+            return PrepareTransferStep::Complete(outcome);
+        }
+        let next = state
+            .step(prepare_transfer_flow::Event::RecipientAccepted)
+            .expect("prepare_transfer_flow declares accepted recipient");
+        debug_assert_eq!(next, prepare_transfer_flow::State::ResolvingQuote);
+        PrepareTransferStep::NeedsQuote(PrepareTransferQuoteRequest {
+            route,
+            payer,
+            recipient,
+            amount,
+            mode,
+            fee_bound,
+        })
+    }
+
+    /// Quote permit: validate the exact quote against the request and collect
+    /// explicit known gaps. EVM-source routes return the allowance permit
+    /// request; non-EVM routes complete directly with NotApplicable.
+    pub fn quote(
+        &self,
+        request: PrepareTransferQuoteRequest,
+        fact: PrepareTransferQuoteFact,
+    ) -> PrepareTransferStep {
+        let state = prepare_transfer_flow::State::ResolvingQuote;
+        let route = request.route;
+        let payer = request.payer.clone();
+        let recipient = request.recipient.clone();
+        let amount = request.amount;
+        let mode = request.mode;
+        let fee_bound = request.fee_bound;
+        let quote = match fact {
+            PrepareTransferQuoteFact::Quoted(quote) => match validate_prepare_quote(&request, &quote) {
+                Ok(()) => quote,
+                Err(error) => {
+                    let outcome = prepare_failure_outcome(
+                        prepare_transfer_flow::State::InvalidQuote,
+                        route,
+                        payer,
+                        Some(recipient),
+                        amount,
+                        mode,
+                        fee_bound,
+                        Some(quote),
+                        Vec::new(),
+                        error,
+                    );
+                    let terminal = drive_prepare_terminal(
+                        state,
+                        prepare_transfer_flow::Event::QuoteInvalid,
+                        outcome.terminal,
+                    );
+                    debug_assert_eq!(terminal, outcome.terminal);
+                    return PrepareTransferStep::Complete(outcome);
+                }
+            },
+            PrepareTransferQuoteFact::Unavailable(error) => {
+                let outcome = prepare_failure_outcome(
+                    prepare_transfer_flow::State::InvalidQuote,
+                    route,
+                    payer,
+                    Some(recipient),
+                    amount,
+                    mode,
+                    fee_bound,
+                    None,
+                    Vec::new(),
+                    error,
+                );
+                let terminal = drive_prepare_terminal(
+                    state,
+                    prepare_transfer_flow::Event::QuoteInvalid,
+                    outcome.terminal,
+                );
+                debug_assert_eq!(terminal, outcome.terminal);
+                return PrepareTransferStep::Complete(outcome);
+            }
+        };
+        let gaps = prepare_quote_gaps(&quote);
+        let next = state
+            .step(prepare_transfer_flow::Event::QuoteAccepted)
+            .expect("prepare_transfer_flow declares accepted quote");
+        debug_assert_eq!(next, prepare_transfer_flow::State::ResolvingAllowance);
+        if route.source().evm_chain_id().is_some() {
+            return PrepareTransferStep::NeedsAllowance(PrepareTransferAllowanceRequest {
+                request,
+                quote,
+                gaps,
+            });
+        }
+        let outcome = complete_prepare(
+            &request,
+            Some(quote),
+            PrepareTransferApproval::NotApplicable,
+            gaps,
+            None,
+        );
+        let finalizing = next
+            .step(prepare_transfer_flow::Event::AllowanceNotApplicable)
+            .expect("prepare_transfer_flow declares non-EVM allowance not applicable");
+        let terminal = finalize_prepare(finalizing, outcome.terminal);
+        debug_assert_eq!(terminal, outcome.terminal);
+        PrepareTransferStep::Complete(outcome)
+    }
+
+    /// Optional allowance permit: consume the declared allowance fact and
+    /// answer ApprovalNeeded, Gaps, Ready or an original allowance refusal.
+    pub fn allowance(
+        &self,
+        request: PrepareTransferAllowanceRequest,
+        fact: PrepareTransferAllowanceFact,
+    ) -> PrepareTransferOutcome {
+        let state = prepare_transfer_flow::State::ResolvingAllowance;
+        let PrepareTransferAllowanceRequest {
+            request: checked,
+            quote,
+            mut gaps,
+        } = request;
+        let (event, approval, error) = match fact {
+            PrepareTransferAllowanceFact::NotApplicable => (
+                prepare_transfer_flow::Event::AllowanceNotApplicable,
+                PrepareTransferApproval::NotApplicable,
+                None,
+            ),
+            PrepareTransferAllowanceFact::NotRequired => (
+                prepare_transfer_flow::Event::AllowanceSkip,
+                PrepareTransferApproval::NotRequired,
+                None,
+            ),
+            PrepareTransferAllowanceFact::Required { spender, amount } => (
+                prepare_transfer_flow::Event::AllowanceNeeded,
+                PrepareTransferApproval::Required { spender, amount },
+                None,
+            ),
+            PrepareTransferAllowanceFact::Unknown(reason) => {
+                gaps.push(prepare_reason("allowance", reason.message()));
+                (
+                    prepare_transfer_flow::Event::AllowanceUnknown,
+                    PrepareTransferApproval::Unknown(reason),
+                    None,
+                )
+            }
+            PrepareTransferAllowanceFact::Unavailable(error) => {
+                gaps.push(prepare_reason("allowance", error.next_action()));
+                (
+                    prepare_transfer_flow::Event::AllowanceUnknown,
+                    PrepareTransferApproval::NotApplicable,
+                    Some(error),
+                )
+            }
+        };
+        let outcome = complete_prepare(&checked, Some(quote), approval, gaps, error);
+        let finalizing = state
+            .step(event)
+            .expect("prepare_transfer_flow declares the judged allowance event");
+        let terminal = finalize_prepare(finalizing, outcome.terminal);
+        debug_assert_eq!(terminal, outcome.terminal);
+        outcome
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PrepareTransferFailureKind {
+    MissingRecipient,
+}
+
+fn prepare_reason(field: &str, reason: &str) -> BridgeFieldReason {
+    BridgeFieldReason::new(field, reason).expect("static bridge prepare reason is valid")
+}
+
+fn check_prepare_terms(amount: UsdcAmount, fee_bound: UsdcFee) -> Result<(), BridgeError> {
+    let outcome = CheckProtocolAmountTask::new().check(CheckProtocolAmountInput::Terms {
+        amount,
+        fee_bound,
+    });
+    match outcome.error_code {
+        None => Ok(()),
+        Some(BridgeErrorCode::AmountOutOfBounds) => Err(bridge_error(
+            BridgeErrorCode::AmountOutOfBounds,
+            BridgeStage::Precheck,
+            false,
+            "provide a native USDC amount between 0.000001 and 10000000",
+        )),
+        Some(BridgeErrorCode::InvalidFeeBound) => Err(bridge_error(
+            BridgeErrorCode::InvalidFeeBound,
+            BridgeStage::Precheck,
+            false,
+            "provide a fee bound lower than the transfer amount so the minimum received amount is positive",
+        )),
+        Some(BridgeErrorCode::NetAmountNotPositive) => Err(bridge_error(
+            BridgeErrorCode::NetAmountNotPositive,
+            BridgeStage::Precheck,
+            false,
+            "increase the transfer amount or lower the fee bound so the net amount is positive",
+        )),
+        Some(_) => Err(contract_violation()),
+    }
+}
+
+fn validate_prepare_preconditions(
+    route: BridgeRoute,
+    payer_chain: BridgeChain,
+    amount: UsdcAmount,
+    fee_bound: UsdcFee,
+) -> Result<(), BridgeError> {
+    if !route_approved(route.source(), route.destination()) {
+        return Err(bridge_error(
+            BridgeErrorCode::UnsupportedRoute,
+            BridgeStage::Precheck,
+            false,
+            "use one of the four approved bidirectional native USDC routes",
+        ));
+    }
+    if payer_chain != route.source() {
+        return Err(bridge_error(
+            BridgeErrorCode::WrongChain,
+            BridgeStage::Precheck,
+            false,
+            "use a payer account on the route source chain",
+        ));
+    }
+    check_prepare_terms(amount, fee_bound)
+}
+
+fn validate_prepare_quote(
+    request: &PrepareTransferQuoteRequest,
+    quote: &BridgeQuote,
+) -> Result<(), BridgeError> {
+    if quote.route() != request.route
+        || quote.amount() != request.amount
+        || quote.mode() != request.mode
+    {
+        return Err(bridge_error(
+            BridgeErrorCode::InvalidInput,
+            BridgeStage::Quote,
+            false,
+            "re-quote the exact route, amount and mode before confirmation",
+        ));
+    }
+    if quote.fee_bound().base_units() > request.fee_bound.base_units() {
+        return Err(bridge_error(
+            BridgeErrorCode::FeeExceeded,
+            BridgeStage::Quote,
+            false,
+            "re-quote with a fee bound at or below the requested fee ceiling",
+        ));
+    }
+    check_prepare_terms(quote.amount(), quote.fee_bound())?;
+    if let Fact::Known(fee) = quote.protocol_fee() {
+        if fee.base_units() > quote.fee_bound().base_units() {
+            return Err(bridge_error(
+                BridgeErrorCode::FeeExceeded,
+                BridgeStage::Quote,
+                false,
+                "re-quote because the estimated protocol fee exceeds the fee bound",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn prepare_quote_gaps(quote: &BridgeQuote) -> Vec<BridgeFieldReason> {
+    let mut gaps = Vec::new();
+    if let Fact::Unknown(reason) = quote.protocol_fee() {
+        gaps.push(prepare_reason("protocolFee", reason.message()));
+    }
+    if let Fact::Unknown(reason) = quote.source_native_fee() {
+        gaps.push(prepare_reason("sourceNativeFee", reason.message()));
+    }
+    if let Fact::Unknown(reason) = quote.destination_native_fee() {
+        gaps.push(prepare_reason("destinationNativeFee", reason.message()));
+    }
+    if let Fact::Unknown(reason) = quote.approve_cost() {
+        gaps.push(prepare_reason("approveCost", reason.message()));
+    }
+    if let Fact::Unknown(reason) = quote.solana_rent() {
+        gaps.push(prepare_reason("solanaRent", reason.message()));
+    }
+    gaps
+}
+
+fn prepare_terminal_for(
+    approval: &PrepareTransferApproval,
+    gaps: &[BridgeFieldReason],
+)-> prepare_transfer_flow::State {
+    match approval {
+        PrepareTransferApproval::Required { .. } => prepare_transfer_flow::State::ApprovalNeeded,
+        _ if !gaps.is_empty() => prepare_transfer_flow::State::Gaps,
+        _ => prepare_transfer_flow::State::Ready,
+    }
+}
+
+fn complete_prepare(
+    request: &PrepareTransferQuoteRequest,
+    quote: Option<BridgeQuote>,
+    approval: PrepareTransferApproval,
+    gaps: Vec<BridgeFieldReason>,
+    error: Option<BridgeError>,
+) -> PrepareTransferOutcome {
+    let terminal = prepare_terminal_for(&approval, &gaps);
+    PrepareTransferOutcome {
+        terminal,
+        route: request.route,
+        payer: request.payer.clone(),
+        recipient: Some(request.recipient.clone()),
+        amount: request.amount,
+        mode: request.mode,
+        fee_bound: request.fee_bound,
+        quote,
+        approval,
+        gaps,
+        error,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_failure_outcome(
+    terminal: prepare_transfer_flow::State,
+    route: BridgeRoute,
+    payer: ChainAccountAddress,
+    recipient: Option<BridgeRecipient>,
+    amount: UsdcAmount,
+    mode: BridgeMode,
+    fee_bound: UsdcFee,
+    quote: Option<BridgeQuote>,
+    gaps: Vec<BridgeFieldReason>,
+    error: BridgeError,
+) -> PrepareTransferOutcome {
+    PrepareTransferOutcome {
+        terminal,
+        route,
+        payer,
+        recipient,
+        amount,
+        mode,
+        fee_bound,
+        quote,
+        approval: PrepareTransferApproval::NotApplicable,
+        gaps,
+        error: Some(error),
+    }
+}
+
+fn reach_prepare_event(terminal: prepare_transfer_flow::State) -> prepare_transfer_flow::Event {
+    match terminal {
+        prepare_transfer_flow::State::Ready => prepare_transfer_flow::Event::ReachReady,
+        prepare_transfer_flow::State::ApprovalNeeded => {
+            prepare_transfer_flow::Event::ReachApprovalNeeded
+        }
+        prepare_transfer_flow::State::Gaps => prepare_transfer_flow::Event::ReachGaps,
+        prepare_transfer_flow::State::MissingRecipient => {
+            prepare_transfer_flow::Event::ReachMissingRecipient
+        }
+        prepare_transfer_flow::State::InvalidQuote => {
+            prepare_transfer_flow::Event::ReachInvalidQuote
+        }
+        other => panic!("unexpected PrepareTransfer terminal {other:?}"),
+    }
+}
+
+fn finalize_prepare(
+    finalizing: prepare_transfer_flow::State,
+    terminal: prepare_transfer_flow::State,
+) -> prepare_transfer_flow::State {
+    let mut state = finalizing
+        .step(prepare_transfer_flow::Event::Finalize)
+        .expect("prepare_transfer_flow declares Finalize from Finalizing");
+    state = state
+        .step(reach_prepare_event(terminal))
+        .expect("prepare_transfer_flow declares the judged terminal");
+    debug_assert_eq!(state, terminal);
+    state
+}
+
+fn drive_prepare_terminal(
+    state: prepare_transfer_flow::State,
+    stage_event: prepare_transfer_flow::Event,
+    terminal: prepare_transfer_flow::State,
+) -> prepare_transfer_flow::State {
+    let finalizing = state
+        .step(stage_event)
+        .expect("prepare_transfer_flow declares the judged stage event");
+    debug_assert_eq!(finalizing, prepare_transfer_flow::State::Finalizing);
+    finalize_prepare(finalizing, terminal)
 }
 
 /// Static bridge error constructor. All call sites use fixed action text.
@@ -1119,487 +1633,4 @@ pub enum BridgeRequestMode {
 pub enum BridgeExecutionAuthority {
     Disabled,
     ExplicitlyAuthorized,
-}
-
-/// Whether the source chain requires an approval step before burn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BridgeApprovalDecision {
-    Required,
-    Skipped,
-}
-
-/// Checked request inputs used by the precheck and quote gates.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BridgePrecheckRequest {
-    route: BridgeRoute,
-    amount: UsdcAmount,
-    mode: BridgeMode,
-    payer: ChainAccountAddress,
-    recipient: BridgeRecipient,
-    fee_bound: UsdcFee,
-}
-
-impl BridgePrecheckRequest {
-    pub fn new(
-        route: BridgeRoute,
-        amount: UsdcAmount,
-        mode: BridgeMode,
-        payer: ChainAccountAddress,
-        recipient: BridgeRecipient,
-        fee_bound: UsdcFee,
-    ) -> Result<Self, BridgeError> {
-        let request = Self {
-            route,
-            amount,
-            mode,
-            payer,
-            recipient,
-            fee_bound,
-        };
-        request.validate()?;
-        Ok(request)
-    }
-
-    /// Route/amount precheck: amount bounds, fee bound below amount, positive
-    /// net and payer/recipient chain agreement with the route.
-    pub fn validate(&self) -> Result<(), BridgeError> {
-        let task = CheckProtocolAmountTask::new();
-        let amount_check = task.check(CheckProtocolAmountInput::Amount {
-            amount: self.amount,
-        });
-        if amount_check.error_code == Some(BridgeErrorCode::AmountOutOfBounds) {
-            return Err(bridge_error(
-                BridgeErrorCode::AmountOutOfBounds,
-                BridgeStage::Precheck,
-                false,
-                "provide a native USDC amount between 0.000001 and 10000000",
-            ));
-        }
-        if self.payer.chain() != self.route.source() {
-            return Err(bridge_error(
-                BridgeErrorCode::WrongChain,
-                BridgeStage::Precheck,
-                false,
-                "use a payer account on the route source chain",
-            ));
-        }
-        if self.recipient.chain() != self.route.destination() {
-            return Err(bridge_error(
-                BridgeErrorCode::WrongChain,
-                BridgeStage::Precheck,
-                false,
-                "use a recipient account on the route destination chain",
-            ));
-        }
-        validate_fee_bound(self.amount, self.fee_bound)?;
-        Ok(())
-    }
-
-    pub fn route(&self) -> BridgeRoute {
-        self.route
-    }
-
-    pub fn amount(&self) -> UsdcAmount {
-        self.amount
-    }
-
-    pub fn mode(&self) -> BridgeMode {
-        self.mode
-    }
-
-    pub fn payer(&self) -> &ChainAccountAddress {
-        &self.payer
-    }
-
-    pub fn recipient(&self) -> &BridgeRecipient {
-        &self.recipient
-    }
-
-    pub fn fee_bound(&self) -> UsdcFee {
-        self.fee_bound
-    }
-}
-
-/// Validate that the fee bound is strictly below the transfer amount so the
-/// minimum received amount stays positive through the CheckProtocolAmount
-/// operation. Equality with the amount is refused.
-pub(crate) fn validate_fee_bound(amount: UsdcAmount, fee_bound: UsdcFee) -> Result<(), BridgeError> {
-    let outcome = CheckProtocolAmountTask::new().check(CheckProtocolAmountInput::Terms {
-        amount,
-        fee_bound,
-    });
-    match outcome.error_code {
-        None => Ok(()),
-        Some(BridgeErrorCode::AmountOutOfBounds) => Err(bridge_error(
-            BridgeErrorCode::AmountOutOfBounds,
-            BridgeStage::Precheck,
-            false,
-            "provide a native USDC amount between 0.000001 and 10000000",
-        )),
-        Some(BridgeErrorCode::InvalidFeeBound) => Err(bridge_error(
-            BridgeErrorCode::InvalidFeeBound,
-            BridgeStage::Precheck,
-            false,
-            "provide a fee bound lower than the transfer amount so the minimum received amount is positive",
-        )),
-        Some(BridgeErrorCode::NetAmountNotPositive) => Err(bridge_error(
-            BridgeErrorCode::NetAmountNotPositive,
-            BridgeStage::Precheck,
-            false,
-            "increase the transfer amount or lower the fee bound so the net amount is positive",
-        )),
-        Some(_) => Err(contract_violation()),
-    }
-}
-
-/// Validate that a quote answers the exact prechecked request. The quoted fee
-/// bound may be lower than the caller ceiling but never above it. Equality with
-/// the ceiling is accepted and one base unit above is refused.
-pub(crate) fn validate_quote(
-    request: &BridgePrecheckRequest,
-    quote: &BridgeQuote,
-) -> Result<(), BridgeError> {
-    if quote.route() != request.route()
-        || quote.amount() != request.amount()
-        || quote.mode() != request.mode()
-    {
-        return Err(bridge_error(
-            BridgeErrorCode::InvalidInput,
-            BridgeStage::Quote,
-            false,
-            "re-quote the exact route, amount and mode before confirmation",
-        ));
-    }
-    if quote.fee_bound().base_units() > request.fee_bound().base_units() {
-        return Err(bridge_error(
-            BridgeErrorCode::FeeExceeded,
-            BridgeStage::Quote,
-            false,
-            "re-quote with a fee bound at or below the requested fee ceiling",
-        ));
-    }
-    validate_fee_bound(quote.amount(), quote.fee_bound())?;
-    if let Fact::Known(fee) = quote.protocol_fee() {
-        if fee.base_units() > quote.fee_bound().base_units() {
-            return Err(bridge_error(
-                BridgeErrorCode::FeeExceeded,
-                BridgeStage::Quote,
-                false,
-                "re-quote because the estimated protocol fee exceeds the fee bound",
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// Inclusive measured-fee check against a confirmed fee bound. Equality is
-/// accepted; one base unit over the bound is refused.
-pub(crate) fn check_measured_fee(fee_bound: UsdcFee, measured: UsdcFee) -> Result<(), BridgeError> {
-    if measured.base_units() > fee_bound.base_units() {
-        return Err(bridge_error(
-            BridgeErrorCode::FeeExceeded,
-            BridgeStage::Execute,
-            false,
-            "re-quote and reconfirm because the measured fee exceeds the confirmed fee bound",
-        ));
-    }
-    Ok(())
-}
-
-/// Validate the fixed 300000 ms preview TTL and inclusive-before-expiry window
-/// against a Host-supplied clock. Clock regression and `now >= expires_at` are
-/// refused. The exact TTL is accepted; one millisecond short or long is refused.
-pub(crate) fn validate_preview_time(
-    issued_at: Timestamp,
-    expires_at: Timestamp,
-    now: Timestamp,
-    last_observed: Option<Timestamp>,
-) -> Result<(), BridgeError> {
-    if issued_at.as_millis() < 0 {
-        return Err(bridge_error(
-            BridgeErrorCode::PreviewUnavailable,
-            BridgeStage::Preview,
-            false,
-            "re-simulate with a positive issue timestamp",
-        ));
-    }
-    let expected = issued_at
-        .as_millis()
-        .checked_add(BRIDGE_PREVIEW_TTL_MILLIS)
-        .ok_or_else(|| {
-            bridge_error(
-                BridgeErrorCode::ConfirmationExpired,
-                BridgeStage::Confirm,
-                false,
-                "re-simulate because the preview expiry overflows",
-            )
-        })?;
-    if expires_at.as_millis() != expected {
-        return Err(bridge_error(
-            BridgeErrorCode::ConfirmationExpired,
-            BridgeStage::Confirm,
-            false,
-            "re-simulate because preview validity must be exactly 300000 ms",
-        ));
-    }
-    if let Some(last) = last_observed {
-        if now.as_millis() < last.as_millis() {
-            return Err(bridge_error(
-                BridgeErrorCode::ConfirmationExpired,
-                BridgeStage::Confirm,
-                false,
-                "clock moved backwards; reject the confirmation and re-simulate",
-            ));
-        }
-    }
-    if now.as_millis() < issued_at.as_millis() {
-        return Err(bridge_error(
-            BridgeErrorCode::ConfirmationExpired,
-            BridgeStage::Confirm,
-            false,
-            "clock is earlier than the preview issue time; re-simulate",
-        ));
-    }
-    if now.as_millis() >= expires_at.as_millis() {
-        return Err(bridge_error(
-            BridgeErrorCode::ConfirmationExpired,
-            BridgeStage::Confirm,
-            false,
-            "the 300000 ms preview window expired; re-simulate and reconfirm",
-        ));
-    }
-    Ok(())
-}
-
-/// Events accepted by the policy session.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BridgePolicyEvent {
-    ModeSimulate,
-    ModeExecute,
-    ExplicitlyAuthorized,
-    AuthorizationMissing,
-    PrecheckPassed,
-    PrecheckFailed(BridgeError),
-    QuoteReady,
-    QuoteFailed(BridgeError),
-    ApproveRequired,
-    ApproveNotRequired,
-    Permit,
-}
-
-/// Result of one policy event step.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BridgePolicyOutcome {
-    pub state: bridge_policy_flow::State,
-    pub accepted: bool,
-    pub error: Option<BridgeError>,
-}
-
-/// Decision returned after a permitted request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BridgePolicyDecision {
-    pub mode: BridgeRequestMode,
-    pub approval: BridgeApprovalDecision,
-}
-
-fn policy_terminal(state: bridge_policy_flow::State) -> bool {
-    matches!(
-        state,
-        bridge_policy_flow::State::Permitted | bridge_policy_flow::State::Refused
-    )
-}
-
-/// Policy session over the declared policy flow. Every event result must be
-/// checked; out-of-stage events and events after a terminal state record a
-/// contract violation and never move the state.
-#[derive(Debug, Clone)]
-pub struct BridgePolicySession {
-    state: bridge_policy_flow::State,
-    last_error: Option<BridgeError>,
-    contract_errors: Vec<BridgeError>,
-}
-
-impl Default for BridgePolicySession {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl BridgePolicySession {
-    pub fn new() -> Self {
-        Self {
-            state: bridge_policy_flow::State::Requested,
-            last_error: None,
-            contract_errors: Vec::new(),
-        }
-    }
-
-    pub fn state(&self) -> bridge_policy_flow::State {
-        self.state
-    }
-
-    pub fn last_error(&self) -> Option<&BridgeError> {
-        self.last_error.as_ref()
-    }
-
-    pub fn contract_errors(&self) -> &[BridgeError] {
-        &self.contract_errors
-    }
-
-    fn record_contract_error(&mut self) -> BridgePolicyOutcome {
-        let error = contract_violation();
-        self.contract_errors.push(error.clone());
-        self.last_error = Some(error.clone());
-        BridgePolicyOutcome {
-            state: self.state,
-            accepted: false,
-            error: Some(error),
-        }
-    }
-
-    /// Advance one declared policy event. Non-stage events keep the state and
-    /// report a contract violation instead of being ignored.
-    pub fn advance(&mut self, event: BridgePolicyEvent) -> BridgePolicyOutcome {
-        if policy_terminal(self.state) {
-            return self.record_contract_error();
-        }
-        let (machine_event, event_error) = match event {
-            BridgePolicyEvent::ModeSimulate => (bridge_policy_flow::Event::ModeSimulate, None),
-            BridgePolicyEvent::ModeExecute => (bridge_policy_flow::Event::ModeExecute, None),
-            BridgePolicyEvent::ExplicitlyAuthorized => {
-                (bridge_policy_flow::Event::ExplicitlyAuthorized, None)
-            }
-            BridgePolicyEvent::AuthorizationMissing => (
-                bridge_policy_flow::Event::AuthorizationMissing,
-                Some(bridge_error(
-                    BridgeErrorCode::ExecutionDisabled,
-                    BridgeStage::Confirm,
-                    false,
-                    "supply explicit execution authorization for this step",
-                )),
-            ),
-            BridgePolicyEvent::PrecheckPassed => (bridge_policy_flow::Event::PrecheckPassed, None),
-            BridgePolicyEvent::PrecheckFailed(error) => {
-                (bridge_policy_flow::Event::PrecheckFailed, Some(error))
-            }
-            BridgePolicyEvent::QuoteReady => (bridge_policy_flow::Event::QuoteReady, None),
-            BridgePolicyEvent::QuoteFailed(error) => {
-                (bridge_policy_flow::Event::QuoteFailed, Some(error))
-            }
-            BridgePolicyEvent::ApproveRequired => {
-                (bridge_policy_flow::Event::ApproveRequired, None)
-            }
-            BridgePolicyEvent::ApproveNotRequired => {
-                (bridge_policy_flow::Event::ApproveNotRequired, None)
-            }
-            BridgePolicyEvent::Permit => (bridge_policy_flow::Event::Permit, None),
-        };
-        let Some(next) = self.state.step(machine_event) else {
-            return self.record_contract_error();
-        };
-        if next == self.state {
-            return self.record_contract_error();
-        }
-        self.state = next;
-        self.last_error = event_error;
-        BridgePolicyOutcome {
-            state: self.state,
-            accepted: true,
-            error: self.last_error.clone(),
-        }
-    }
-
-    fn require_state(&mut self, expected: bridge_policy_flow::State) -> Result<(), BridgeError> {
-        if self.state != expected {
-            self.contract_errors.push(contract_violation());
-            self.last_error = Some(contract_violation());
-            return Err(contract_violation());
-        }
-        Ok(())
-    }
-
-    /// Decide policy for one checked request and quote. Simulate is permitted
-    /// without authorization; execute requires explicit authorization and is
-    /// otherwise refused with `ExecutionDisabled`. Precheck and quote failures
-    /// terminate in `Refused` without producing a usable decision.
-    #[allow(clippy::too_many_arguments)]
-    pub fn decide(
-        &mut self,
-        request: &BridgePrecheckRequest,
-        quote: &BridgeQuote,
-        mode: BridgeRequestMode,
-        authority: BridgeExecutionAuthority,
-        approval: BridgeApprovalDecision,
-    ) -> Result<BridgePolicyDecision, BridgeError> {
-        self.require_state(bridge_policy_flow::State::Requested)?;
-        match mode {
-            BridgeRequestMode::Simulate => {
-                let outcome = self.advance(BridgePolicyEvent::ModeSimulate);
-                if !outcome.accepted {
-                    return Err(outcome.error.unwrap_or_else(contract_violation));
-                }
-            }
-            BridgeRequestMode::Execute(_) => {
-                let outcome = self.advance(BridgePolicyEvent::ModeExecute);
-                if !outcome.accepted {
-                    return Err(outcome.error.unwrap_or_else(contract_violation));
-                }
-                match authority {
-                    BridgeExecutionAuthority::Disabled => {
-                        let outcome = self.advance(BridgePolicyEvent::AuthorizationMissing);
-                        if !outcome.accepted || outcome.state != bridge_policy_flow::State::Refused
-                        {
-                            return Err(outcome.error.unwrap_or_else(contract_violation));
-                        }
-                        return Err(bridge_error(
-                            BridgeErrorCode::ExecutionDisabled,
-                            BridgeStage::Confirm,
-                            false,
-                            "supply explicit execution authorization for this step",
-                        ));
-                    }
-                    BridgeExecutionAuthority::ExplicitlyAuthorized => {
-                        let outcome = self.advance(BridgePolicyEvent::ExplicitlyAuthorized);
-                        if !outcome.accepted {
-                            return Err(outcome.error.unwrap_or_else(contract_violation));
-                        }
-                    }
-                }
-            }
-        }
-        if let Err(error) = request.validate() {
-            let outcome = self.advance(BridgePolicyEvent::PrecheckFailed(error.clone()));
-            if !outcome.accepted || outcome.state != bridge_policy_flow::State::Refused {
-                return Err(outcome.error.unwrap_or_else(contract_violation));
-            }
-            return Err(error);
-        }
-        let outcome = self.advance(BridgePolicyEvent::PrecheckPassed);
-        if !outcome.accepted {
-            return Err(outcome.error.unwrap_or_else(contract_violation));
-        }
-        if let Err(error) = validate_quote(request, quote) {
-            let outcome = self.advance(BridgePolicyEvent::QuoteFailed(error.clone()));
-            if !outcome.accepted || outcome.state != bridge_policy_flow::State::Refused {
-                return Err(outcome.error.unwrap_or_else(contract_violation));
-            }
-            return Err(error);
-        }
-        let outcome = self.advance(BridgePolicyEvent::QuoteReady);
-        if !outcome.accepted {
-            return Err(outcome.error.unwrap_or_else(contract_violation));
-        }
-        let outcome = self.advance(match approval {
-            BridgeApprovalDecision::Required => BridgePolicyEvent::ApproveRequired,
-            BridgeApprovalDecision::Skipped => BridgePolicyEvent::ApproveNotRequired,
-        });
-        if !outcome.accepted {
-            return Err(outcome.error.unwrap_or_else(contract_violation));
-        }
-        let outcome = self.advance(BridgePolicyEvent::Permit);
-        if !outcome.accepted || outcome.state != bridge_policy_flow::State::Permitted {
-            return Err(outcome.error.unwrap_or_else(contract_violation));
-        }
-        Ok(BridgePolicyDecision { mode, approval })
-    }
 }
