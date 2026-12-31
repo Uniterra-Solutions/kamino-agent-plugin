@@ -11,17 +11,19 @@ use position_support::{collateral, fixed, layout, rpc};
 
 #[path = "../src/position_borrow.rs"]
 mod position_borrow;
+#[path = "../../../components/write-transaction/src/position_policy.rs"]
+mod position_policy;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use uniclaviger_data::position::{
-    NetLiquidityN, PositionAction, PositionError, PositionPlan, PositionPolicy, PositionQuote,
-    PositionRiskValues, RiskRatioReason,
+    NetLiquidityN, PositionAction, PositionError, PositionMode, PositionPolicy, PositionQuote,
+    PositionRequest, PositionRiskValues, RiskRatioReason,
 };
 use uniclaviger_data::shapes::{AccountId, ChainAccount, Network, Scope, Slot, WalletAddress};
 use uniclaviger_data::write::{
     AccountMetaPlan, FeeBound, InstructionKind, InstructionPlan, ObligationResolution, QuoteBounds,
-    RentBound, RentEstimate,
+    RentBound, RentEstimate, WriteErrorCode,
 };
 
 use position_borrow::{
@@ -236,9 +238,50 @@ fn apply_reject_roles(fixture: &Json, vector: &Json) -> BTreeMap<String, ChainAc
     roles
 }
 
-fn plan_error_label(result: Result<PositionPlan, PositionError>) -> String {
+fn admit_plan(
+    planned: position_borrow::BorrowPlan,
+    fixture: &Json,
+    net: u64,
+    target_reserve: &str,
+) -> Result<position_borrow::BorrowPlan, PositionError> {
+    let roles = fixture.get("roles");
+    let wallet = WalletAddress::parse(roles.get("wallet").as_str()).unwrap();
+    let action = PositionAction::borrow(net)
+        .map_err(|_| PositionError::from_write(WriteErrorCode::InvalidAmount))?;
+    let request = PositionRequest::new(
+        Scope::new("default", Network::MainnetBeta),
+        Some(wallet),
+        AccountId::new(roles.get("market").as_str()),
+        Some(AccountId::new(roles.get("obligation").as_str())),
+        AccountId::new(target_reserve),
+        action,
+        PositionMode::Simulate,
+    )
+    .map_err(|_| PositionError::from_write(WriteErrorCode::ContractViolation))?;
+    let mut session = position_policy::BorrowSession::new();
+    let outcome = session.advance(position_policy::BorrowInput::Start(
+        position_policy::BorrowStart {
+            request,
+            facts: planned.admission,
+        },
+    ));
+    match outcome.error() {
+        None => Ok(planned),
+        Some(error) => Err(error),
+    }
+}
+
+fn plan_error_label(
+    result: Result<position_borrow::BorrowPlan, PositionError>,
+    fixture: &Json,
+    net: u64,
+    target_reserve: &str,
+) -> String {
     match result {
-        Ok(_) => "OK".to_string(),
+        Ok(planned) => match admit_plan(planned, fixture, net, target_reserve) {
+            Ok(_) => "OK".to_string(),
+            Err(error) => error.code().to_string(),
+        },
         Err(error) => error.code().to_string(),
     }
 }
@@ -272,12 +315,17 @@ fn verify_or_plan_reject(fixture: &Json, vector: &Json) -> String {
                 ata_rent: None,
             },
         );
-        return plan_error_label(plan_borrow(
-            &mut source,
-            &verified,
-            NetLiquidityN::new(100_000_000).unwrap(),
-            &req,
-        ));
+        return plan_error_label(
+            plan_borrow(
+                &mut source,
+                &verified,
+                NetLiquidityN::new(100_000_000).unwrap(),
+                &req,
+            ),
+            fixture,
+            100_000_000,
+            &target,
+        );
     }
 
     let verified = match verify_position(&mut source, &request) {
@@ -334,12 +382,17 @@ fn verify_or_plan_reject(fixture: &Json, vector: &Json) -> String {
             .collect();
         let mut source_with_failure = ScriptedAccounts::new(all).with_failure(&address);
         let req = plan_request(fixture, &target, bounds, obs, context);
-        return plan_error_label(plan_borrow(
-            &mut source_with_failure,
-            &verified,
-            NetLiquidityN::new(net).unwrap(),
-            &req,
-        ));
+        return plan_error_label(
+            plan_borrow(
+                &mut source_with_failure,
+                &verified,
+                NetLiquidityN::new(net).unwrap(),
+                &req,
+            ),
+            fixture,
+            net,
+            &target,
+        );
     }
     let req = plan_request(fixture, &target, bounds, obs, context);
     let result = plan_borrow(
@@ -348,7 +401,7 @@ fn verify_or_plan_reject(fixture: &Json, vector: &Json) -> String {
         NetLiquidityN::new(net).unwrap(),
         &req,
     );
-    let label = plan_error_label(result);
+    let label = plan_error_label(result, fixture, net, &target);
     let _ = expected;
     label
 }
@@ -551,13 +604,16 @@ fn t16_accept_vectors_quotes_fees_risk_and_borrow_instruction() {
             observations(&fixture, clock(&fixture)),
             context,
         );
-        let plan = plan_borrow(
+        let planned = plan_borrow(
             &mut env.source,
             &env.verified,
             NetLiquidityN::new(net).unwrap(),
             &request,
         )
         .unwrap_or_else(|error| panic!("{case_id}: {error}"));
+        let plan = admit_plan(planned, &fixture, net, &target)
+            .unwrap_or_else(|error| panic!("{case_id}: {error}"))
+            .plan;
         let _ = &env.roles;
         let expected = case.get("expected");
 
@@ -819,7 +875,7 @@ fn t36_scope_borrow_uses_refreshed_round_and_sixth_feed_meta() {
             ata_rent: None,
         },
     );
-    let plan = plan_borrow_refreshed(
+    let planned = plan_borrow_refreshed(
         &mut env.source,
         &env.verified,
         &refresh,
@@ -827,6 +883,7 @@ fn t36_scope_borrow_uses_refreshed_round_and_sixth_feed_meta() {
         &request,
     )
     .unwrap();
+    let plan = admit_plan(planned, &fixture, net, &target).unwrap().plan;
     let instructions = plan.instructions();
     let kinds: Vec<InstructionKind> = instructions
         .iter()
@@ -958,7 +1015,7 @@ fn t44_borrow_debt_empty_keeps_placeholders_and_ignores_collateral_farm() {
         PositionError::UnsupportedConfiguration
     );
 
-    let plan = plan_borrow_refreshed(
+    let planned = plan_borrow_refreshed(
         &mut env.source,
         &env.verified,
         &refresh,
@@ -966,6 +1023,7 @@ fn t44_borrow_debt_empty_keeps_placeholders_and_ignores_collateral_farm() {
         &request,
     )
     .unwrap();
+    let plan = admit_plan(planned, &fixture, net, &target).unwrap().plan;
     let instructions = plan.instructions();
     let kinds: Vec<InstructionKind> = instructions.iter().map(|i| i.kind()).collect();
     assert_eq!(kinds[0], InstructionKind::ComputeBudget);

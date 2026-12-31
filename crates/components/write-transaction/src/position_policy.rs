@@ -1578,3 +1578,428 @@ pub(crate) fn check_post_repay_invariants(
     }
     Ok(())
 }
+
+uniclaviger_kernel::machine! {
+    /// Borrow operation: validate the net receipt intent, the existing
+    /// collateralized position, a new borrow target, the allowed borrow
+    /// value and the post-borrow risk admission from protocol facts supplied
+    /// by KLend PlanBorrow. Every other cell is an explicit reject returning
+    /// `None`.
+    pub borrow_flow {
+        initial: Requested;
+        states { Requested, Judging }
+        terminal {
+            BorrowIntent, MissingPosition, RiskExceeded, InvalidIntent, InvalidTarget
+        }
+        events {
+            Start, IntentAccepted, IntentRejected, TargetRejected, MissingPosition,
+            RiskExceeded
+        }
+        open {}
+        transitions {
+            Requested {
+                Start => Judging,
+            }
+            Judging {
+                IntentAccepted => BorrowIntent,
+                IntentRejected => InvalidIntent,
+                TargetRejected => InvalidTarget,
+                MissingPosition => MissingPosition,
+                RiskExceeded => RiskExceeded,
+            }
+        }
+        reject {
+            Requested {
+                IntentAccepted, IntentRejected, TargetRejected, MissingPosition,
+                RiskExceeded
+            }
+            Judging { Start }
+        }
+    }
+}
+
+/// Values injected when starting one Borrow operation: the frozen typed borrow
+/// request plus protocol facts computed by KLend PlanBorrow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BorrowStart {
+    pub request: PositionRequest,
+    pub facts: BorrowFacts,
+}
+
+/// One declared input event handed to the Borrow task machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BorrowInput {
+    Start(BorrowStart),
+}
+
+/// Typed borrow result answered by the Borrow operation: existing collateral,
+/// a new borrow target and the exact net receipt with its fee split.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BorrowIntent {
+    requested_net_liquidity: u64,
+    gross_liquidity: u64,
+    origination_fee_liquidity: u64,
+    protocol_fee_liquidity: u64,
+    referral_fee_liquidity: u64,
+    existing_collateral: bool,
+    new_borrow_target: bool,
+}
+
+impl BorrowIntent {
+    pub fn requested_net_liquidity(&self) -> u64 {
+        self.requested_net_liquidity
+    }
+
+    pub fn gross_liquidity(&self) -> u64 {
+        self.gross_liquidity
+    }
+
+    pub fn origination_fee_liquidity(&self) -> u64 {
+        self.origination_fee_liquidity
+    }
+
+    pub fn protocol_fee_liquidity(&self) -> u64 {
+        self.protocol_fee_liquidity
+    }
+
+    pub fn referral_fee_liquidity(&self) -> u64 {
+        self.referral_fee_liquidity
+    }
+
+    pub fn existing_collateral(&self) -> bool {
+        self.existing_collateral
+    }
+
+    pub fn new_borrow_target(&self) -> bool {
+        self.new_borrow_target
+    }
+}
+
+/// Declared terminal answer of the Borrow operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BorrowOutcome {
+    BorrowIntent(BorrowIntent),
+    MissingPosition,
+    RiskExceeded(PositionError),
+    InvalidIntent(PositionError),
+    InvalidTarget(PositionError),
+    Failed(PositionError),
+}
+
+impl BorrowOutcome {
+    /// Typed failure attached to a non-admitted terminal answer.
+    pub fn error(self) -> Option<PositionError> {
+        match self {
+            BorrowOutcome::BorrowIntent(_) => None,
+            BorrowOutcome::MissingPosition => Some(PositionError::from_write(
+                WriteErrorCode::ObligationCollateralEmpty,
+            )),
+            BorrowOutcome::RiskExceeded(error)
+            | BorrowOutcome::InvalidIntent(error)
+            | BorrowOutcome::InvalidTarget(error)
+            | BorrowOutcome::Failed(error) => Some(error),
+        }
+    }
+}
+
+/// One post-borrow risk admission rejection. Codes match the existing vendor
+/// risk-error lower_snake_case vocabulary so fixture vectors stay comparable
+/// without depending on the KLend plugin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BorrowRiskRejection {
+    NetValueRemainingTooSmall,
+    ObligationDepositsZero,
+    WorseLtvThanUnhealthyLtv,
+    LiabilitiesBiggerThanAssets,
+    DivisionByZero,
+    Overflow,
+}
+
+/// Stateful Borrow task machine. It owns only the net receipt intent, existing
+/// collateral and new borrow target admission, allowed borrow value and
+/// post-borrow risk admission; protocol rounding, fees, reserve limits,
+/// refresh and instruction construction stay in KLend PlanBorrow.
+#[derive(Debug, Clone)]
+pub struct BorrowSession {
+    state: borrow_flow::State,
+}
+
+impl BorrowSession {
+    pub fn new() -> Self {
+        Self {
+            state: borrow_flow::State::Requested,
+        }
+    }
+
+    pub fn state(&self) -> borrow_flow::State {
+        self.state
+    }
+
+    /// Advance the Borrow operation with one declared input and return its
+    /// typed terminal answer.
+    pub fn advance(&mut self, input: BorrowInput) -> BorrowOutcome {
+        let BorrowInput::Start(start) = input;
+        let Some(judging) = self.state.step(borrow_flow::Event::Start) else {
+            return BorrowOutcome::Failed(contract_violation());
+        };
+        self.state = judging;
+        match judge_borrow(&start) {
+            BorrowJudgement::BorrowIntent(intent) => {
+                self.state = self
+                    .state
+                    .step(borrow_flow::Event::IntentAccepted)
+                    .expect("borrow_flow declares intent acceptance");
+                BorrowOutcome::BorrowIntent(intent)
+            }
+            BorrowJudgement::InvalidIntent(error) => {
+                self.state = self
+                    .state
+                    .step(borrow_flow::Event::IntentRejected)
+                    .expect("borrow_flow declares intent rejection");
+                BorrowOutcome::InvalidIntent(error)
+            }
+            BorrowJudgement::InvalidTarget(error) => {
+                self.state = self
+                    .state
+                    .step(borrow_flow::Event::TargetRejected)
+                    .expect("borrow_flow declares target rejection");
+                BorrowOutcome::InvalidTarget(error)
+            }
+            BorrowJudgement::MissingPosition => {
+                self.state = self
+                    .state
+                    .step(borrow_flow::Event::MissingPosition)
+                    .expect("borrow_flow declares missing position");
+                BorrowOutcome::MissingPosition
+            }
+            BorrowJudgement::RiskExceeded(error) => {
+                self.state = self
+                    .state
+                    .step(borrow_flow::Event::RiskExceeded)
+                    .expect("borrow_flow declares risk rejection");
+                BorrowOutcome::RiskExceeded(error)
+            }
+        }
+    }
+}
+
+impl Default for BorrowSession {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+enum BorrowJudgement {
+    BorrowIntent(BorrowIntent),
+    InvalidIntent(PositionError),
+    InvalidTarget(PositionError),
+    MissingPosition,
+    RiskExceeded(PositionError),
+}
+
+/// U68F60 multiply-floor without the withdrawal-ratio bound: `floor(a*b/2^60)`
+/// for any fraction `b`, including borrow factors above one.
+fn sf_mul_floor_general(a_sf: u128, b_sf: u128) -> Option<u128> {
+    let whole = (a_sf >> 60).checked_mul(b_sf)?;
+    let fractional = (a_sf & (SCALE_SF - 1)).checked_mul(b_sf)? >> 60;
+    whole.checked_add(fractional)
+}
+
+/// U68F60 round-to-nearest (midpoint up) to integer u64.
+fn round_sf_to_u64(bits: u128) -> Option<u64> {
+    let rounded = bits.checked_add(SCALE_SF / 2)?;
+    u64::try_from(rounded / SCALE_SF).ok()
+}
+
+struct BorrowReceipt {
+    gross: u64,
+    total_fee: u64,
+    protocol_fee: u64,
+    referral_fee: u64,
+}
+
+fn borrow_receipt(net: u64, facts: &BorrowFacts) -> Result<BorrowReceipt, BorrowJudgement> {
+    let amount_sf = u128::from(net).checked_shl(60).ok_or_else(|| {
+        BorrowJudgement::InvalidIntent(write_error_code(WriteErrorCode::AmountOutOfBounds))
+    })?;
+    let rate_sf = u128::from(facts.origination_fee_sf());
+    if rate_sf == 0 || net == 0 {
+        return Ok(BorrowReceipt {
+            gross: net,
+            total_fee: 0,
+            protocol_fee: 0,
+            referral_fee: 0,
+        });
+    }
+    let fee_product = u128::from(net).checked_mul(rate_sf).ok_or_else(|| {
+        BorrowJudgement::InvalidIntent(write_error_code(WriteErrorCode::AmountOutOfBounds))
+    })?;
+    let fee_bits = fee_product.max(SCALE_SF);
+    if fee_bits >= amount_sf {
+        return Err(BorrowJudgement::InvalidIntent(
+            PositionError::BorrowTooSmall,
+        ));
+    }
+    let total_fee = round_sf_to_u64(fee_bits).ok_or_else(|| {
+        BorrowJudgement::InvalidIntent(write_error_code(WriteErrorCode::AmountOutOfBounds))
+    })?;
+    let referral_fee = if facts.has_referrer() && facts.referral_fee_bps() > 0 {
+        if facts.referral_fee_bps() == 10_000 {
+            total_fee
+        } else {
+            let bps_sf = u128::from(facts.referral_fee_bps())
+                .checked_mul(SCALE_SF)
+                .ok_or_else(|| {
+                    BorrowJudgement::InvalidIntent(write_error_code(
+                        WriteErrorCode::AmountOutOfBounds,
+                    ))
+                })?
+                / 10_000;
+            let referral_bits = sf_mul_floor_general(fee_bits, bps_sf).ok_or_else(|| {
+                BorrowJudgement::InvalidIntent(write_error_code(WriteErrorCode::AmountOutOfBounds))
+            })?;
+            u64::try_from(referral_bits >> 60).map_err(|_| {
+                BorrowJudgement::InvalidIntent(write_error_code(WriteErrorCode::AmountOutOfBounds))
+            })?
+        }
+    } else {
+        0
+    };
+    if referral_fee > total_fee {
+        return Err(BorrowJudgement::InvalidTarget(write_error_code(
+            WriteErrorCode::ContractViolation,
+        )));
+    }
+    let protocol_fee = total_fee - referral_fee;
+    let gross = net.checked_add(total_fee).ok_or_else(|| {
+        BorrowJudgement::InvalidIntent(write_error_code(WriteErrorCode::AmountOutOfBounds))
+    })?;
+    if gross > MAX_POSITION_AMOUNT {
+        return Err(BorrowJudgement::InvalidIntent(write_error_code(
+            WriteErrorCode::AmountOutOfBounds,
+        )));
+    }
+    Ok(BorrowReceipt {
+        gross,
+        total_fee,
+        protocol_fee,
+        referral_fee,
+    })
+}
+
+fn judge_borrow(start: &BorrowStart) -> BorrowJudgement {
+    let PositionAction::Borrow(net_request) = start.request.action() else {
+        return BorrowJudgement::InvalidTarget(write_error_code(WriteErrorCode::ContractViolation));
+    };
+    let requested_net = net_request.get();
+    if requested_net == 0 || requested_net > MAX_POSITION_AMOUNT {
+        return BorrowJudgement::InvalidIntent(write_error_code(WriteErrorCode::InvalidAmount));
+    }
+    let facts = &start.facts;
+    if facts.requested_net_liquidity() != requested_net {
+        return BorrowJudgement::InvalidTarget(write_error_code(WriteErrorCode::ContractViolation));
+    }
+    if !facts.has_existing_collateral() {
+        return BorrowJudgement::MissingPosition;
+    }
+    if facts.new_borrow_target() && !facts.borrow_slot_available() {
+        return BorrowJudgement::RiskExceeded(PositionError::BorrowLimitExceeded);
+    }
+    let receipt = match borrow_receipt(requested_net, facts) {
+        Ok(receipt) => receipt,
+        Err(judgement) => return judgement,
+    };
+    let remaining_borrow_value = facts
+        .allowed_borrow_value_sf()
+        .saturating_sub(facts.borrow_factor_adjusted_debt_value_sf());
+    if remaining_borrow_value == 0 {
+        return BorrowJudgement::RiskExceeded(PositionError::BorrowLimitExceeded);
+    }
+    let Some(adjusted_increase) =
+        sf_mul_floor_general(facts.asset_market_value_sf(), facts.borrow_factor_sf())
+    else {
+        return BorrowJudgement::RiskExceeded(write_error_code(WriteErrorCode::ContractViolation));
+    };
+    if remaining_borrow_value < adjusted_increase {
+        return BorrowJudgement::RiskExceeded(PositionError::BorrowLimitExceeded);
+    }
+    if let Err(error) = check_post_borrow_invariants(
+        facts.new_total_bf_debt_sf(),
+        facts.new_total_no_bf_debt_sf(),
+        facts.deposited_value_sf(),
+        facts.unhealthy_borrow_value_sf(),
+        facts.new_liquidity_asset_mv_sf(),
+        facts.min_net_value_sf(),
+    ) {
+        let code = match error {
+            BorrowRiskRejection::NetValueRemainingTooSmall => {
+                WriteErrorCode::NetValueRemainingTooSmall
+            }
+            BorrowRiskRejection::ObligationDepositsZero => {
+                WriteErrorCode::ObligationCollateralEmpty
+            }
+            BorrowRiskRejection::WorseLtvThanUnhealthyLtv => {
+                WriteErrorCode::WorseLtvThanUnhealthyLtv
+            }
+            BorrowRiskRejection::LiabilitiesBiggerThanAssets => {
+                WriteErrorCode::LiabilitiesBiggerThanAssets
+            }
+            BorrowRiskRejection::DivisionByZero | BorrowRiskRejection::Overflow => {
+                WriteErrorCode::ContractViolation
+            }
+        };
+        return BorrowJudgement::RiskExceeded(write_error_code(code));
+    }
+    if receipt.gross < facts.min_liquidity() || receipt.gross > facts.max_liquidity() {
+        return BorrowJudgement::InvalidIntent(write_error_code(WriteErrorCode::BoundsExceeded));
+    }
+    BorrowJudgement::BorrowIntent(BorrowIntent {
+        requested_net_liquidity: requested_net,
+        gross_liquidity: receipt.gross,
+        origination_fee_liquidity: receipt.total_fee,
+        protocol_fee_liquidity: receipt.protocol_fee,
+        referral_fee_liquidity: receipt.referral_fee,
+        existing_collateral: facts.has_existing_collateral(),
+        new_borrow_target: facts.new_borrow_target(),
+    })
+}
+
+/// Vendor `post_borrow_obligation_invariants` health comparisons using raw
+/// fixed-point values: `new_ltv > unhealthy` rejects (equality passes),
+/// `no_bf_debt >= deposited` rejects (equality fails). The admission moves
+/// here from the KLend plugin; protocol facts are supplied by PlanBorrow.
+pub(crate) fn check_post_borrow_invariants(
+    new_total_bf_debt_sf: u128,
+    new_total_no_bf_debt_sf: u128,
+    deposited_value_sf: u128,
+    unhealthy_borrow_value_sf: u128,
+    new_liquidity_asset_mv_sf: u128,
+    min_net_value_sf: u128,
+) -> Result<(), BorrowRiskRejection> {
+    if new_liquidity_asset_mv_sf == 0 || new_liquidity_asset_mv_sf < min_net_value_sf {
+        return Err(BorrowRiskRejection::NetValueRemainingTooSmall);
+    }
+    if deposited_value_sf == 0 {
+        return Err(BorrowRiskRejection::ObligationDepositsZero);
+    }
+    let new_ltv =
+        fixed_ratio_bits(new_total_bf_debt_sf, deposited_value_sf).map_err(
+            |error| match error {
+                RatioError::DivisionByZero => BorrowRiskRejection::DivisionByZero,
+                RatioError::Overflow => BorrowRiskRejection::Overflow,
+            },
+        )?;
+    let unhealthy_ltv = fixed_ratio_bits(unhealthy_borrow_value_sf, deposited_value_sf).map_err(
+        |error| match error {
+            RatioError::DivisionByZero => BorrowRiskRejection::DivisionByZero,
+            RatioError::Overflow => BorrowRiskRejection::Overflow,
+        },
+    )?;
+    if new_ltv > unhealthy_ltv {
+        return Err(BorrowRiskRejection::WorseLtvThanUnhealthyLtv);
+    }
+    if new_total_no_bf_debt_sf >= deposited_value_sf {
+        return Err(BorrowRiskRejection::LiabilitiesBiggerThanAssets);
+    }
+    Ok(())
+}

@@ -27,7 +27,7 @@ use uniclaviger_data::write::{AccountMetaPlan, InstructionKind, InstructionPlan,
 
 use position_support::collateral::position_risk::{
     ChainClock, FixedRatio, HealthMetrics, OracleConfidence, OracleKind, OracleObservation,
-    OracleQuote, PriceStatusFlags, RiskError, check_post_borrow_invariants,
+    OracleQuote, PriceStatusFlags, RiskError,
 };
 use position_support::collateral::refresh::{
     build_position_prefix, build_position_prefix_refreshed, build_single_v2_instructions,
@@ -899,10 +899,14 @@ fn t11_refresh_health_interest_price_group_and_thresholds() {
     // passes LTV equality, liabilities equality rejects; withdraw LTV equality
     // with unhealthy rejects (non-zero LTV).
     let scale = 1u128 << 60;
-    assert!(check_post_borrow_invariants(scale, scale - 1, scale, scale, scale, 0).is_ok());
+    assert!(
+        position_policy::check_post_borrow_invariants(scale, scale - 1, scale, scale, scale, 0)
+            .is_ok()
+    );
     assert_eq!(
-        check_post_borrow_invariants(scale, scale, scale, scale, scale, 0).unwrap_err(),
-        RiskError::LiabilitiesBiggerThanAssets
+        position_policy::check_post_borrow_invariants(scale, scale, scale, scale, scale, 0)
+            .unwrap_err(),
+        position_policy::BorrowRiskRejection::LiabilitiesBiggerThanAssets
     );
     assert!(
         position_policy::check_post_withdraw_invariants(scale, scale + 1, scale - 1, scale).is_ok()

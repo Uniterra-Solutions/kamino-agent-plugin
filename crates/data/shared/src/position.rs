@@ -3560,6 +3560,163 @@ impl RepayFacts {
 }
 
 data! {
+    /// Protocol-computed borrow quantities and configuration facts passed from
+    /// KLend PlanBorrow to the write-transaction Borrow admission. In-memory
+    /// only; the value carries no judgement and is not persisted by
+    /// `PlannedPosition`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct BorrowFacts {
+        requested_net_liquidity: u64,
+        origination_fee_sf: u64,
+        referral_fee_bps: u16,
+        has_referrer: bool,
+        min_liquidity: u64,
+        max_liquidity: u64,
+        has_existing_collateral: bool,
+        new_borrow_target: bool,
+        borrow_slot_available: bool,
+        asset_market_value_sf: u128,
+        borrow_factor_sf: u128,
+        allowed_borrow_value_sf: u128,
+        borrow_factor_adjusted_debt_value_sf: u128,
+        deposited_value_sf: u128,
+        unhealthy_borrow_value_sf: u128,
+        new_total_bf_debt_sf: u128,
+        new_total_no_bf_debt_sf: u128,
+        new_liquidity_asset_mv_sf: u128,
+        min_net_value_sf: u128,
+    }
+}
+
+impl BorrowFacts {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        requested_net_liquidity: u64,
+        origination_fee_sf: u64,
+        referral_fee_bps: u16,
+        has_referrer: bool,
+        min_liquidity: u64,
+        max_liquidity: u64,
+        has_existing_collateral: bool,
+        new_borrow_target: bool,
+        borrow_slot_available: bool,
+        asset_market_value_sf: u128,
+        borrow_factor_sf: u128,
+        allowed_borrow_value_sf: u128,
+        borrow_factor_adjusted_debt_value_sf: u128,
+        deposited_value_sf: u128,
+        unhealthy_borrow_value_sf: u128,
+        new_total_bf_debt_sf: u128,
+        new_total_no_bf_debt_sf: u128,
+        new_liquidity_asset_mv_sf: u128,
+        min_net_value_sf: u128,
+    ) -> Result<Self, SafeError> {
+        validate_explicit_amount(requested_net_liquidity)?;
+        if min_liquidity > max_liquidity {
+            return Err(invalid("borrow facts quote bounds are inverted"));
+        }
+        Ok(Self {
+            requested_net_liquidity,
+            origination_fee_sf,
+            referral_fee_bps,
+            has_referrer,
+            min_liquidity,
+            max_liquidity,
+            has_existing_collateral,
+            new_borrow_target,
+            borrow_slot_available,
+            asset_market_value_sf,
+            borrow_factor_sf,
+            allowed_borrow_value_sf,
+            borrow_factor_adjusted_debt_value_sf,
+            deposited_value_sf,
+            unhealthy_borrow_value_sf,
+            new_total_bf_debt_sf,
+            new_total_no_bf_debt_sf,
+            new_liquidity_asset_mv_sf,
+            min_net_value_sf,
+        })
+    }
+
+    pub fn requested_net_liquidity(&self) -> u64 {
+        self.requested_net_liquidity
+    }
+
+    pub fn origination_fee_sf(&self) -> u64 {
+        self.origination_fee_sf
+    }
+
+    pub fn referral_fee_bps(&self) -> u16 {
+        self.referral_fee_bps
+    }
+
+    pub fn has_referrer(&self) -> bool {
+        self.has_referrer
+    }
+
+    pub fn min_liquidity(&self) -> u64 {
+        self.min_liquidity
+    }
+
+    pub fn max_liquidity(&self) -> u64 {
+        self.max_liquidity
+    }
+
+    pub fn has_existing_collateral(&self) -> bool {
+        self.has_existing_collateral
+    }
+
+    pub fn new_borrow_target(&self) -> bool {
+        self.new_borrow_target
+    }
+
+    pub fn borrow_slot_available(&self) -> bool {
+        self.borrow_slot_available
+    }
+
+    pub fn asset_market_value_sf(&self) -> u128 {
+        self.asset_market_value_sf
+    }
+
+    pub fn borrow_factor_sf(&self) -> u128 {
+        self.borrow_factor_sf
+    }
+
+    pub fn allowed_borrow_value_sf(&self) -> u128 {
+        self.allowed_borrow_value_sf
+    }
+
+    pub fn borrow_factor_adjusted_debt_value_sf(&self) -> u128 {
+        self.borrow_factor_adjusted_debt_value_sf
+    }
+
+    pub fn deposited_value_sf(&self) -> u128 {
+        self.deposited_value_sf
+    }
+
+    pub fn unhealthy_borrow_value_sf(&self) -> u128 {
+        self.unhealthy_borrow_value_sf
+    }
+
+    pub fn new_total_bf_debt_sf(&self) -> u128 {
+        self.new_total_bf_debt_sf
+    }
+
+    pub fn new_total_no_bf_debt_sf(&self) -> u128 {
+        self.new_total_no_bf_debt_sf
+    }
+
+    pub fn new_liquidity_asset_mv_sf(&self) -> u128 {
+        self.new_liquidity_asset_mv_sf
+    }
+
+    pub fn min_net_value_sf(&self) -> u128 {
+        self.min_net_value_sf
+    }
+}
+
+data! {
     /// Checked planning answer: the existing position plan plus the explicit
     /// per-round usage ceiling. A bare `PositionPlan` never upgrades itself to
     /// an authorized plan; the ceiling must be supplied and cannot be
@@ -3575,6 +3732,8 @@ data! {
         withdraw_facts: Option<WithdrawCollateralFacts>,
         #[serde(skip)]
         repay_facts: Option<RepayFacts>,
+        #[serde(skip)]
+        borrow_facts: Option<BorrowFacts>,
     }
 }
 
@@ -3586,6 +3745,7 @@ impl PlannedPosition {
             deposit_facts: None,
             withdraw_facts: None,
             repay_facts: None,
+            borrow_facts: None,
         }
     }
 
@@ -3600,6 +3760,7 @@ impl PlannedPosition {
             deposit_facts: Some(deposit_facts),
             withdraw_facts: None,
             repay_facts: None,
+            borrow_facts: None,
         }
     }
 
@@ -3614,6 +3775,7 @@ impl PlannedPosition {
             deposit_facts: None,
             withdraw_facts: Some(withdraw_facts),
             repay_facts: None,
+            borrow_facts: None,
         }
     }
 
@@ -3628,6 +3790,22 @@ impl PlannedPosition {
             deposit_facts: None,
             withdraw_facts: None,
             repay_facts: Some(repay_facts),
+            borrow_facts: None,
+        }
+    }
+
+    pub fn with_borrow_facts(
+        plan: PositionPlan,
+        usage: PositionPlanUsage,
+        borrow_facts: BorrowFacts,
+    ) -> Self {
+        Self {
+            plan,
+            usage,
+            deposit_facts: None,
+            withdraw_facts: None,
+            repay_facts: None,
+            borrow_facts: Some(borrow_facts),
         }
     }
 
@@ -3649,6 +3827,10 @@ impl PlannedPosition {
 
     pub fn repay_facts(&self) -> Option<&RepayFacts> {
         self.repay_facts.as_ref()
+    }
+
+    pub fn borrow_facts(&self) -> Option<&BorrowFacts> {
+        self.borrow_facts.as_ref()
     }
 }
 

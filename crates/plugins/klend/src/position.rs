@@ -15,7 +15,7 @@ use std::str::FromStr;
 use solana_pubkey::Pubkey;
 use uniclaviger_data::oracle::OraclePlanEvidence;
 use uniclaviger_data::position::{
-    DepositCollateralFacts, MAX_POSITION_AMOUNT, PlannedPosition, PositionAction,
+    BorrowFacts, DepositCollateralFacts, MAX_POSITION_AMOUNT, PlannedPosition, PositionAction,
     PositionDepositQuote, PositionError, PositionFeeBreakdown, PositionPlan, PositionPlanUsage,
     PositionPolicy, PositionQuote, PositionRepayQuote, PositionRequest, PositionRisk,
     PositionSnapshot, PositionTargetView, RepayFacts, WithdrawCollateralFacts,
@@ -34,7 +34,7 @@ use crate::collateral::position_risk::{
 use crate::collateral::refresh::refresh_position;
 use crate::collateral::snapshot::{
     ObservedCreatePosition, ObservedSelection, ObservedSelectionRequest, ObservedVerifiedPosition,
-    VerifiedPosition, verify_observed_selection, verify_observed_selection_with_side,
+    VerifiedPosition, verify_observed_selection_with_side,
 };
 use crate::collateral::{
     ATA_ACCOUNT_BYTES, KLEND_PROGRAM_BYTES, derive_ata as derive_ata_key,
@@ -140,34 +140,43 @@ fn plan_with_evidence(
         crate::position_oracle::extension_usage_requirement(snapshot, &selection),
     );
     replace_selection_observations(&mut selection, observations);
-    let (plan, deposit_facts, withdraw_facts, repay_facts) = match operation {
+    let (plan, deposit_facts, withdraw_facts, repay_facts, borrow_facts) = match operation {
         RegisteredOperation::Deposit => {
             let (plan, facts) = plan_deposit_with_selection(request, snapshot, selection, policy)?;
-            (plan, Some(facts), None, None)
+            (plan, Some(facts), None, None, None)
         }
         RegisteredOperation::Withdraw => {
             let (plan, facts) = plan_withdraw_with_selection(request, snapshot, selection, policy)?;
-            (plan, None, Some(facts), None)
+            (plan, None, Some(facts), None, None)
         }
         RegisteredOperation::Repay => {
             let (plan, facts) = plan_repay_with_selection(request, snapshot, selection, policy)?;
-            (plan, None, None, Some(facts))
+            (plan, None, None, Some(facts), None)
         }
-        RegisteredOperation::Borrow => (
-            plan_borrow_with_selection(request, snapshot, selection, policy)?,
-            None,
-            None,
-            None,
-        ),
+        RegisteredOperation::Borrow => {
+            let (plan, facts) = plan_borrow_with_selection(request, snapshot, selection, policy)?;
+            (plan, None, None, None, Some(facts))
+        }
     };
     let plan = normalize_instruction_signers(plan)?;
-    Ok(match (deposit_facts, withdraw_facts, repay_facts) {
-        (Some(facts), None, None) => PlannedPosition::with_deposit_facts(plan, usage, facts),
-        (None, Some(facts), None) => PlannedPosition::with_withdraw_facts(plan, usage, facts),
-        (None, None, Some(facts)) => PlannedPosition::with_repay_facts(plan, usage, facts),
-        (None, None, None) => PlannedPosition::new(plan, usage),
-        _ => return Err(contract()),
-    })
+    Ok(
+        match (deposit_facts, withdraw_facts, repay_facts, borrow_facts) {
+            (Some(facts), None, None, None) => {
+                PlannedPosition::with_deposit_facts(plan, usage, facts)
+            }
+            (None, Some(facts), None, None) => {
+                PlannedPosition::with_withdraw_facts(plan, usage, facts)
+            }
+            (None, None, Some(facts), None) => {
+                PlannedPosition::with_repay_facts(plan, usage, facts)
+            }
+            (None, None, None, Some(facts)) => {
+                PlannedPosition::with_borrow_facts(plan, usage, facts)
+            }
+            (None, None, None, None) => PlannedPosition::new(plan, usage),
+            _ => return Err(contract()),
+        },
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -899,30 +908,12 @@ fn plan_repay_with_selection(
     Ok((plan, planned.admission))
 }
 
-fn plan_borrow_observed(
-    request: &PositionRequest,
-    snapshot: &PositionSnapshot,
-    policy: PositionPolicy,
-) -> Result<PositionPlan, PositionError> {
-    let wallet = wallet_of(request)?;
-    let selection = verify_observed_selection(&ObservedSelectionRequest {
-        snapshot,
-        wallet: &wallet,
-        market: request.market(),
-        requested_obligation: request.obligation(),
-        target_reserve: request.reserve(),
-        target_requires_referrer_state: true,
-        allow_create_new: false,
-    })?;
-    plan_borrow_with_selection(request, snapshot, selection, policy)
-}
-
 fn plan_borrow_with_selection(
     request: &PositionRequest,
     snapshot: &PositionSnapshot,
     selection: ObservedSelection,
     policy: PositionPolicy,
-) -> Result<PositionPlan, PositionError> {
+) -> Result<(PositionPlan, BorrowFacts), PositionError> {
     let net = match request.action() {
         PositionAction::Borrow(net) => net,
         _ => return Err(contract()),
@@ -957,5 +948,12 @@ fn plan_borrow_with_selection(
         observations,
         context,
     };
-    position_borrow::plan_borrow_refreshed(&mut source, &position, &refresh, net, &borrow_request)
+    let planned = position_borrow::plan_borrow_refreshed(
+        &mut source,
+        &position,
+        &refresh,
+        net,
+        &borrow_request,
+    )?;
+    Ok((planned.plan, planned.admission))
 }
