@@ -761,21 +761,21 @@ machine! {
     pub submit_raw_flow {
         initial: Requested;
         states { Requested, Submitting }
-        terminal { Complete, Rejected, PossiblySent }
-        events { Begin, Complete, Rejected, PossiblySent }
+        terminal { Accepted, Rejected, PossiblySent }
+        events { Begin, Accepted, Rejected, PossiblySent }
         open {}
         transitions {
             Requested {
                 Begin => Submitting,
             }
             Submitting {
-                Complete => Complete,
+                Accepted => Accepted,
                 Rejected => Rejected,
                 PossiblySent => PossiblySent,
             }
         }
         reject {
-            Requested { Complete, Rejected, PossiblySent }
+            Requested { Accepted, Rejected, PossiblySent }
             Submitting { Begin }
         }
     }
@@ -2701,8 +2701,8 @@ impl<'a> SubmitRawTask<'a> {
         let outcome = run_submit_raw(&inner, signed_bytes);
         let (event, terminal) = match (&outcome.result, outcome.result_class) {
             (Some(_), EvmResultClass::Complete) => (
-                submit_raw_flow::Event::Complete,
-                submit_raw_flow::State::Complete,
+                submit_raw_flow::Event::Accepted,
+                submit_raw_flow::State::Accepted,
             ),
             (None, EvmResultClass::Complete)
             | (

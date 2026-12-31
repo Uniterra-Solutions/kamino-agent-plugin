@@ -22,9 +22,10 @@ use uniclaviger_data::write::{
 use uniclaviger_tx_submit::{
     Commitment, PositionRpcTask, QuoteFeeRequest, QuoteFeeTask, QuoteRentRequest, QuoteRentTask,
     ReadBlockhashRequest, ReadBlockhashTask, RpcHttpRequest, RpcHttpResponse, RpcTransportError,
-    SendOutcome, SignatureStatus, SimulateRequest, SimulateTask, SolanaRpcTransport,
-    TxSubmitConfig, TxSubmitError, TxSubmitOutcome, TxSubmitResultClass, TxSubmitTask,
-    WalletBalance, quote_fee_flow, quote_rent_flow, read_blockhash_flow, simulate_flow,
+    SendFrozenTask, SendOutcome, SignatureStatus, SimulateRequest, SimulateTask,
+    SolanaRpcTransport, TxSubmitConfig, TxSubmitError, TxSubmitOutcome, TxSubmitResultClass,
+    TxSubmitTask, WalletBalance, quote_fee_flow, quote_rent_flow, read_blockhash_flow,
+    send_frozen_flow, simulate_flow,
 };
 
 const ENDPOINT: &str = "https://rpc.position-rpc.test/rpc";
@@ -1026,7 +1027,7 @@ fn send_uses_exact_frozen_bytes_flags_and_classifies_duplicate_mismatch_timeout(
             "message": "Transaction simulation failed: This transaction has already been processed"
         }
     });
-    let transport = ScriptedTransport::new(vec![ok_body(duplicate_body)]);
+    let transport = ScriptedTransport::new(vec![ok_body(duplicate_body.clone())]);
     let task = PositionRpcTask::new(&transport, &cfg);
     assert_eq!(
         task.send_frozen_transaction(&signed).into_result().unwrap(),
@@ -1073,7 +1074,7 @@ fn send_uses_exact_frozen_bytes_flags_and_classifies_duplicate_mismatch_timeout(
             }
         }
     });
-    let transport = ScriptedTransport::new(vec![ok_body(preflight_body)]);
+    let transport = ScriptedTransport::new(vec![ok_body(preflight_body.clone())]);
     let task = PositionRpcTask::new(&transport, &cfg);
     assert_eq!(
         task.send_frozen_transaction(&signed).into_result().unwrap(),
@@ -1082,6 +1083,57 @@ fn send_uses_exact_frozen_bytes_flags_and_classifies_duplicate_mismatch_timeout(
         }
     );
     assert_eq!(transport.requests().len(), 1);
+
+    // The single SendFrozen operation owns the broadcast response
+    // classification for the same single-exchange cases: accepted, duplicate,
+    // known preflight rejection, provider known rejection, timeout
+    // (possibly-sent, never a definite failure) and unchanged exact wire.
+    let unknown_rpc_body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "error": {"code": -32009, "message": "unknown node error"}
+    });
+    let cases = [
+        (
+            ok_response(json!(signature.to_base58())),
+            send_frozen_flow::State::Accepted,
+        ),
+        (
+            ok_body(duplicate_body),
+            send_frozen_flow::State::Duplicate,
+        ),
+        (
+            ok_body(preflight_body),
+            send_frozen_flow::State::Rejected,
+        ),
+        (
+            ok_body(unknown_rpc_body),
+            send_frozen_flow::State::KnownReject,
+        ),
+        (
+            Err(RpcTransportError::Timeout),
+            send_frozen_flow::State::PossiblySent,
+        ),
+    ];
+    for (response, terminal) in cases {
+        let transport = ScriptedTransport::new(vec![response]);
+        let outcome = SendFrozenTask::new(&transport, &cfg).run(&signed);
+        assert_eq!(outcome.terminal, terminal);
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 1, "SendFrozen must issue exactly one wire call");
+        assert_eq!(requests[0].url, ENDPOINT);
+        let body = transport.request_json(0);
+        assert_eq!(body["method"], "sendTransaction");
+        assert_eq!(
+            decode_base64(body["params"][0].as_str().unwrap()),
+            signed.bytes(),
+            "SendFrozen must transmit exact frozen signed bytes"
+        );
+        assert_eq!(body["params"][1]["encoding"], "base64");
+        assert_eq!(body["params"][1]["skipPreflight"], false);
+        assert_eq!(body["params"][1]["preflightCommitment"], "confirmed");
+        assert_eq!(body["params"][1]["maxRetries"], 0);
+    }
 }
 
 #[test]
@@ -1260,6 +1312,8 @@ fn non_mainnet_and_invalid_endpoints_issue_zero_requests() {
         for error in outcomes {
             assert_eq!(error, Some(TxSubmitError::UnsupportedNetwork));
         }
+        let send_frozen = SendFrozenTask::new(&transport, &cfg).run(&signed);
+        assert_eq!(send_frozen.terminal, send_frozen_flow::State::ChainFailed);
         assert!(
             transport.requests().is_empty(),
             "non-mainnet position task must issue zero requests"

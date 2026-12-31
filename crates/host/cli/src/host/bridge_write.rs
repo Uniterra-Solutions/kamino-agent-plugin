@@ -31,7 +31,8 @@ use uniclaviger_evm::{
     BuildApprovalInput, BuildApprovalTask, BuildBurnInput, BuildBurnTask, BuildReceiveInput,
     BuildReceiveTask, DecideApprovalInput, DecideApprovalOutcome, DecideApprovalTask,
     EncodeTransactionInput, EncodeTransactionTask, EvmError, EvmProfile, EvmResultClass,
-    EvmTransaction, ExtractBurnInput, ExtractBurnTask, ValidateAssetInput, ValidateAssetTask,
+    EvmTransaction, ExtractBurnInput, ExtractBurnTask, submit_raw_flow, ValidateAssetInput,
+    ValidateAssetTask,
     ValidateSpenderInput, ValidateSpenderTask, VerifyAndFreezeInput, VerifyAndFreezeTask,
     VerifySignatureInput, VerifySignatureTask,
 };
@@ -53,8 +54,9 @@ use uniclaviger_store::{
 use uniclaviger_terminal::{BridgeCommandInput, BridgeExecutionMode, ParsedBridgeCommand};
 use uniclaviger_tx_submit::{
     QuerySignatureTask, QuoteFeeOutcome, QuoteFeeRequest, QuoteFeeTask, QuoteRentOutcome,
-    QuoteRentRequest, QuoteRentTask, ReadBlockhashRequest, ReadBlockhashTask, SendFrozenTask,
-    SendOutcome, SignatureStatus, SimulateRequest, SimulateTask, TxSubmitTask,
+    QuoteRentRequest, QuoteRentTask, ReadBlockhashRequest, ReadBlockhashTask, SendFrozenOutcome,
+    SendFrozenTask, SendOutcome, SignatureStatus, SimulateRequest, SimulateTask, TxSubmitTask,
+    send_frozen_flow,
 };
 
 use super::bridge_read::{
@@ -2039,10 +2041,9 @@ fn broadcast_artifact(
             };
             let outcome = task.run(signed_bytes);
             let diagnostics = bridge_evm_diagnostics(&outcome);
-            let result_class = outcome.result_class;
             let error = outcome.error;
-            match result_class {
-                EvmResultClass::Complete => match outcome.result {
+            match outcome.terminal {
+                submit_raw_flow::State::Accepted => match outcome.result {
                     Some(hash) => match BridgeTransactionIdentity::evm(chain, hash) {
                         Ok(tx) => BroadcastOutcome::Accepted(tx),
                         Err(_) => BroadcastOutcome::Ambiguous(
@@ -2071,15 +2072,7 @@ fn broadcast_artifact(
                         diagnostics,
                     ),
                 },
-                EvmResultClass::JsonRpcError
-                | EvmResultClass::InvalidRequest
-                | EvmResultClass::Refused
-                | EvmResultClass::HttpRejected
-                | EvmResultClass::UnsupportedNetwork
-                | EvmResultClass::ProfileMismatch
-                | EvmResultClass::EndpointRejected
-                | EvmResultClass::EndpointProfileMismatch
-                | EvmResultClass::WrongNetwork => BroadcastOutcome::Rejected(
+                submit_raw_flow::State::Rejected => BroadcastOutcome::Rejected(
                     error
                         .map(|error| evm_error(error, BridgeStage::Submit))
                         .unwrap_or_else(|| {
@@ -2092,7 +2085,9 @@ fn broadcast_artifact(
                         }),
                     diagnostics,
                 ),
-                _ => BroadcastOutcome::Ambiguous(
+                submit_raw_flow::State::PossiblySent
+                | submit_raw_flow::State::Requested
+                | submit_raw_flow::State::Submitting => BroadcastOutcome::Ambiguous(
                     BridgeTransferIdentityHolder(
                         tx_identity.clone(),
                         bridge_error(
@@ -2125,42 +2120,75 @@ fn broadcast_artifact(
             let task = SendFrozenTask::new(deps.solana_transport, &config);
             let outcome = task.run(signed_transaction);
             let diagnostics = bridge_submit_solana_diagnostics(&outcome);
-            let error = outcome.error;
-            match outcome.result {
-                Some(
-                    SendOutcome::Accepted { signature }
-                    | SendOutcome::DuplicateAccepted { signature },
-                ) => BroadcastOutcome::Accepted(BridgeTransactionIdentity::solana(signature)),
-                Some(SendOutcome::Rejected { code }) => {
-                    BroadcastOutcome::Rejected(bridge_error_owned_code(code), diagnostics)
-                }
-                None => match error {
-                    Some(error @ uniclaviger_tx_submit::TxSubmitError::JsonRpcError { .. }) => {
-                        BroadcastOutcome::Rejected(
-                            tx_error(error, BridgeStage::Submit),
+            let SendFrozenOutcome {
+                terminal,
+                result,
+                error,
+                ..
+            } = outcome;
+            match terminal {
+                send_frozen_flow::State::Accepted | send_frozen_flow::State::Duplicate => {
+                    match result {
+                        Some(
+                            SendOutcome::Accepted { signature }
+                            | SendOutcome::DuplicateAccepted { signature },
+                        ) => BroadcastOutcome::Accepted(BridgeTransactionIdentity::solana(signature)),
+                        _ => BroadcastOutcome::Ambiguous(
+                            BridgeTransferIdentityHolder(
+                                tx_identity.clone(),
+                                bridge_error(
+                                    BridgeErrorCode::SubmitUnknown,
+                                    BridgeStage::Submit,
+                                    true,
+                                    "query the submitted transaction status; never re-burn",
+                                ),
+                            ),
                             diagnostics,
-                        )
+                        ),
                     }
-                    Some(error) => BroadcastOutcome::Ambiguous(
-                        BridgeTransferIdentityHolder(
-                            tx_identity.clone(),
-                            tx_error(error, BridgeStage::Submit),
+                }
+                send_frozen_flow::State::Rejected => match result {
+                    Some(SendOutcome::Rejected { code }) => {
+                        BroadcastOutcome::Rejected(bridge_error_owned_code(code), diagnostics)
+                    }
+                    _ => BroadcastOutcome::Rejected(
+                        bridge_error(
+                            BridgeErrorCode::SubmitRejected,
+                            BridgeStage::Submit,
+                            false,
+                            "fix the rejected Solana broadcast before retrying",
                         ),
                         diagnostics,
                     ),
-                    None => BroadcastOutcome::Ambiguous(
-                        BridgeTransferIdentityHolder(
-                            tx_identity.clone(),
+                },
+                send_frozen_flow::State::KnownReject => BroadcastOutcome::Rejected(
+                    bridge_error(
+                        BridgeErrorCode::SubmitRejected,
+                        BridgeStage::Submit,
+                        false,
+                        "fix the rejected Solana broadcast before retrying",
+                    ),
+                    diagnostics,
+                ),
+                send_frozen_flow::State::PossiblySent
+                | send_frozen_flow::State::ChainFailed
+                | send_frozen_flow::State::Requested
+                | send_frozen_flow::State::Sending => {
+                    let error = error
+                        .map(|error| tx_error(error, BridgeStage::Submit))
+                        .unwrap_or_else(|| {
                             bridge_error(
                                 BridgeErrorCode::SubmitUnknown,
                                 BridgeStage::Submit,
                                 true,
                                 "query the submitted transaction status; never re-burn",
-                            ),
-                        ),
+                            )
+                        });
+                    BroadcastOutcome::Ambiguous(
+                        BridgeTransferIdentityHolder(tx_identity.clone(), error),
                         diagnostics,
-                    ),
-                },
+                    )
+                }
             }
         }
     }
