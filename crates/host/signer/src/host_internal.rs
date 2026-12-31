@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use uniclaviger_data::signer::SignerEventAccountHandle;
 use uniclaviger_data::write::WriteErrorCode;
-use uniclaviger_openssl_signer::random_event_account_handle;
+use uniclaviger_openssl_signer::GenerateHandleTask;
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 unsafe extern "C" {
@@ -63,7 +63,7 @@ impl RuntimeHandles {
     pub(crate) fn allocate_event_account_handle(
         is_reserved: impl Fn(&SignerEventAccountHandle) -> bool,
     ) -> Result<SignerEventAccountHandle, WriteErrorCode> {
-        let handle = random_event_account_handle()?;
+        let handle = GenerateHandleTask::new().generate().into_result()?;
         let handle = SignerEventAccountHandle::parse(&handle)
             .map_err(|_| WriteErrorCode::SignerUnavailable)?;
         if is_reserved(&handle) {

@@ -18,11 +18,12 @@ use uniclaviger_data::signer::{
 };
 use uniclaviger_data::write::{MessageDigest, SignerPublicKey};
 use uniclaviger_host_signer::{
-    GetIdentityV1Input, GetIdentityV1Outcome, GetIdentityV1Task, GetIdentityV2Input,
-    GetIdentityV2Outcome, GetIdentityV2Task, LockInput, LockOutcome, LockReason, LockTarget,
-    LockTask, SignChannel, SignMessageV2Input, SignMessageV2Outcome, SignMessageV2Task,
-    SignerEngine, StatusInput, StatusOutcome, StatusTarget, StatusTask, UnlockInput,
-    UnlockOutcome, UnlockTask, lock_flow, signer_unlock_flow,
+    AllocateEventInput, AllocateEventOutcome, AllocateEventTask, GetIdentityV1Input,
+    GetIdentityV1Outcome, GetIdentityV1Task, GetIdentityV2Input, GetIdentityV2Outcome,
+    GetIdentityV2Task, LockInput, LockOutcome, LockReason, LockTarget, LockTask, SignChannel,
+    SignMessageV2Input, SignMessageV2Outcome, SignMessageV2Task, SignerEngine, StatusInput,
+    StatusOutcome, StatusTarget, StatusTask, UnlockInput, UnlockOutcome, UnlockTask,
+    allocate_event_flow, lock_flow, signer_unlock_flow,
 };
 use uniclaviger_openssl_signer::{PassphraseBytes, verify_message};
 
@@ -120,8 +121,16 @@ fn allocate(
     id: &str,
     now_ms: u64,
 ) -> uniclaviger_data::signer::SignerEventAccountAllocation {
-    match engine.allocate_event_account(&allocate_request(id), now_ms) {
-        SignerResponseV2::EventAccountAllocated(allocation) => allocation,
+    match AllocateEventTask::new().allocate(
+        engine,
+        AllocateEventInput {
+            channel: SignChannel::SignSocket,
+            frame_version: SIGNER_PROTOCOL_VERSION_V2,
+            request: allocate_request(id),
+            now_ms,
+        },
+    ) {
+        AllocateEventOutcome::Allocated(allocation) => allocation,
         other => panic!("unexpected allocate response {other:?}"),
     }
 }
@@ -169,6 +178,43 @@ fn engine_with_key(passphrase: &[u8], dir: &TempDir) -> (SignerEngine, SignerPub
     write_key_file(&key_path, &key.pem(passphrase), 0o600);
     let cfg = config(dir.path(), &key_path, key.public_key.clone(), 300);
     (SignerEngine::new(cfg, 0).unwrap(), key.public_key)
+}
+
+#[test]
+fn allocate_event_machine_declares_every_cell_and_rejects_illegal_events() {
+    assert_eq!(
+        uniclaviger_kernel::validate_machine(&allocate_event_flow::SPEC),
+        Ok(())
+    );
+    assert!(allocate_event_flow::SPEC.open.is_empty());
+    assert_eq!(
+        allocate_event_flow::State::Requested.step(allocate_event_flow::Event::Start),
+        Some(allocate_event_flow::State::Validating)
+    );
+    assert_eq!(
+        allocate_event_flow::State::Validating
+            .step(allocate_event_flow::Event::Validated),
+        Some(allocate_event_flow::State::Allocating)
+    );
+    assert_eq!(
+        allocate_event_flow::State::Allocating
+            .step(allocate_event_flow::Event::KeyGenerated),
+        Some(allocate_event_flow::State::IssuingHandle)
+    );
+    assert_eq!(
+        allocate_event_flow::State::IssuingHandle
+            .step(allocate_event_flow::Event::HandleIssued),
+        Some(allocate_event_flow::State::Registering)
+    );
+    assert_eq!(
+        allocate_event_flow::State::Registering
+            .step(allocate_event_flow::Event::Registered),
+        Some(allocate_event_flow::State::Allocated)
+    );
+    assert_eq!(
+        allocate_event_flow::State::Allocated.step(allocate_event_flow::Event::Start),
+        None
+    );
 }
 
 #[test]
@@ -664,7 +710,7 @@ fn signer_runtime_owns_single_event_account_handle_issuer() {
     let mut handle_calls = Vec::new();
     let mut handle_parses = Vec::new();
     for (name, text) in &files {
-        let calls = text.matches("random_event_account_handle()").count();
+        let calls = text.matches("GenerateHandleTask::new().generate()").count();
         if calls > 0 {
             handle_calls.push((name.clone(), calls));
         }
@@ -688,6 +734,8 @@ fn signer_runtime_owns_single_event_account_handle_issuer() {
         .map(|(_, text)| text)
         .expect("engine source present");
     assert!(!engine.contains("random_event_account_handle"));
+    assert!(!engine.contains("generate_event_account_key"));
+    assert!(!engine.contains("GenerateHandleTask"));
     assert!(!engine.contains("SignerEventAccountHandle::parse"));
     assert_eq!(
         engine
@@ -695,5 +743,12 @@ fn signer_runtime_owns_single_event_account_handle_issuer() {
             .count(),
         1
     );
-    assert!(engine.contains("self.event_accounts.contains_key(candidate)"));
+    assert_eq!(
+        engine
+            .matches("GenerateEventKeyTask::new().generate()")
+            .count(),
+        1
+    );
+    assert!(engine.contains("engine.event_accounts.contains_key(candidate)"));
+    assert!(!engine.contains("pub fn allocate_event_account("));
 }

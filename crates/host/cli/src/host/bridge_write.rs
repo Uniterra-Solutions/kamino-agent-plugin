@@ -23,7 +23,7 @@ use uniclaviger_data::shapes::{
 use uniclaviger_data::signer::{
     EvmAddress as SignerEvmAddress, EvmPublicKey, SIGNER_PROTOCOL_VERSION_V2, SignMessageRequestV2,
     SignerAllocateEventAccountRequest, SignerChain, SignerEventAccountAllocation,
-    SignerEventAccountCapability, SignerEventAccountHandle, SignerRetireEventAccountRequest,
+    SignerEventAccountCapability, SignerRetireEventAccountRequest,
     SignerSignEventAccountRequest, SignerSignature, SignerSlotIdentity, SignerSlotPublicIdentity,
     SignerState,
 };
@@ -638,27 +638,7 @@ fn compile_burn_plan(
         _ => return Err(unsupported_stage(BridgeStage::Burn).into()),
     };
     let event_account = match event_allocation {
-        Some(allocation) => {
-            if allocation.transfer_id() != record.transfer_id()
-                || allocation.step() != BridgeWriteStep::Burn
-                || allocation.chain() != SignerChain::SolanaMainnetBeta
-                || allocation.capability() != SignerEventAccountCapability::SolanaBurnEventEd25519
-                || allocation
-                    .event_public_key()
-                    .bytes()
-                    .iter()
-                    .all(|byte| *byte == 0)
-            {
-                return Err(bridge_error(
-                    BridgeErrorCode::SignerIdentityMismatch,
-                    BridgeStage::Burn,
-                    false,
-                    "event account capability does not match this transfer burn step",
-                )
-                .into());
-            }
-            WalletAddress::from_bytes(allocation.event_public_key().bytes())
-        }
+        Some(allocation) => WalletAddress::from_bytes(allocation.event_public_key().bytes()),
         None => RuntimeNow::event_account_for_transfer(record.transfer_id()),
     };
     let burn_token_account = read_solana_account(deps, &derive_usdc_ata(&owner)?)?;
@@ -1794,21 +1774,6 @@ fn local_verify_and_artifact(
                         "burn event account capability is unavailable; never fall back to the main slot",
                     )));
                 };
-                if allocation.transfer_id() != record.transfer_id()
-                    || allocation.step() != BridgeWriteStep::Burn
-                    || allocation.chain() != SignerChain::SolanaMainnetBeta
-                    || allocation.capability()
-                        != SignerEventAccountCapability::SolanaBurnEventEd25519
-                    || WalletAddress::from_bytes(allocation.event_public_key().bytes())
-                        != event_account
-                {
-                    return Ok(Err(bridge_error(
-                        BridgeErrorCode::SignerIdentityMismatch,
-                        BridgeStage::Sign,
-                        false,
-                        "event account capability does not match the frozen burn message",
-                    )));
-                }
                 let event_request_id =
                     RuntimeNow::bridge_event_request_id(&digest.to_hex(), step.as_str());
                 let event_request = SignerSignEventAccountRequest::new(
@@ -1930,6 +1895,15 @@ fn local_verify_and_artifact(
                 event_signature: event_signature_out,
             }))
         }
+    }
+}
+
+fn step_plan_event_allocation(plan: &StepPlan) -> Option<&SignerEventAccountAllocation> {
+    match plan {
+        StepPlan::Solana {
+            event_allocation, ..
+        } => event_allocation.as_ref(),
+        StepPlan::Evm { .. } => None,
     }
 }
 
@@ -2717,7 +2691,6 @@ fn execute_task(
     let mut preview_message_id: Option<MessageId> = None;
     let mut artifact: Option<SignatureArtifact> = None;
     let mut prechecked_identity: Option<SignerSlotIdentity> = None;
-    let mut event_allocation: Option<SignerEventAccountAllocation> = None;
     let runtime = RuntimeNow::new(deps.clock);
     loop {
         match next {
@@ -2792,9 +2765,8 @@ fn execute_task(
                         });
                         let needs_event_account = rstep == BridgeWriteStep::Burn
                             && task.record().route().source() == BridgeChain::SolanaMainnetBeta;
-                        event_allocation = None;
                         prechecked_identity = None;
-                        if needs_event_account {
+                        let allocation = if needs_event_account {
                             let slot = signer_chain(BridgeChain::SolanaMainnetBeta).key_slot();
                             let main_identity = deps.signer.slot_identity(slot)?;
                             if main_identity.unlock_state() != SignerState::Unlocked {
@@ -2829,29 +2801,10 @@ fn execute_task(
                                     "build the event account allocation request",
                                 )
                             })?;
-                            let allocated =
-                                deps.signer.allocate_event_account(&allocation_request)?;
-                            if allocated.protocol_version() != SIGNER_PROTOCOL_VERSION_V2
-                                || allocated.transfer_id() != allocation_request.transfer_id()
-                                || allocated.step() != allocation_request.step()
-                                || allocated.chain() != allocation_request.chain()
-                                || allocated.capability() != allocation_request.capability()
-                                || allocated
-                                    .event_public_key()
-                                    .bytes()
-                                    .iter()
-                                    .all(|byte| *byte == 0)
-                                || allocated.capability_expires_at_ms() == 0
-                            {
-                                return Err(bridge_error(
-                                    BridgeErrorCode::SignerIdentityMismatch,
-                                    BridgeStage::Sign,
-                                    false,
-                                    "signer returned a mismatched event account capability",
-                                ));
-                            }
-                            event_allocation = Some(allocated);
-                        }
+                            Some(deps.signer.allocate_event_account(&allocation_request)?)
+                        } else {
+                            None
+                        };
                         let simulated = build_and_simulate_step(
                             deps,
                             task.record(),
@@ -2860,7 +2813,7 @@ fn execute_task(
                             rdigest,
                             expected_message_id,
                             current_now,
-                            event_allocation.as_ref(),
+                            allocation.as_ref(),
                             None,
                         );
                         match simulated {
@@ -3116,7 +3069,8 @@ fn execute_task(
                                 if bstep == BridgeWriteStep::Burn
                                     && task.record().route().source()
                                         == BridgeChain::SolanaMainnetBeta
-                                    && let Some(allocation) = event_allocation.as_ref()
+                                    && let Some(allocation) =
+                                        plan.as_ref().and_then(step_plan_event_allocation)
                                 {
                                     let _ = retire_event_account_for_failure(deps, allocation);
                                 }

@@ -116,7 +116,7 @@ The same encrypted-file and permission rules apply to both slots:
 
 ## Ephemeral Solana event accounts (not key files)
 
-Solana CCTP burn execution does not use a persistent event-account key file. The Signer Host generates a one-time in-memory Ed25519 event-account capability key bound to one transfer id, burn step, Solana mainnet-beta, public key, one-time handle, and 300000 ms expiry; it signs only the frozen burn transaction digest and is retired/wiped after use or expiry/process end. Do not generate, store, import, or back up an event-account key; there is no key file for it, it is not a signer slot, and P0 does not reclaim event-account rent (display and manual guidance only; reclaim using the original rent payer is P1).
+Solana CCTP burn execution does not use a persistent event-account key file. The Signer Host generates a one-time in-memory Ed25519 event-account capability key through the closed `AllocateEventTask`/`GenerateEventKeyTask`/`GenerateHandleTask` operations bound to one transfer id, burn step, Solana mainnet-beta, public key, one-time handle, and 300000 ms expiry; it signs only the frozen burn transaction digest and is retired/wiped after use or expiry/process end. Do not generate, store, import, or back up an event-account key; there is no key file for it, it is not a signer slot, and P0 does not reclaim event-account rent (display and manual guidance only; reclaim using the original rent payer is P1).
 
 ## Things that must not be placed in the repo
 

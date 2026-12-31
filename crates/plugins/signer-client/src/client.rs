@@ -219,6 +219,38 @@ machine! {
     }
 }
 
+machine! {
+    /// Private v2 AllocateEvent socket exchange: one request encode, one
+    /// exchange and allocation reply binding validation; a refusal or
+    /// disconnected reply returns the error without retry.
+    allocate_event_account_flow {
+        initial: Requested;
+        states { Requested, Exchanging, Validating }
+        terminal { Completed, Rejected }
+        events { Start, Received, Rejected, Validated }
+        open {}
+        transitions {
+            Requested {
+                Start => Exchanging,
+                Rejected => Rejected,
+            }
+            Exchanging {
+                Received => Validating,
+                Rejected => Rejected,
+            }
+            Validating {
+                Validated => Completed,
+                Rejected => Rejected,
+            }
+        }
+        reject {
+            Requested { Received, Validated }
+            Exchanging { Start, Validated }
+            Validating { Start, Received }
+        }
+    }
+}
+
 /// Sign-socket client bound to one `SignerConnectionConfig`.
 #[derive(Debug, Clone)]
 pub struct SignerClient {
@@ -602,14 +634,44 @@ impl SignerClient {
         &self,
         request: &SignerAllocateEventAccountRequest,
     ) -> Result<SignerEventAccountAllocation, SignerClientError> {
+        let mut state = allocate_event_account_flow::State::Requested;
+        state = state
+            .step(allocate_event_account_flow::Event::Start)
+            .expect("allocate_event_account_flow accepts Start from Requested");
         let expectation = ValidateReplyV2Expectation::AllocateEventAccount(request.clone());
-        let response = self.exchange_v2_operation(
+        let response = match self.exchange_v2_operation(
             &SignerRequestV2::AllocateEventAccount(request.clone()),
             &expectation,
-        )?;
+        ) {
+            Ok(response) => {
+                state = state
+                    .step(allocate_event_account_flow::Event::Received)
+                    .expect("allocate_event_account_flow accepts Received");
+                response
+            }
+            Err(error) => {
+                let terminal = state
+                    .step(allocate_event_account_flow::Event::Rejected)
+                    .expect("allocate_event_account_flow declares Rejected");
+                debug_assert_eq!(terminal, allocate_event_account_flow::State::Rejected);
+                return Err(error);
+            }
+        };
         match response {
-            SignerResponseV2::EventAccountAllocated(allocation) => Ok(allocation),
-            _ => Err(SignerClientError::Write(WriteErrorCode::ContractViolation)),
+            SignerResponseV2::EventAccountAllocated(allocation) => {
+                let terminal = state
+                    .step(allocate_event_account_flow::Event::Validated)
+                    .expect("allocate_event_account_flow declares Completed");
+                debug_assert_eq!(terminal, allocate_event_account_flow::State::Completed);
+                Ok(allocation)
+            }
+            _ => {
+                let terminal = state
+                    .step(allocate_event_account_flow::Event::Rejected)
+                    .expect("allocate_event_account_flow declares Rejected");
+                debug_assert_eq!(terminal, allocate_event_account_flow::State::Rejected);
+                Err(SignerClientError::Write(WriteErrorCode::ContractViolation))
+            }
         }
     }
 

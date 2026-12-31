@@ -37,11 +37,11 @@ use uniclaviger_data::write::{
 };
 use uniclaviger_kernel::machine;
 use uniclaviger_openssl_signer::{
-    DestroyKeyInput, DestroyKeyTask, EphemeralEventKey, InspectKeyTask, KeyFileSnapshot,
-    OpenSslCapabilities, PassphraseBytes, ProbeInput, ProbeTask, SignDigestOutcome,
-    SignDigestTask, SignMessageOutcome, SignMessageTask, UnlockPrimaryOutcome,
-    UnlockPrimaryTask, UnlockSecondaryOutcome, UnlockSecondaryTask, UnlockedEvmKey, UnlockedKey,
-    generate_event_account_key, sign_event_account_message, verify_message,
+    DestroyKeyInput, DestroyKeyTask, EphemeralEventKey, GenerateEventKeyOutcome,
+    GenerateEventKeyTask, InspectKeyTask, KeyFileSnapshot, OpenSslCapabilities, PassphraseBytes,
+    ProbeInput, ProbeTask, SignDigestOutcome, SignDigestTask, SignMessageOutcome, SignMessageTask,
+    UnlockPrimaryOutcome, UnlockPrimaryTask, UnlockSecondaryOutcome, UnlockSecondaryTask,
+    UnlockedEvmKey, UnlockedKey, sign_event_account_message, verify_message,
 };
 
 use crate::host_internal::RuntimeHandles;
@@ -1932,6 +1932,294 @@ impl SignMessageV2Task {
     }
 }
 
+machine! {
+    /// AllocateEvent operation: validate the sign channel, v2 frame/request
+    /// version, Solana burn purpose and Solana main slot configuration, then
+    /// generate one one-time in-memory Ed25519 event key and runtime-issued
+    /// handle and register the bounded capability in Signer Host memory. It
+    /// never signs and never unlocks or authorizes the main key slot. Every
+    /// other cell is an explicit reject returning `None`.
+    pub allocate_event_flow {
+        initial: Requested;
+        states { Requested, Validating, Allocating, IssuingHandle, Registering }
+        terminal { Allocated, Rejected }
+        events {
+            Start, InvalidChannel, InvalidVersion, InvalidPurpose, SlotUnavailable,
+            Validated, Rejected, KeyGenerated, KeyUnavailable, HandleIssued,
+            HandleUnavailable, Registered
+        }
+        open {}
+        transitions {
+            Requested {
+                Start => Validating,
+                InvalidChannel => Rejected,
+                InvalidVersion => Rejected,
+                InvalidPurpose => Rejected,
+                SlotUnavailable => Rejected,
+            }
+            Validating {
+                Validated => Allocating,
+                Rejected => Rejected,
+            }
+            Allocating {
+                KeyGenerated => IssuingHandle,
+                KeyUnavailable => Rejected,
+            }
+            IssuingHandle {
+                HandleIssued => Registering,
+                HandleUnavailable => Rejected,
+            }
+            Registering {
+                Registered => Allocated,
+                Rejected => Rejected,
+            }
+        }
+        reject {
+            Requested {
+                Validated, Rejected, KeyGenerated, KeyUnavailable, HandleIssued,
+                HandleUnavailable, Registered,
+            }
+            Validating {
+                Start, InvalidChannel, InvalidVersion, InvalidPurpose, SlotUnavailable,
+                KeyGenerated, KeyUnavailable, HandleIssued, HandleUnavailable, Registered,
+            }
+            Allocating {
+                Start, InvalidChannel, InvalidVersion, InvalidPurpose, SlotUnavailable,
+                Validated, Rejected, HandleIssued, HandleUnavailable, Registered,
+            }
+            IssuingHandle {
+                Start, InvalidChannel, InvalidVersion, InvalidPurpose, SlotUnavailable,
+                Validated, Rejected, KeyGenerated, KeyUnavailable, Registered,
+            }
+            Registering {
+                Start, InvalidChannel, InvalidVersion, InvalidPurpose, SlotUnavailable,
+                Validated, KeyGenerated, KeyUnavailable, HandleIssued, HandleUnavailable,
+            }
+        }
+    }
+}
+
+/// Input to the single `AllocateEvent` operation.
+#[derive(Debug, Clone)]
+pub struct AllocateEventInput {
+    pub channel: SignChannel,
+    pub frame_version: u16,
+    pub request: SignerAllocateEventAccountRequest,
+    pub now_ms: u64,
+}
+
+/// Typed answer of the single `AllocateEvent` operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AllocateEventOutcome {
+    Allocated(SignerEventAccountAllocation),
+    Rejected(SignerProtocolError),
+}
+
+impl AllocateEventOutcome {
+    pub fn terminal_state(&self) -> allocate_event_flow::State {
+        match self {
+            Self::Allocated(_) => allocate_event_flow::State::Allocated,
+            Self::Rejected(_) => allocate_event_flow::State::Rejected,
+        }
+    }
+}
+
+/// The single public `AllocateEvent` operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct AllocateEventTask;
+
+impl AllocateEventTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn allocate(
+        &self,
+        engine: &mut SignerEngine,
+        input: AllocateEventInput,
+    ) -> AllocateEventOutcome {
+        let AllocateEventInput {
+            channel,
+            frame_version,
+            request,
+            now_ms,
+        } = input;
+        let mut state = allocate_event_flow::State::Requested;
+        if channel != SignChannel::SignSocket {
+            let terminal = state
+                .step(allocate_event_flow::Event::InvalidChannel)
+                .expect("allocate_event_flow declares InvalidChannel");
+            debug_assert_eq!(terminal, allocate_event_flow::State::Rejected);
+            return AllocateEventOutcome::Rejected(SignerProtocolError::InvalidRequest);
+        }
+        if frame_version != SIGNER_PROTOCOL_VERSION_V2 {
+            let terminal = state
+                .step(allocate_event_flow::Event::InvalidVersion)
+                .expect("allocate_event_flow declares InvalidVersion");
+            debug_assert_eq!(terminal, allocate_event_flow::State::Rejected);
+            return AllocateEventOutcome::Rejected(
+                SignerProtocolError::UnsupportedProtocolVersion,
+            );
+        }
+        if request.protocol_version() != SIGNER_PROTOCOL_VERSION_V2 {
+            engine.audit.push(AuditEvent::new_event_account(
+                now_ms,
+                "event_account_allocate",
+                event_account_audit_detail(
+                    request.transfer_id(),
+                    request.step(),
+                    None,
+                    None,
+                    "unsupported_protocol_version",
+                ),
+            ));
+            let terminal = state
+                .step(allocate_event_flow::Event::InvalidVersion)
+                .expect("allocate_event_flow declares InvalidVersion");
+            debug_assert_eq!(terminal, allocate_event_flow::State::Rejected);
+            return AllocateEventOutcome::Rejected(
+                SignerProtocolError::UnsupportedProtocolVersion,
+            );
+        }
+        if request.step() != BridgeWriteStep::Burn
+            || request.chain() != SignerChain::SolanaMainnetBeta
+            || request.capability() != SignerEventAccountCapability::SolanaBurnEventEd25519
+        {
+            let terminal = state
+                .step(allocate_event_flow::Event::InvalidPurpose)
+                .expect("allocate_event_flow declares InvalidPurpose");
+            debug_assert_eq!(terminal, allocate_event_flow::State::Rejected);
+            return AllocateEventOutcome::Rejected(SignerProtocolError::ChainMismatch);
+        }
+        if request.chain().key_slot() != SignerKeySlot::SolanaEd25519
+            || !engine.has_slot(SignerKeySlot::SolanaEd25519)
+        {
+            let terminal = state
+                .step(allocate_event_flow::Event::SlotUnavailable)
+                .expect("allocate_event_flow declares SlotUnavailable");
+            debug_assert_eq!(terminal, allocate_event_flow::State::Rejected);
+            return AllocateEventOutcome::Rejected(SignerProtocolError::UnsupportedCapability);
+        }
+        state = state
+            .step(allocate_event_flow::Event::Start)
+            .expect("allocate_event_flow accepts Start from Requested");
+        engine.tick(now_ms);
+        state = state
+            .step(allocate_event_flow::Event::Validated)
+            .expect("allocate_event_flow accepts Validated from Validating");
+        let (key, public_key) = match GenerateEventKeyTask::new().generate() {
+            GenerateEventKeyOutcome::Generated { key, public_key } => {
+                state = state
+                    .step(allocate_event_flow::Event::KeyGenerated)
+                    .expect("allocate_event_flow accepts KeyGenerated from Allocating");
+                (key, public_key)
+            }
+            GenerateEventKeyOutcome::Unavailable(_) => {
+                engine.audit.push(AuditEvent::new_event_account(
+                    now_ms,
+                    "event_account_allocate",
+                    event_account_audit_detail(
+                        request.transfer_id(),
+                        request.step(),
+                        None,
+                        None,
+                        "key_generation_unavailable",
+                    ),
+                ));
+                let terminal = state
+                    .step(allocate_event_flow::Event::KeyUnavailable)
+                    .expect("allocate_event_flow declares KeyUnavailable");
+                debug_assert_eq!(terminal, allocate_event_flow::State::Rejected);
+                return AllocateEventOutcome::Rejected(
+                    SignerProtocolError::EventAccountUnavailable,
+                );
+            }
+        };
+        let handle = match RuntimeHandles::allocate_event_account_handle(|candidate| {
+            engine.event_accounts.contains_key(candidate)
+        }) {
+            Ok(handle) => {
+                state = state
+                    .step(allocate_event_flow::Event::HandleIssued)
+                    .expect("allocate_event_flow accepts HandleIssued from IssuingHandle");
+                handle
+            }
+            Err(_) => {
+                drop(key);
+                engine.audit.push(AuditEvent::new_event_account(
+                    now_ms,
+                    "event_account_allocate",
+                    event_account_audit_detail(
+                        request.transfer_id(),
+                        request.step(),
+                        Some(&public_key),
+                        None,
+                        "handle_generation_unavailable",
+                    ),
+                ));
+                let terminal = state
+                    .step(allocate_event_flow::Event::HandleUnavailable)
+                    .expect("allocate_event_flow declares HandleUnavailable");
+                debug_assert_eq!(terminal, allocate_event_flow::State::Rejected);
+                return AllocateEventOutcome::Rejected(
+                    SignerProtocolError::EventAccountUnavailable,
+                );
+            }
+        };
+        let expires_at_ms = elapsed_deadline(now_ms, SIGNER_EVENT_ACCOUNT_CAPABILITY_TTL_MS);
+        let allocation = match SignerEventAccountAllocation::new(
+            SIGNER_PROTOCOL_VERSION_V2,
+            handle.clone(),
+            request.transfer_id().clone(),
+            request.step(),
+            request.chain(),
+            request.capability(),
+            public_key.clone(),
+            expires_at_ms,
+        ) {
+            Ok(allocation) => allocation,
+            Err(error) => {
+                drop(key);
+                let terminal = state
+                    .step(allocate_event_flow::Event::Rejected)
+                    .expect("allocate_event_flow declares Rejected from Registering");
+                debug_assert_eq!(terminal, allocate_event_flow::State::Rejected);
+                return AllocateEventOutcome::Rejected(error);
+            }
+        };
+        engine.event_accounts.insert(
+            handle,
+            EventAccountEntry {
+                key: Some(key),
+                transfer_id: request.transfer_id().clone(),
+                step: request.step(),
+                chain: request.chain(),
+                capability: request.capability(),
+                public_key: public_key.clone(),
+                expires_at_ms,
+                bound_digest: None,
+                state: EventAccountState::Active,
+            },
+        );
+        engine.audit.push(AuditEvent::new_event_account(
+            now_ms,
+            "event_account_allocate",
+            event_account_audit_detail(
+                request.transfer_id(),
+                request.step(),
+                Some(&public_key),
+                None,
+                "allocated",
+            ),
+        ));
+        let terminal = state
+            .step(allocate_event_flow::Event::Registered)
+            .expect("allocate_event_flow declares Registered from Registering");
+        debug_assert_eq!(terminal, allocate_event_flow::State::Allocated);
+        AllocateEventOutcome::Allocated(allocation)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EventAccountState {
     Active,
@@ -2199,7 +2487,7 @@ impl SignerEngine {
         let mut audits = Vec::new();
         for entry in self.event_accounts.values_mut() {
             if let Some(key) = entry.key.take() {
-                key.wipe();
+                drop(key);
                 if entry.state == EventAccountState::Active {
                     entry.state = EventAccountState::Expired;
                 }
@@ -2339,114 +2627,6 @@ impl SignerEngine {
         }
     }
 
-    /// Allocate one controlled one-time Solana burn event-account capability.
-    /// The key pair is generated in Signer Host memory and only the public
-    /// key, handle and capability expiry leave the signer. Neither main key
-    /// slot unlock state authorizes this capability nor vice versa.
-    pub fn allocate_event_account(
-        &mut self,
-        request: &SignerAllocateEventAccountRequest,
-        now_ms: u64,
-    ) -> SignerResponseV2 {
-        self.tick(now_ms);
-        if request.protocol_version() != SIGNER_PROTOCOL_VERSION_V2 {
-            self.audit.push(AuditEvent::new_event_account(
-                now_ms,
-                "event_account_allocate",
-                event_account_audit_detail(
-                    request.transfer_id(),
-                    request.step(),
-                    None,
-                    None,
-                    "unsupported_protocol_version",
-                ),
-            ));
-            return SignerResponseV2::Error(SignerProtocolError::UnsupportedProtocolVersion);
-        }
-        let key = match generate_event_account_key() {
-            Ok(key) => key,
-            Err(_) => {
-                self.audit.push(AuditEvent::new_event_account(
-                    now_ms,
-                    "event_account_allocate",
-                    event_account_audit_detail(
-                        request.transfer_id(),
-                        request.step(),
-                        None,
-                        None,
-                        "key_generation_unavailable",
-                    ),
-                ));
-                return SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable);
-            }
-        };
-        let handle = match RuntimeHandles::allocate_event_account_handle(|candidate| {
-            self.event_accounts.contains_key(candidate)
-        }) {
-            Ok(handle) => handle,
-            Err(_) => {
-                let public_key = key.public_key().clone();
-                key.wipe();
-                self.audit.push(AuditEvent::new_event_account(
-                    now_ms,
-                    "event_account_allocate",
-                    event_account_audit_detail(
-                        request.transfer_id(),
-                        request.step(),
-                        Some(&public_key),
-                        None,
-                        "handle_generation_unavailable",
-                    ),
-                ));
-                return SignerResponseV2::Error(SignerProtocolError::EventAccountUnavailable);
-            }
-        };
-        let public_key = key.public_key().clone();
-        let expires_at_ms = elapsed_deadline(now_ms, SIGNER_EVENT_ACCOUNT_CAPABILITY_TTL_MS);
-        let allocation = match SignerEventAccountAllocation::new(
-            SIGNER_PROTOCOL_VERSION_V2,
-            handle.clone(),
-            request.transfer_id().clone(),
-            request.step(),
-            request.chain(),
-            request.capability(),
-            public_key.clone(),
-            expires_at_ms,
-        ) {
-            Ok(allocation) => allocation,
-            Err(error) => {
-                key.wipe();
-                return SignerResponseV2::Error(error);
-            }
-        };
-        self.event_accounts.insert(
-            handle,
-            EventAccountEntry {
-                key: Some(key),
-                transfer_id: request.transfer_id().clone(),
-                step: request.step(),
-                chain: request.chain(),
-                capability: request.capability(),
-                public_key: public_key.clone(),
-                expires_at_ms,
-                bound_digest: None,
-                state: EventAccountState::Active,
-            },
-        );
-        self.audit.push(AuditEvent::new_event_account(
-            now_ms,
-            "event_account_allocate",
-            event_account_audit_detail(
-                request.transfer_id(),
-                request.step(),
-                Some(&public_key),
-                None,
-                "allocated",
-            ),
-        ));
-        SignerResponseV2::EventAccountAllocated(allocation)
-    }
-
     /// Sign exactly one frozen burn transaction with the bound ephemeral event
     /// account capability. The capability is single-use: the key is wiped
     /// immediately after signing, and any wrong binding, digest, retired,
@@ -2552,7 +2732,7 @@ impl SignerEngine {
         if let Some(entry) = self.event_accounts.get_mut(request.handle()) {
             entry.state = EventAccountState::Signed;
             if let Some(key) = entry.key.take() {
-                key.wipe();
+                drop(key);
             }
         }
         self.audit.push(AuditEvent::new_event_account(
@@ -2653,7 +2833,7 @@ impl SignerEngine {
                         entry.key.take()
                     });
                 if let Some(key) = key {
-                    key.wipe();
+                    drop(key);
                     self.audit.push(AuditEvent::new_event_account(
                         now_ms,
                         "event_account_wipe",
