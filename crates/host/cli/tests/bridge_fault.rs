@@ -218,10 +218,7 @@ fn iris_wait_is_bounded_and_stale_wait_does_not_affect_burn_receive_eligibility(
     assert_eq!(defaults.iris_max_wait_ms, 300_000);
     assert_eq!(defaults.iris_poll_interval, Duration::from_secs(5));
     assert_eq!(defaults.status_max_attempts, 3);
-    assert_eq!(
-        defaults.status_poll_interval,
-        Duration::from_millis(500)
-    );
+    assert_eq!(defaults.status_poll_interval, Duration::from_millis(500));
     let mut h = BridgeHarness::new("fault-iris-wait");
     h.config.iris_max_wait_ms = 3_000;
     h.config.iris_poll_interval = Duration::from_millis(1_000);
@@ -979,6 +976,57 @@ fn approve_write_step_and_broadcast_operations_own_host_boundaries() {
         assert!(
             !write.contains(removed),
             "bridge_write must not keep cross-step Host switch or re-judgement: {removed}"
+        );
+    }
+}
+
+#[test]
+fn burn_write_step_operation_owns_intent_gate_and_solana_event_order() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/host");
+    let write = std::fs::read_to_string(root.join("bridge_write.rs")).unwrap();
+    for required in [
+        "BurnTask::new(",
+        "BurnInput::Intent {",
+        "BurnInput::Preview {",
+        "BurnInput::Gate {",
+        "BurnInput::ReissueReport {",
+        "BurnGateTask::Execute(",
+        "BurnAllowanceDecision::",
+        "execute_burn_task(",
+        "execution.requires_event_account()",
+        "burn_allowance_decision(",
+    ] {
+        assert!(
+            write.contains(required),
+            "bridge_write must route burn through the BurnTask operation boundary: {required}"
+        );
+    }
+    let burn_start = write.find("fn run_burn(").unwrap();
+    let receive_start = write.find("fn run_receive(").unwrap();
+    let run_burn = &write[burn_start..receive_start];
+    assert!(!run_burn.contains("BridgeTransferTask::new("));
+    assert!(!run_burn.contains("BridgeErrorCode::ApprovalRequired"));
+    assert!(!run_burn.contains("DecideApprovalTask::new("));
+    let precheck = write
+        .find("let main_identity = deps.signer.slot_identity(slot)?;")
+        .unwrap();
+    let allocate = write
+        .find("deps.signer.allocate_event_account(&allocation_request)?")
+        .unwrap();
+    let build = write.find("ops.build_resimulation(").unwrap();
+    assert!(
+        precheck < allocate && allocate < build,
+        "Solana burn must verify the main slot, allocate the event account, then re-simulate with the actual public key"
+    );
+    for removed in [
+        "fn new_record(",
+        "BridgeErrorCode::ApprovalRequired",
+        "execute the approve step for the exact spender and amount before burning",
+        "use only the profile native USDC token and designated CCTP spender",
+    ] {
+        assert!(
+            !write.contains(removed),
+            "bridge_write must not keep burn Host re-judgement: {removed}"
         );
     }
 }

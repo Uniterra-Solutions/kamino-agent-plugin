@@ -15,10 +15,11 @@ use uniclaviger_component_bridge_transfer::task::ClaimStepPreviewAnswer;
 use uniclaviger_component_bridge_transfer::{
     ApproveGateTask, ApproveInput, ApproveTask, BridgeExecutionAuthority, BridgeRequestMode,
     BridgeResumePlan, BridgeTaskRequirement, BridgeTaskStep, BridgeTransferTask,
+    BurnAllowanceDecision, BurnGateTask, BurnInput, BurnTask,
 };
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::contracts::ProcessResult;
-use uniclaviger_data::shapes::{MintId, RequestId, Revision, Slot, Timestamp, WalletAddress};
+use uniclaviger_data::shapes::{MintId, Revision, Slot, Timestamp, WalletAddress};
 use uniclaviger_data::signer::{
     EvmAddress as SignerEvmAddress, SIGNER_PROTOCOL_VERSION_V2, SignMessageRequestV2,
     SignerAllocateEventAccountRequest, SignerChain, SignerEventAccountAllocation,
@@ -44,23 +45,23 @@ use uniclaviger_solana_cctp::{
 };
 use uniclaviger_store::{
     BridgePreviewOutcome, BridgePreviewSignatureStage, BridgePreviewTask, BridgeRecordTask,
-    ClaimStepPreviewOutcome, ClaimStepPreviewTask, CloseStepPreviewOutcome,
-    CloseStepPreviewTask, RecordStepProgressOutcome, RecordStepProgressTask,
-    RecordStepSignatureOutcome, RecordStepSignatureTask, SupersedeStepPreviewOutcome,
-    SupersedeStepPreviewRefusal, SupersedeStepPreviewTask,
+    ClaimStepPreviewOutcome, ClaimStepPreviewTask, CloseStepPreviewOutcome, CloseStepPreviewTask,
+    RecordStepProgressOutcome, RecordStepProgressTask, RecordStepSignatureOutcome,
+    RecordStepSignatureTask, SupersedeStepPreviewOutcome, SupersedeStepPreviewRefusal,
+    SupersedeStepPreviewTask,
 };
 use uniclaviger_terminal::{BridgeCommandInput, BridgeExecutionMode, ParsedBridgeCommand};
 use uniclaviger_tx_submit::{
-    QuoteFeeOutcome, QuoteFeeRequest, QuoteFeeTask, QuoteRentOutcome, QuoteRentRequest,
-    QuoteRentTask, ReadBlockhashRequest, ReadBlockhashTask, SendOutcome, SignatureStatus,
-    QuerySignatureTask, SendFrozenTask, SimulateRequest, SimulateTask, TxSubmitTask,
+    QuerySignatureTask, QuoteFeeOutcome, QuoteFeeRequest, QuoteFeeTask, QuoteRentOutcome,
+    QuoteRentRequest, QuoteRentTask, ReadBlockhashRequest, ReadBlockhashTask, SendFrozenTask,
+    SendOutcome, SignatureStatus, SimulateRequest, SimulateTask, TxSubmitTask,
 };
 
 use super::bridge_read::{
-    MESSAGE_TRANSMITTER_PROGRAM, TOKEN_MESSENGER_PROGRAM, USDC_MINT, estimate_gas_task,
-    fact_value, load_record_by_id, parse_observed_message, read_allowance_task,
-    read_evm_transaction_nonce, read_fee_quote_task, read_nonce_task, read_receipt_task,
-    read_solana_account, recipient_from_input, record_burn_expectation, resolve_observed_message,
+    MESSAGE_TRANSMITTER_PROGRAM, TOKEN_MESSENGER_PROGRAM, USDC_MINT, estimate_gas_task, fact_value,
+    load_record_by_id, parse_observed_message, read_allowance_task, read_evm_transaction_nonce,
+    read_fee_quote_task, read_nonce_task, read_receipt_task, read_solana_account,
+    recipient_from_input, record_burn_expectation, resolve_observed_message,
     resolve_recipient_address, resolve_record_evidence, resolved_effective_message_id, retry_evm,
     retry_solana, solana_tx_config, verify_attested_message_binding, verify_network_task,
 };
@@ -224,69 +225,13 @@ fn placeholder_approve_recipient(
     }
 }
 
-fn new_record(
-    transfer_id: BridgeTransferId,
-    route: BridgeRoute,
-    source_request_id: RequestId,
-    payer: ChainAccountAddress,
-    recipient: BridgeRecipient,
-    amount: UsdcAmount,
-    mode: BridgeMode,
-    fee_bound: UsdcFee,
-    approve_state: BridgeStepState,
-    now: Timestamp,
-) -> Result<BridgeTransferRecord, BridgeError> {
-    let approve = BridgeStepRecord::new(BridgeWriteStep::Approve, approve_state, None, None)
-        .map_err(|_| unsupported_stage(BridgeStage::Precheck))?;
-    let burn = BridgeStepRecord::new(
-        BridgeWriteStep::Burn,
-        BridgeStepState::NotStarted,
-        None,
-        None,
-    )
-    .map_err(|_| unsupported_stage(BridgeStage::Precheck))?;
-    let receive = BridgeStepRecord::new(
-        BridgeWriteStep::Receive,
-        BridgeStepState::NotStarted,
-        None,
-        None,
-    )
-    .map_err(|_| unsupported_stage(BridgeStage::Precheck))?;
-    BridgeTransferRecord::new(
-        transfer_id,
-        route,
-        source_request_id,
-        payer,
-        recipient,
-        amount,
-        mode,
-        fee_bound,
-        BridgeTransferStatus::ApproveSkipped,
-        BridgeNextStep::Burn,
-        None,
-        None,
-        None,
-        approve,
-        burn,
-        receive,
-        Vec::new(),
-        now,
-    )
-    .map_err(|_| unsupported_stage(BridgeStage::Precheck))
-}
-
 fn ensure_record(
     deps: &BridgeDependencies<'_>,
     initial: BridgeTransferRecord,
     now: Timestamp,
 ) -> Result<(Revision, BridgeTransferRecord), BridgeError> {
     let transfer_id = initial.transfer_id().clone();
-    match load_record_by_id(
-        deps,
-        &transfer_id,
-        now,
-        legacy_record_cleanup_permission(),
-    ) {
+    match load_record_by_id(deps, &transfer_id, now, legacy_record_cleanup_permission()) {
         Ok(found) => Ok(found),
         Err(error) if error.code() == BridgeErrorCode::StoreUnavailable => {
             let stored = from_safe_result(
@@ -1355,8 +1300,8 @@ fn build_and_simulate_receive(
     match record.route().destination() {
         BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne => {
             let chain = record.route().destination();
-            let profile =
-                EvmProfile::select(chain).map_err(|error| evm_error(error, BridgeStage::Receive))?;
+            let profile = EvmProfile::select(chain)
+                .map_err(|error| evm_error(error, BridgeStage::Receive))?;
             let from = match step_account.address() {
                 ChainAddress::Evm(address) => address.clone(),
                 ChainAddress::Solana(_) => {
@@ -2315,8 +2260,6 @@ trait StepExecutionOps {
         preview_message_id: Option<MessageId>,
         now: Timestamp,
     ) -> Option<MessageId>;
-    fn needs_event_account(&self, deps: &BridgeDependencies<'_>, task: &BridgeTransferTask)
-    -> bool;
     fn build_resimulation(
         &self,
         deps: &BridgeDependencies<'_>,
@@ -2374,14 +2317,6 @@ impl StepExecutionOps for ApproveStepOps {
         _now: Timestamp,
     ) -> Option<MessageId> {
         preview_message_id
-    }
-
-    fn needs_event_account(
-        &self,
-        _deps: &BridgeDependencies<'_>,
-        _task: &BridgeTransferTask,
-    ) -> bool {
-        false
     }
 
     fn build_resimulation(
@@ -2461,14 +2396,6 @@ impl StepExecutionOps for BurnStepOps {
                 task.record().fee_bound(),
             ))
         })
-    }
-
-    fn needs_event_account(
-        &self,
-        _deps: &BridgeDependencies<'_>,
-        task: &BridgeTransferTask,
-    ) -> bool {
-        task.record().route().source() == BridgeChain::SolanaMainnetBeta
     }
 
     fn build_resimulation(
@@ -2566,14 +2493,6 @@ impl StepExecutionOps for ReceiveStepOps {
         _now: Timestamp,
     ) -> Option<MessageId> {
         preview_message_id.or_else(|| resolved_effective_message_id(task.record()))
-    }
-
-    fn needs_event_account(
-        &self,
-        _deps: &BridgeDependencies<'_>,
-        _task: &BridgeTransferTask,
-    ) -> bool {
-        false
     }
 
     fn build_resimulation(
@@ -2840,9 +2759,7 @@ fn execute_step_with_ops<O: StepExecutionOps>(
         && step_record
             .current_preview_digest()
             .is_some_and(|current| current != digest);
-    if stale_pointer
-        && ensure_step_preview_replaceable(deps, existing, ops.step(), now).is_ok()
-    {
+    if stale_pointer && ensure_step_preview_replaceable(deps, existing, ops.step(), now).is_ok() {
         // Execute with an old digest: re-read and re-simulate within this
         // controlled flow, persist the fresh immutable preview and CAS-move
         // the current pointer, then stop with needs-preview. The new preview
@@ -2889,6 +2806,30 @@ fn execute_step_with_ops<O: StepExecutionOps>(
         digest,
         now,
         ops,
+        false,
+    )
+}
+
+fn execute_burn_task(
+    deps: &mut BridgeDependencies<'_>,
+    execution: uniclaviger_component_bridge_transfer::BurnExecutionTask,
+    existing: &BridgeTransferRecord,
+    revision: &mut Revision,
+    step_account: &ChainAccountAddress,
+    digest: BridgeDigest,
+    now: Timestamp,
+) -> Result<BridgeReport, BridgeError> {
+    let requires_event_account = execution.requires_event_account();
+    execute_task_with_ops(
+        deps,
+        execution.into_task(),
+        existing,
+        revision,
+        step_account,
+        digest,
+        now,
+        &BurnStepOps,
+        requires_event_account,
     )
 }
 
@@ -2901,6 +2842,7 @@ fn execute_task_with_ops<O: StepExecutionOps>(
     _digest: BridgeDigest,
     now: Timestamp,
     ops: &O,
+    requires_event_account: bool,
 ) -> Result<BridgeReport, BridgeError> {
     let mut next = task.start_execution(now)?;
     let mut plan: Option<StepPlan> = None;
@@ -2975,7 +2917,7 @@ fn execute_task_with_ops<O: StepExecutionOps>(
                             preview_message_id,
                             current_now,
                         );
-                        let needs_event_account = ops.needs_event_account(deps, &task);
+                        let needs_event_account = requires_event_account;
                         prechecked_identity = None;
                         let allocation = if needs_event_account {
                             let slot = signer_chain(BridgeChain::SolanaMainnetBeta).key_slot();
@@ -3027,11 +2969,7 @@ fn execute_task_with_ops<O: StepExecutionOps>(
                         );
                         match simulated {
                             Ok(simulated) => {
-                                ops.before_resimulation_ready(
-                                    &mut task,
-                                    &simulated,
-                                    current_now,
-                                )?;
+                                ops.before_resimulation_ready(&mut task, &simulated, current_now)?;
                                 next = task.resimulation_ready(simulated.receipt, current_now)?;
                                 if matches!(
                                     next,
@@ -3439,18 +3377,15 @@ fn run_approve(
             let (mut revision, existing) = ensure_record(deps, initial, now)?;
             let allowance_task = read_allowance_task(deps, source)?;
             let decision = retry_evm(deps, || allowance_task.run(&owner, &spender));
-            let approval = decision
-                .into_result()
-                .ok()
-                .map(|observation| {
-                    DecideApprovalTask::new().run(DecideApprovalInput {
-                        source,
-                        owner: owner.clone(),
-                        spender: spender.clone(),
-                        required: allowance,
-                        current: observation.allowance(),
-                    })
-                });
+            let approval = decision.into_result().ok().map(|observation| {
+                DecideApprovalTask::new().run(DecideApprovalInput {
+                    source,
+                    owner: owner.clone(),
+                    spender: spender.clone(),
+                    required: allowance,
+                    current: observation.allowance(),
+                })
+            });
             let preview_task = || {
                 ApproveTask::new()
                     .run(ApproveInput::Allowance {
@@ -3486,14 +3421,8 @@ fn run_approve(
                 }
                 Some(DecideApprovalOutcome::ExactAmount { .. }) | None => preview_task()?,
             };
-            let report = simulate_approve_task(
-                deps,
-                &mut task,
-                &existing,
-                &mut revision,
-                &payer,
-                now,
-            )?;
+            let report =
+                simulate_approve_task(deps, &mut task, &existing, &mut revision, &payer, now)?;
             return Ok(report);
         }
         BridgeExecutionMode::Execute(digest) => digest,
@@ -3518,16 +3447,11 @@ fn run_approve(
             mode,
             now,
             &ApproveStepOps,
+            false,
         ),
         ApproveGateTask::Reissue(mut task) => {
-            let fresh = simulate_approve_task(
-                deps,
-                &mut task,
-                &existing,
-                &mut revision,
-                &payer,
-                now,
-            )?;
+            let fresh =
+                simulate_approve_task(deps, &mut task, &existing, &mut revision, &payer, now)?;
             ApproveTask::new()
                 .run(ApproveInput::ReissueReport {
                     fresh,
@@ -3535,6 +3459,48 @@ fn run_approve(
                 })
                 .into_report()
         }
+    }
+}
+
+fn burn_allowance_decision(
+    deps: &BridgeDependencies<'_>,
+    route: BridgeRoute,
+    payer: &ChainAccountAddress,
+    amount: UsdcAmount,
+) -> Result<BurnAllowanceDecision, BridgeError> {
+    match route.source() {
+        BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne => {
+            let profile = EvmProfile::select(route.source())
+                .map_err(|error| evm_error(error, BridgeStage::Burn))?;
+            let verify_task = verify_network_task(deps, route.source())?;
+            let _ = evm_outcome(retry_evm(deps, || verify_task.run()))?;
+            let owner = match payer.address() {
+                ChainAddress::Evm(address) => address.clone(),
+                ChainAddress::Solana(_) => return Err(unsupported_stage(BridgeStage::Burn)),
+            };
+            let spender = profile.token_messenger_v2();
+            let allowance_task = read_allowance_task(deps, route.source())?;
+            let observation = retry_evm(deps, || allowance_task.run(&owner, &spender))
+                .into_result()
+                .map_err(|error| evm_error(error, BridgeStage::Burn))?;
+            Ok(
+                match DecideApprovalTask::new().run(DecideApprovalInput {
+                    source: route.source(),
+                    owner,
+                    spender,
+                    required: amount,
+                    current: observation.allowance(),
+                }) {
+                    DecideApprovalOutcome::Skip { .. } => BurnAllowanceDecision::Skipped,
+                    DecideApprovalOutcome::ExactAmount { .. } => BurnAllowanceDecision::ExactAmount,
+                    DecideApprovalOutcome::UnsupportedSource => {
+                        BurnAllowanceDecision::UnsupportedSource
+                    }
+                    DecideApprovalOutcome::WrongSpender => BurnAllowanceDecision::WrongSpender,
+                },
+            )
+        }
+        BridgeChain::SolanaMainnetBeta => Ok(BurnAllowanceDecision::NotRequired),
     }
 }
 
@@ -3550,87 +3516,34 @@ fn run_burn(
     fee_bound: UsdcFee,
 ) -> Result<BridgeReport, BridgeError> {
     let bridge_recipient = recipient_from_input(deps, route, &recipient)?;
-    let approve_state = match route.source() {
-        BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne => {
-            let profile = EvmProfile::select(route.source())
-                .map_err(|error| evm_error(error, BridgeStage::Burn))?;
-            let verify_task = verify_network_task(deps, route.source())?;
-            let _ = evm_outcome(retry_evm(deps, || verify_task.run()))?;
-            let owner = match payer.address() {
-                ChainAddress::Evm(address) => address.clone(),
-                ChainAddress::Solana(_) => return Err(unsupported_stage(BridgeStage::Burn)),
-            };
-            let spender = profile.token_messenger_v2();
-            let allowance_task = read_allowance_task(deps, route.source())?;
-            let observation = retry_evm(deps, || allowance_task.run(&owner, &spender))
-                .into_result()
-                .map_err(|error| evm_error(error, BridgeStage::Burn))?;
-            match DecideApprovalTask::new().run(DecideApprovalInput {
-                source: route.source(),
-                owner,
-                spender,
-                required: amount,
-                current: observation.allowance(),
-            }) {
-                DecideApprovalOutcome::Skip { .. } => BridgeStepState::Skipped,
-                DecideApprovalOutcome::ExactAmount { .. } => {
-                    return Err(bridge_error(
-                        BridgeErrorCode::ApprovalRequired,
-                        BridgeStage::Burn,
-                        false,
-                        "execute the approve step for the exact spender and amount before burning",
-                    ));
-                }
-                DecideApprovalOutcome::UnsupportedSource => {
-                    return Err(evm_error(
-                        uniclaviger_evm::EvmError::UnsupportedNetwork,
-                        BridgeStage::Burn,
-                    ));
-                }
-                DecideApprovalOutcome::WrongSpender => {
-                    return Err(evm_error(
-                        uniclaviger_evm::EvmError::SpenderNotAllowed,
-                        BridgeStage::Burn,
-                    ));
-                }
-            }
-        }
-        BridgeChain::SolanaMainnetBeta => BridgeStepState::Skipped,
-    };
+    let allowance = burn_allowance_decision(deps, route, &payer, amount)?;
     let transfer_id =
         RuntimeNow::bridge_transfer_id(route, &payer, &bridge_recipient, amount, mode, fee_bound);
     let request_id = RuntimeNow::bridge_source_request_id("burn", transfer_id.as_str());
-    let initial = new_record(
-        transfer_id.clone(),
-        route,
-        request_id,
-        payer.clone(),
-        bridge_recipient,
-        amount,
-        mode,
-        fee_bound,
-        approve_state,
-        now,
-    )?;
+    let initial = BurnTask::new()
+        .run(BurnInput::Intent {
+            transfer_id: transfer_id.clone(),
+            source_request_id: request_id,
+            route,
+            payer: payer.clone(),
+            recipient: bridge_recipient,
+            amount,
+            mode,
+            fee_bound,
+            allowance,
+            now,
+        })
+        .into_record()?;
     let message_id = RuntimeNow::simulated_burn_message_id(&transfer_id, amount, mode, fee_bound);
     match parsed.execution() {
         BridgeExecutionMode::Simulate => {
             let (mut revision, existing) = ensure_record(deps, initial, now)?;
-            let mut task = BridgeTransferTask::new(
-                existing.clone(),
-                BridgeWriteStep::Burn,
-                payer.clone(),
-                BridgeRequestMode::Simulate,
-                BridgeExecutionAuthority::Disabled,
-            )
-            .map_err(|error| {
-                bridge_error(
-                    error.code(),
-                    error.stage(),
-                    error.retryable(),
-                    "burn simulation prerequisites are not complete",
-                )
-            })?;
+            let mut task = BurnTask::new()
+                .run(BurnInput::Preview {
+                    record: &existing,
+                    step_account: &payer,
+                })
+                .into_preview_task()?;
             let report = simulate_burn_task(
                 deps,
                 &mut task,
@@ -3644,15 +3557,49 @@ fn run_burn(
         }
         BridgeExecutionMode::Execute(digest) => {
             let (mut revision, existing) = ensure_record(deps, initial, now)?;
-            execute_step_with_ops(
-                deps,
-                &existing,
-                &mut revision,
-                &payer,
-                digest,
-                now,
-                &BurnStepOps,
-            )
+            let replaceable = step_preview_replaceable(deps, &existing, BridgeWriteStep::Burn, now);
+            match BurnTask::new()
+                .run(BurnInput::Gate {
+                    record: &existing,
+                    step_account: &payer,
+                    digest,
+                    replaceable,
+                })
+                .into_gate_task()?
+            {
+                BurnGateTask::Execute(execution) => execute_burn_task(
+                    deps,
+                    execution,
+                    &existing,
+                    &mut revision,
+                    &payer,
+                    digest,
+                    now,
+                ),
+                BurnGateTask::Reissue(mut task) => {
+                    let message_id = RuntimeNow::simulated_burn_message_id(
+                        existing.transfer_id(),
+                        existing.amount(),
+                        existing.mode(),
+                        existing.fee_bound(),
+                    );
+                    let fresh = simulate_burn_task(
+                        deps,
+                        &mut task,
+                        &existing,
+                        &mut revision,
+                        &payer,
+                        Some(message_id),
+                        now,
+                    )?;
+                    BurnTask::new()
+                        .run(BurnInput::ReissueReport {
+                            fresh,
+                            old_digest: digest,
+                        })
+                        .into_report()
+                }
+            }
         }
     }
 }
@@ -3701,8 +3648,7 @@ fn run_receive(
             "receive requires a confirmed source burn message identity",
         )
     })?;
-    let effective_message =
-        resolved_effective_message_id(&record).unwrap_or(recorded_message);
+    let effective_message = resolved_effective_message_id(&record).unwrap_or(recorded_message);
     if let Some(selected) = message_id {
         if selected != recorded_message && selected != effective_message {
             return Err(bridge_error(
