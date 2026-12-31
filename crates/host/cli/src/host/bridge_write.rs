@@ -44,7 +44,9 @@ use uniclaviger_solana_cctp::{
 };
 use uniclaviger_store::{
     BridgePreviewOutcome, BridgePreviewSignatureStage, BridgePreviewTask, BridgeRecordTask,
-    ClaimStepPreviewOutcome, ClaimStepPreviewTask, SupersedeStepPreviewOutcome,
+    ClaimStepPreviewOutcome, ClaimStepPreviewTask, CloseStepPreviewOutcome,
+    CloseStepPreviewTask, RecordStepProgressOutcome, RecordStepProgressTask,
+    RecordStepSignatureOutcome, RecordStepSignatureTask, SupersedeStepPreviewOutcome,
     SupersedeStepPreviewRefusal, SupersedeStepPreviewTask,
 };
 use uniclaviger_terminal::{BridgeCommandInput, BridgeExecutionMode, ParsedBridgeCommand};
@@ -307,17 +309,13 @@ fn save_record_cas(
     record: BridgeTransferRecord,
 ) -> Result<(), BridgeError> {
     let now = record.updated_at();
-    if record.updated_at().as_millis() <= 0 {
-        return Err(unsupported_stage(BridgeStage::Store));
-    }
-    match BridgeRecordTask::new(&deps.store).run(record, *revision, now) {
-        ProcessResult::Completed(_) => {
+    match RecordStepProgressTask::new(&deps.store).record(record, *revision, now) {
+        RecordStepProgressOutcome::Recorded(_) => {
             *revision = revision.next();
             Ok(())
         }
-        ProcessResult::Refused(_error)
-        | ProcessResult::Unavailable(_error)
-        | ProcessResult::Failed(_error) => Err(record_update_error()),
+        RecordStepProgressOutcome::RevisionConflict(_)
+        | RecordStepProgressOutcome::IllegalTransition(_) => Err(record_update_error()),
     }
 }
 
@@ -419,7 +417,16 @@ fn claim_step_preview_answer(outcome: ClaimStepPreviewOutcome) -> ClaimStepPrevi
     }
 }
 
-fn record_preview_signature(
+fn preview_store_error() -> BridgeError {
+    bridge_error(
+        BridgeErrorCode::StoreUnavailable,
+        BridgeStage::Store,
+        true,
+        "inspect the local bridge store and retry",
+    )
+}
+
+fn record_step_signature(
     deps: &BridgeDependencies<'_>,
     digest: BridgeDigest,
     expected_revision: Revision,
@@ -427,29 +434,31 @@ fn record_preview_signature(
     stage: BridgePreviewSignatureStage,
     now: Timestamp,
 ) -> Result<BridgePreviewRecord, BridgeError> {
-    from_safe_result(
-        BridgePreviewTask::new(&deps.store).record_signature(
-            digest,
-            expected_revision,
-            signature,
-            stage,
-            now,
-        ),
-        BridgeStage::Store,
-    )
+    match RecordStepSignatureTask::new(&deps.store).record(
+        digest,
+        expected_revision,
+        signature,
+        stage,
+        now,
+    ) {
+        RecordStepSignatureOutcome::Recorded(record) => Ok(record),
+        RecordStepSignatureOutcome::RevisionConflict(_)
+        | RecordStepSignatureOutcome::IllegalTransition(_) => Err(preview_store_error()),
+    }
 }
 
-fn record_preview_outcome(
+fn close_step_preview(
     deps: &BridgeDependencies<'_>,
     digest: BridgeDigest,
     expected_revision: Revision,
     outcome: BridgePreviewOutcome,
     now: Timestamp,
 ) -> Result<BridgePreviewRecord, BridgeError> {
-    from_safe_result(
-        BridgePreviewTask::new(&deps.store).outcome(digest, expected_revision, outcome, now),
-        BridgeStage::Store,
-    )
+    match CloseStepPreviewTask::new(&deps.store).close(digest, expected_revision, outcome, now) {
+        CloseStepPreviewOutcome::Closed(record) => Ok(record),
+        CloseStepPreviewOutcome::RevisionConflict(_)
+        | CloseStepPreviewOutcome::IllegalTransition(_) => Err(preview_store_error()),
+    }
 }
 
 fn evm_plan_outcome<O: EvmOutcomeInfo + EvmResultOutcome>(
@@ -2825,7 +2834,7 @@ fn execute_task(
                             }
                             Err(error) if error.code() == BridgeErrorCode::InvalidSignature => {
                                 if let Some(rev) = preview_revision {
-                                    if let Ok(closed) = record_preview_outcome(
+                                    if let Ok(closed) = close_step_preview(
                                         deps,
                                         sdigest,
                                         rev,
@@ -2839,7 +2848,7 @@ fn execute_task(
                             }
                             Err(error) => {
                                 if let Some(rev) = preview_revision {
-                                    if let Ok(closed) = record_preview_outcome(
+                                    if let Ok(closed) = close_step_preview(
                                         deps,
                                         sdigest,
                                         rev,
@@ -2868,7 +2877,7 @@ fn execute_task(
                         let Some(rev) = preview_revision else {
                             return Err(unsupported_stage(BridgeStage::Store));
                         };
-                        let signed_record = record_preview_signature(
+                        let signed_record = record_step_signature(
                             deps,
                             pd,
                             rev,
@@ -2882,7 +2891,7 @@ fn execute_task(
                             next,
                             BridgeTaskStep::NextTask(BridgeTaskRequirement::BroadcastFrozen { .. })
                         ) {
-                            let frozen_record = record_preview_signature(
+                            let frozen_record = record_step_signature(
                                 deps,
                                 pd,
                                 preview_revision.unwrap(),
@@ -2912,7 +2921,7 @@ fn execute_task(
                                 };
                                 let rev = preview_revision
                                     .ok_or_else(|| unsupported_stage(BridgeStage::Submit))?;
-                                let submitted = record_preview_signature(
+                                let submitted = record_step_signature(
                                     deps,
                                     pd,
                                     rev,
@@ -2926,7 +2935,7 @@ fn execute_task(
                             BroadcastOutcome::Rejected(error, diagnostics) => {
                                 let rev = preview_revision
                                     .ok_or_else(|| unsupported_stage(BridgeStage::Submit))?;
-                                let closed = record_preview_outcome(
+                                let closed = close_step_preview(
                                     deps,
                                     pd,
                                     rev,
@@ -2952,7 +2961,7 @@ fn execute_task(
                             BroadcastOutcome::Ambiguous(holder, diagnostics) => {
                                 let rev = preview_revision
                                     .ok_or_else(|| unsupported_stage(BridgeStage::Submit))?;
-                                let closed = record_preview_outcome(
+                                let closed = close_step_preview(
                                     deps,
                                     pd,
                                     rev,
@@ -2977,7 +2986,7 @@ fn execute_task(
                                 if let (Some(rev), Some(pd)) =
                                     (preview_revision, task.step_digest())
                                 {
-                                    let closed = record_preview_outcome(
+                                    let closed = close_step_preview(
                                         deps,
                                         pd,
                                         rev,
@@ -2997,7 +3006,7 @@ fn execute_task(
                                 if let (Some(rev), Some(pd)) =
                                     (preview_revision, task.step_digest())
                                 {
-                                    let closed = record_preview_outcome(
+                                    let closed = close_step_preview(
                                         deps,
                                         pd,
                                         rev,
@@ -3022,7 +3031,7 @@ fn execute_task(
                                 if let (Some(rev), Some(pd)) =
                                     (preview_revision, task.step_digest())
                                 {
-                                    let closed = record_preview_outcome(
+                                    let closed = close_step_preview(
                                         deps,
                                         pd,
                                         rev,
