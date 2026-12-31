@@ -58,6 +58,8 @@ pub mod task;
 pub use task::{
     BurnPlan, BurnPlanRequest, CctpAccountMeta, CctpInstructionView, CctpPlan, CctpSignerSignature,
     CompiledCctpTransaction, EventAccountStatus, ExtractedCctpMessage, MessageReceivedEvent,
-    MessageSentEvent, ObservedSolanaAccount, ReceivePlan, ReceivePlanRequest, SolanaCctpTask,
-    SolanaFeeAssessment, SolanaFeeQuote, VerifiedSolanaTransaction, solana_cctp_flow,
+    MessageSentEvent, ObservedSolanaAccount, ReceivePlan, ReceivePlanRequest,
+    ResolveRecipientInput, ResolveRecipientOutcome, ResolveRecipientTask, SolanaCctpTask,
+    SolanaFeeAssessment, SolanaFeeQuote, VerifiedSolanaTransaction, resolve_recipient_flow,
+    solana_cctp_flow,
 };

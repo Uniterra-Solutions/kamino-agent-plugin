@@ -1805,6 +1805,7 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
     assert!(host_bridge.contains("ExtractBurnTask::new("));
     assert!(host_bridge.contains("ExtractBurnCandidatesTask::new("));
     assert!(host_bridge.contains("ExtractApprovalTask::new("));
+    assert!(host_bridge.contains("ResolveRecipientTask::new("));
     for forbidden in [
         "StoreWriteTask::new(",
         "StoreReadTask::new(",
@@ -1838,6 +1839,13 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
         "MESSAGE_SENT_TOPIC",
         "log.topics()",
         "log.data()",
+        "derive_usdc_ata",
+        "read_mint_account",
+        "find_program_address",
+        "validate_usdc_ata_account",
+        "validate_native_usdc_mint_account",
+        "data[0..32]",
+        "data[32..64]",
     ] {
         assert!(
             !host_bridge.contains(forbidden),

@@ -42,7 +42,7 @@ machine! {
             DeliverOk, DeliverFail,
             ReachPlanned, ReachCompiled, ReachVerified, ReachDelivered, ReachRejected
         }
-        open { Accepted, Validating, Planning, Compiling, Verifying, Delivering, Finalizing }
+        open {}
         transitions {
             Accepted {
                 Begin => Validating,
@@ -78,6 +78,83 @@ machine! {
                 ReachRejected => Rejected,
             }
         }
+        reject {
+            Accepted {
+                ValidateOk, ValidateFail, PlanOk, PlanFinal, PlanFail,
+                CompileOk, CompileFinal, CompileFail, VerifyOk, VerifyFinal,
+                VerifyFail, DeliverOk, DeliverFail, ReachPlanned, ReachCompiled,
+                ReachVerified, ReachDelivered, ReachRejected
+            }
+            Validating {
+                Begin, PlanOk, PlanFinal, PlanFail, CompileOk, CompileFinal,
+                CompileFail, VerifyOk, VerifyFinal, VerifyFail, DeliverOk,
+                DeliverFail, ReachPlanned, ReachCompiled, ReachVerified,
+                ReachDelivered, ReachRejected
+            }
+            Planning {
+                Begin, ValidateOk, ValidateFail, CompileOk, CompileFinal,
+                CompileFail, VerifyOk, VerifyFinal, VerifyFail, DeliverOk,
+                DeliverFail, ReachPlanned, ReachCompiled, ReachVerified,
+                ReachDelivered, ReachRejected
+            }
+            Compiling {
+                Begin, ValidateOk, ValidateFail, PlanOk, PlanFinal, PlanFail,
+                VerifyOk, VerifyFinal, VerifyFail, DeliverOk, DeliverFail,
+                ReachPlanned, ReachCompiled, ReachVerified, ReachDelivered,
+                ReachRejected
+            }
+            Verifying {
+                Begin, ValidateOk, ValidateFail, PlanOk, PlanFinal, PlanFail,
+                CompileOk, CompileFinal, CompileFail, DeliverOk, DeliverFail,
+                ReachPlanned, ReachCompiled, ReachVerified, ReachDelivered,
+                ReachRejected
+            }
+            Delivering {
+                Begin, ValidateOk, ValidateFail, PlanOk, PlanFinal, PlanFail,
+                CompileOk, CompileFinal, CompileFail, VerifyOk, VerifyFinal,
+                VerifyFail, ReachPlanned, ReachCompiled, ReachVerified,
+                ReachDelivered, ReachRejected
+            }
+            Finalizing {
+                Begin, ValidateOk, ValidateFail, PlanOk, PlanFinal, PlanFail,
+                CompileOk, CompileFinal, CompileFail, VerifyOk, VerifyFinal,
+                VerifyFail, DeliverOk, DeliverFail
+            }
+        }
+    }
+}
+
+machine! {
+    /// ResolveRecipient operation: derive the canonical native-USDC ATA address
+    /// or validate observed native-USDC mint/token account snapshots into a
+    /// checked recipient. A missing or non-canonical ATA, wrong owner/mint,
+    /// wrong mint account or frozen token account is refused without creating
+    /// or funding any account. Every other cell is an explicit reject returning
+    /// `None` with no self-loop.
+    pub resolve_recipient_flow {
+        initial: Requested;
+        states { Requested, Resolving, Finalizing }
+        terminal { Address, Recipient, Rejected }
+        events { Begin, Derived, Observed, Failed, ReachAddress, ReachRecipient, ReachRejected }
+        open {}
+        transitions {
+            Requested { Begin => Resolving }
+            Resolving {
+                Derived => Finalizing,
+                Observed => Finalizing,
+                Failed => Finalizing,
+            }
+            Finalizing {
+                ReachAddress => Address,
+                ReachRecipient => Recipient,
+                ReachRejected => Rejected,
+            }
+        }
+        reject {
+            Requested { Derived, Observed, Failed, ReachAddress, ReachRecipient, ReachRejected }
+            Resolving { Begin, ReachAddress, ReachRecipient, ReachRejected }
+            Finalizing { Begin, Derived, Observed, Failed }
+        }
     }
 }
 
@@ -94,6 +171,108 @@ fn drive(mut state: State, events: &[Event]) -> State {
         state = step(state, *event);
     }
     state
+}
+
+/// Declared input for the ResolveRecipient operation. `Address` derives the
+/// canonical native-USDC mint and associated token account address for one
+/// owner; `Observed` validates observed account snapshots, optionally against
+/// a declared expected owner.
+#[derive(Debug, Clone, Copy)]
+pub enum ResolveRecipientInput<'a> {
+    Address {
+        owner: &'a WalletAddress,
+    },
+    Observed {
+        expected_owner: Option<&'a WalletAddress>,
+        recipient_token_account: &'a ObservedSolanaAccount,
+        usdc_mint_account: Option<&'a ObservedSolanaAccount>,
+    },
+}
+
+/// ResolveRecipient answer: the canonical address facts, a checked recipient,
+/// or the original bridge error refusal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolveRecipientOutcome {
+    Address {
+        owner: WalletAddress,
+        usdc_mint: WalletAddress,
+        ata: WalletAddress,
+    },
+    Recipient(SolanaUsdcRecipient),
+    Rejected(BridgeError),
+}
+
+impl ResolveRecipientOutcome {
+    pub fn terminal_state(&self) -> resolve_recipient_flow::State {
+        match self {
+            Self::Address { .. } => resolve_recipient_flow::State::Address,
+            Self::Recipient(_) => resolve_recipient_flow::State::Recipient,
+            Self::Rejected(_) => resolve_recipient_flow::State::Rejected,
+        }
+    }
+}
+
+/// The single public ResolveRecipient operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ResolveRecipientTask;
+
+impl ResolveRecipientTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn run(&self, input: ResolveRecipientInput<'_>) -> ResolveRecipientOutcome {
+        let mut state = resolve_recipient_flow::State::Requested
+            .step(resolve_recipient_flow::Event::Begin)
+            .expect("resolve_recipient_flow accepts Begin from Requested");
+        match input {
+            ResolveRecipientInput::Address { owner } => {
+                let (usdc_mint, ata) = ata::resolve_recipient_address(owner);
+                state = state
+                    .step(resolve_recipient_flow::Event::Derived)
+                    .expect("resolve_recipient_flow declares derived address");
+                let terminal = state
+                    .step(resolve_recipient_flow::Event::ReachAddress)
+                    .expect("resolve_recipient_flow reaches Address");
+                debug_assert_eq!(terminal, resolve_recipient_flow::State::Address);
+                ResolveRecipientOutcome::Address {
+                    owner: owner.clone(),
+                    usdc_mint,
+                    ata,
+                }
+            }
+            ResolveRecipientInput::Observed {
+                expected_owner,
+                recipient_token_account,
+                usdc_mint_account,
+            } => match ata::resolve_observed_recipient(
+                expected_owner,
+                recipient_token_account,
+                usdc_mint_account,
+            ) {
+                Ok(recipient) => {
+                    state = state
+                        .step(resolve_recipient_flow::Event::Observed)
+                        .expect("resolve_recipient_flow declares observed recipient");
+                    let terminal = state
+                        .step(resolve_recipient_flow::Event::ReachRecipient)
+                        .expect("resolve_recipient_flow reaches Recipient");
+                    debug_assert_eq!(terminal, resolve_recipient_flow::State::Recipient);
+                    ResolveRecipientOutcome::Recipient(recipient)
+                }
+                Err(error) => {
+                    state = state
+                        .step(resolve_recipient_flow::Event::Failed)
+                        .expect("resolve_recipient_flow declares refused recipient");
+                    let terminal = state
+                        .step(resolve_recipient_flow::Event::ReachRejected)
+                        .expect("resolve_recipient_flow reaches Rejected");
+                    debug_assert_eq!(terminal, resolve_recipient_flow::State::Rejected);
+                    ResolveRecipientOutcome::Rejected(error)
+                }
+            },
+        }
+    }
 }
 
 const USED_NONCE_ACCOUNT_BYTES: u64 = 9;
@@ -906,20 +1085,24 @@ impl SolanaCctpTask {
             }
         }
         let destination_domain = request.route.destination_domain();
-        let usdc_mint_pubkey = program::native_usdc_mint();
-        let usdc_mint_wallet = program::pubkey_to_wallet(usdc_mint_pubkey);
-        ata::validate_native_usdc_mint_account(&usdc_mint_wallet, &request.usdc_mint_account)?;
-
-        let expected_ata = program::pubkey_to_wallet(ata::derive_associated_token_address(
-            &request.owner,
-            &usdc_mint_wallet,
-        ));
-        ata::validate_usdc_ata_account(
-            &expected_ata,
-            &request.owner,
-            &usdc_mint_wallet,
-            &request.burn_token_account,
-        )?;
+        let usdc_mint_wallet = program::pubkey_to_wallet(program::native_usdc_mint());
+        let recipient = match ResolveRecipientTask::new().run(ResolveRecipientInput::Observed {
+            expected_owner: Some(&request.owner),
+            recipient_token_account: &request.burn_token_account,
+            usdc_mint_account: Some(&request.usdc_mint_account),
+        }) {
+            ResolveRecipientOutcome::Recipient(recipient) => recipient,
+            ResolveRecipientOutcome::Rejected(error) => return Err(error),
+            _ => {
+                return Err(bridge_error(
+                    BridgeErrorCode::InvalidInput,
+                    BridgeStage::Precheck,
+                    false,
+                    "resolve the observed native USDC recipient account",
+                ));
+            }
+        };
+        let expected_ata = recipient.ata().clone();
 
         let event_bytes = request.event_account.bytes();
         if event_bytes.iter().all(|byte| *byte == 0)
@@ -1104,9 +1287,22 @@ impl SolanaCctpTask {
             ));
         }
 
-        let usdc_mint_pubkey = program::native_usdc_mint();
-        let usdc_mint_wallet = program::pubkey_to_wallet(usdc_mint_pubkey);
-        ata::validate_native_usdc_mint_account(&usdc_mint_wallet, &request.usdc_mint_account)?;
+        let recipient = match ResolveRecipientTask::new().run(ResolveRecipientInput::Observed {
+            expected_owner: Some(request.recipient.owner()),
+            recipient_token_account: &request.recipient_token_account,
+            usdc_mint_account: Some(&request.usdc_mint_account),
+        }) {
+            ResolveRecipientOutcome::Recipient(recipient) => recipient,
+            ResolveRecipientOutcome::Rejected(error) => return Err(error),
+            _ => {
+                return Err(bridge_error(
+                    BridgeErrorCode::InvalidInput,
+                    BridgeStage::Receive,
+                    false,
+                    "resolve the observed native USDC recipient account",
+                ));
+            }
+        };
         if request.recipient.usdc_mint().0 != program::NATIVE_USDC_MINT
             || request.recipient.ata_mint().0 != program::NATIVE_USDC_MINT
         {
@@ -1117,10 +1313,7 @@ impl SolanaCctpTask {
                 "recipient must use the canonical native USDC mint",
             ));
         }
-        let derived = program::pubkey_to_wallet(ata::derive_associated_token_address(
-            request.recipient.owner(),
-            &usdc_mint_wallet,
-        ));
+        let derived = recipient.ata().clone();
         if derived != *request.recipient.ata() {
             return Err(bridge_error(
                 BridgeErrorCode::InvalidInput,
@@ -1129,12 +1322,6 @@ impl SolanaCctpTask {
                 "recipient token account is not the canonical associated token account",
             ));
         }
-        ata::validate_usdc_ata_account(
-            &derived,
-            request.recipient.owner(),
-            &usdc_mint_wallet,
-            &request.recipient_token_account,
-        )?;
         if parsed.mint_recipient != derived.bytes() {
             return Err(bridge_error(
                 BridgeErrorCode::MessageMismatch,

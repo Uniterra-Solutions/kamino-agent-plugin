@@ -8,7 +8,8 @@ use serde_json::Value;
 use uniclaviger_data::bridge::*;
 use uniclaviger_data::shapes::{Slot, WalletAddress};
 use uniclaviger_solana_cctp::{
-    BurnPlanRequest, ObservedSolanaAccount, SolanaCctpTask, SolanaFeeQuote,
+    BurnPlanRequest, ObservedSolanaAccount, ResolveRecipientInput, ResolveRecipientOutcome,
+    ResolveRecipientTask, SolanaCctpTask, SolanaFeeQuote,
 };
 
 const MINT_ID: &str = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
@@ -119,7 +120,10 @@ fn valid_fixture_mint_and_ata_produce_exactly_one_cctp_burn_instruction() {
     );
     assert_eq!(plan.destination_domain(), CctpDomain::new(0).unwrap());
     assert_eq!(plan.amount(), UsdcAmount::parse_decimal("100").unwrap());
-    assert_eq!(plan.required_signers(), vec![owner, wallet(EVENT_ACCOUNT)]);
+    assert_eq!(
+        plan.required_signers(),
+        vec![owner.clone(), wallet(EVENT_ACCOUNT)]
+    );
     assert_eq!(
         instruction.data[..8],
         [0xd7, 0x3c, 0x3d, 0x2e, 0x72, 0x37, 0x80, 0xb0]
@@ -134,6 +138,29 @@ fn valid_fixture_mint_and_ata_produce_exactly_one_cctp_burn_instruction() {
     );
     assert!(plan.fee().error.is_none());
     assert!(plan.fee().sufficient);
+    let address =
+        ResolveRecipientTask::new().run(ResolveRecipientInput::Address { owner: &owner });
+    assert_eq!(
+        address,
+        ResolveRecipientOutcome::Address {
+            owner: owner.clone(),
+            usdc_mint: wallet(MINT_ID),
+            ata: plan.burn_token_account().clone(),
+        }
+    );
+    let resolved = ResolveRecipientTask::new().run(ResolveRecipientInput::Observed {
+        expected_owner: Some(&owner),
+        recipient_token_account: &valid_ata_account(),
+        usdc_mint_account: Some(&valid_mint_account()),
+    });
+    match resolved {
+        ResolveRecipientOutcome::Recipient(recipient) => {
+            assert_eq!(recipient.owner(), &owner);
+            assert_eq!(recipient.ata(), plan.burn_token_account());
+            assert_eq!(recipient.usdc_mint().0, MINT_ID);
+        }
+        other => panic!("valid ATA must resolve: {other:?}"),
+    }
 }
 
 #[test]
@@ -143,9 +170,24 @@ fn missing_ata_stops_before_burn_with_fixture_reason() {
     let account = decode_account(&value);
     assert!(!account.exists);
     let error = SolanaCctpTask::new()
-        .plan_burn(&burn_request(owner, account, valid_mint_account()))
+        .plan_burn(&burn_request(
+            owner.clone(),
+            account.clone(),
+            valid_mint_account(),
+        ))
         .expect_err("missing ATA must stop before burn");
     assert_eq!(error.code().as_str(), "MissingAta");
+    let resolved = ResolveRecipientTask::new().run(ResolveRecipientInput::Observed {
+        expected_owner: Some(&owner),
+        recipient_token_account: &account,
+        usdc_mint_account: Some(&valid_mint_account()),
+    });
+    match resolved {
+        ResolveRecipientOutcome::Rejected(error) => {
+            assert_eq!(error.code().as_str(), "MissingAta");
+        }
+        other => panic!("missing ATA must be refused: {other:?}"),
+    }
 }
 
 #[test]
@@ -164,9 +206,24 @@ fn wrong_mint_owner_and_derivation_are_rejected_before_burn() {
         let account = decode_account(&value);
         assert!(account.exists);
         let error = task
-            .plan_burn(&burn_request(owner, account, valid_mint_account()))
+            .plan_burn(&burn_request(
+                owner.clone(),
+                account.clone(),
+                valid_mint_account(),
+            ))
             .expect_err("bad ATA must reject before burn");
         assert_eq!(error.code().as_str(), expected_code, "fixture {id}");
+        let resolved = ResolveRecipientTask::new().run(ResolveRecipientInput::Observed {
+            expected_owner: Some(&owner),
+            recipient_token_account: &account,
+            usdc_mint_account: Some(&valid_mint_account()),
+        });
+        match resolved {
+            ResolveRecipientOutcome::Rejected(error) => {
+                assert_eq!(error.code().as_str(), expected_code, "fixture {id}");
+            }
+            other => panic!("bad ATA fixture {id} must be refused: {other:?}"),
+        }
     }
 }
 
@@ -175,9 +232,22 @@ fn non_native_or_fake_usdc_mint_is_rejected_before_burn() {
     let fake = decode_account(&fixture_vector("sample.solana-mainnet-beta.usdc-mint-fake"));
     let owner = wallet("Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r");
     let error = SolanaCctpTask::new()
-        .plan_burn(&burn_request(owner.clone(), valid_ata_account(), fake))
+        .plan_burn(&burn_request(
+            owner.clone(),
+            valid_ata_account(),
+            fake.clone(),
+        ))
         .expect_err("fake USDC mint must reject");
     assert_eq!(error.code().as_str(), "WrongMint");
+    let resolved = ResolveRecipientTask::new().run(ResolveRecipientInput::Observed {
+        expected_owner: Some(&owner),
+        recipient_token_account: &valid_ata_account(),
+        usdc_mint_account: Some(&fake),
+    });
+    match resolved {
+        ResolveRecipientOutcome::Rejected(error) => assert_eq!(error.code().as_str(), "WrongMint"),
+        other => panic!("fake USDC mint must be refused: {other:?}"),
+    }
 
     // A real-shaped mint account whose address is not the canonical mint.
     let mut wrong_address = valid_mint_account();
@@ -196,8 +266,21 @@ fn frozen_ata_is_rejected_and_does_not_plan_burn() {
     data[108] = 2; // frozen token account state
     let owner = wallet("Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r");
     let error = SolanaCctpTask::new()
-        .plan_burn(&burn_request(owner, ata, valid_mint_account()))
+        .plan_burn(&burn_request(
+            owner.clone(),
+            ata.clone(),
+            valid_mint_account(),
+        ))
         .expect_err("frozen ATA must reject");
     assert_eq!(error.code().as_str(), "Frozen");
+    let resolved = ResolveRecipientTask::new().run(ResolveRecipientInput::Observed {
+        expected_owner: Some(&owner),
+        recipient_token_account: &ata,
+        usdc_mint_account: Some(&valid_mint_account()),
+    });
+    match resolved {
+        ResolveRecipientOutcome::Rejected(error) => assert_eq!(error.code().as_str(), "Frozen"),
+        other => panic!("frozen ATA must be refused: {other:?}"),
+    }
     let _ = Slot(0);
 }
