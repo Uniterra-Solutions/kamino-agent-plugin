@@ -33,7 +33,9 @@ use uniclaviger_data::write::{
 use uniclaviger_klend::KlendAccountSource;
 use uniclaviger_rpc::{PositionReadEndpoint, RpcTransport};
 use uniclaviger_solana_tx::{CompilePositionInput, CompilePositionTask};
-use uniclaviger_store::{LocalStore, PreviewSignatureStage, PreviewStoreTask as StorePreview};
+use uniclaviger_store::{
+    CreatePositionPreviewOutcome, CreatePositionPreviewTask, LocalStore, PreviewSignatureStage,
+};
 use uniclaviger_terminal::PositionReportProjectionTask;
 use uniclaviger_tx_submit::{
     QuoteFeeRequest, QuoteFeeTask, QuoteRentRequest, QuoteRentTask, ReadBlockhashRequest,
@@ -432,16 +434,22 @@ impl<'a> HostPositionSession<'a> {
             PositionTaskRequirement::StorePreview { record } => {
                 run.record(PreviewStoreTask::descriptor().kind);
                 run.enter("position-preview-store");
-                let stored = StorePreview::new(&self.store).run(record, Revision::INITIAL, run.now);
+                let stored = CreatePositionPreviewTask::new(&self.store).create(
+                    &record,
+                    Revision::INITIAL,
+                    run.now,
+                );
                 run.leave();
                 match stored {
-                    ProcessResult::Completed(record) => {
+                    CreatePositionPreviewOutcome::Created(record) => {
                         state.preview_record = Some(record);
                         task.preview_stored(run.now)
                     }
-                    ProcessResult::Refused(_)
-                    | ProcessResult::Unavailable(_)
-                    | ProcessResult::Failed(_) => task.preview_unavailable(run.now),
+                    CreatePositionPreviewOutcome::Exists(_)
+                    | CreatePositionPreviewOutcome::RevisionConflict(_)
+                    | CreatePositionPreviewOutcome::IllegalTransition(_) => {
+                        task.preview_unavailable(run.now)
+                    }
                 }
             }
             PositionTaskRequirement::CheckSignerIdentity => {

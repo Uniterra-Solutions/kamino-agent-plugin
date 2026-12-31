@@ -24,7 +24,7 @@ use uniclaviger_data::shapes::{RequestId, Revision, Timestamp};
 use uniclaviger_data::write::{
     ConfirmationDigest, SignatureBytes, SignedTransaction, UnsignedMessage,
 };
-use uniclaviger_store::PreviewStoreTask as StorePreviewTask;
+use uniclaviger_store::{CreatePositionPreviewTask, PreviewStoreTask as StorePreviewTask};
 use uniclaviger_tx_submit::{SendOutcome, TxSubmitError};
 
 use position_support::wire::{WireHeader, WireInstruction, WireMessage, WireVersion};
@@ -86,7 +86,10 @@ fn build_fixture(prefix: &str) -> TrackingFixture {
         PreviewState::Available,
     )
     .unwrap();
-    let record = match StorePreviewTask::new(&store).create(&record, Revision::INITIAL, now) {
+    let record = match CreatePositionPreviewTask::new(&store)
+        .create(&record, Revision::INITIAL, now)
+        .process_result()
+    {
         ProcessResult::Completed(record) => record,
         other => panic!("preview create failed: {other:?}"),
     };

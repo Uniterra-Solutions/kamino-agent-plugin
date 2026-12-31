@@ -159,7 +159,10 @@ pub mod task;
 
 pub use bridge::BridgeRecordTask;
 pub use bridge_preview::{BridgePreviewOutcome, BridgePreviewSignatureStage, BridgePreviewTask};
-pub use preview::{PreviewOutcome, PreviewSignatureStage, PreviewStoreTask};
+pub use preview::{
+    CreatePositionPreviewOutcome, CreatePositionPreviewTask, PreviewOutcome,
+    PreviewSignatureStage, PreviewStoreTask, create_position_preview_flow,
+};
 pub use task::{
     CommitBindingOutcome, ReadBindingOutcome, StoreReadOutcome, StoreResultClass, StoreTaskOutcome,
     commit_binding_flow, read_binding_flow,

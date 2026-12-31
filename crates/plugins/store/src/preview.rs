@@ -60,7 +60,126 @@ pub enum PreviewOutcome {
     Unknown,
 }
 
-/// Host-exclusive preview record task: create, load, claim, record a verified
+uniclaviger_kernel::machine! {
+    /// CreatePositionPreview operation machine: Create -> Created / Exists /
+    /// RevisionConflict / IllegalTransition. One locked create-only write
+    /// checks the initial revision and immutable bounds, persists atomically
+    /// in `position-previews/v2` and verifies the stored bytes. Every event
+    /// maps to a declared terminal and there are no open states.
+    pub create_position_preview_flow {
+        initial: Create;
+        states { Create }
+        terminal { Created, Exists, RevisionConflict, IllegalTransition }
+        events { Created, Exists, RevisionConflict, IllegalTransition }
+        open {}
+        transitions {
+            Create {
+                Created => Created,
+                Exists => Exists,
+                RevisionConflict => RevisionConflict,
+                IllegalTransition => IllegalTransition,
+            }
+        }
+    }
+}
+
+/// Typed answer of the single CreatePositionPreview operation. `Created`
+/// carries the stored record; `Exists`, `RevisionConflict` and
+/// `IllegalTransition` carry the unchanged safe error classification for the
+/// create-only lock-in conditions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CreatePositionPreviewOutcome {
+    Created(PreviewRecord),
+    Exists(SafeError),
+    RevisionConflict(SafeError),
+    IllegalTransition(SafeError),
+}
+
+impl CreatePositionPreviewOutcome {
+    pub fn terminal_state(&self) -> create_position_preview_flow::State {
+        match self {
+            Self::Created(_) => create_position_preview_flow::State::Created,
+            Self::Exists(_) => create_position_preview_flow::State::Exists,
+            Self::RevisionConflict(_) => create_position_preview_flow::State::RevisionConflict,
+            Self::IllegalTransition(_) => create_position_preview_flow::State::IllegalTransition,
+        }
+    }
+
+    pub fn process_result(&self) -> ProcessResult<PreviewRecord> {
+        match self {
+            Self::Created(record) => ProcessResult::Completed(record.clone()),
+            Self::Exists(error) | Self::RevisionConflict(error) => {
+                ProcessResult::Refused(error.clone())
+            }
+            Self::IllegalTransition(error) => classify_error(error.clone()),
+        }
+    }
+}
+
+/// The single CreatePositionPreview operation entry. The file is created
+/// exclusively in the private `position-previews/v2` namespace and must not
+/// already exist; the Host injects the timestamp and initial revision.
+pub struct CreatePositionPreviewTask<'a> {
+    store: &'a LocalStore,
+}
+
+impl<'a> CreatePositionPreviewTask<'a> {
+    pub fn new(store: &'a LocalStore) -> Self {
+        Self { store }
+    }
+
+    /// Execute one CreatePositionPreview operation through its declared
+    /// state machine.
+    pub fn create(
+        &self,
+        record: &PreviewRecord,
+        expected_revision: Revision,
+        now: Timestamp,
+    ) -> CreatePositionPreviewOutcome {
+        use create_position_preview_flow::{Event, State};
+        let proposed = record.clone();
+        let applied = apply_proposed_result(
+            self.store,
+            record.digest(),
+            expected_revision,
+            now,
+            move |_| Ok(proposed),
+        );
+        let outcome = match applied {
+            Ok(created) => CreatePositionPreviewOutcome::Created(created),
+            Err(ApplyError::Change(ChangeFault::Exists)) => {
+                CreatePositionPreviewOutcome::Exists(ChangeFault::Exists.error())
+            }
+            Err(ApplyError::Change(ChangeFault::Conflict)) => {
+                CreatePositionPreviewOutcome::RevisionConflict(ChangeFault::Conflict.error())
+            }
+            Err(ApplyError::Change(fault)) => {
+                CreatePositionPreviewOutcome::IllegalTransition(fault.error())
+            }
+            Err(ApplyError::Process(ProcessResult::Completed(_))) => {
+                unreachable!("process failure cannot be completed")
+            }
+            Err(ApplyError::Process(
+                ProcessResult::Refused(error)
+                | ProcessResult::Unavailable(error)
+                | ProcessResult::Failed(error),
+            )) => CreatePositionPreviewOutcome::IllegalTransition(error),
+        };
+        let terminal = outcome.terminal_state();
+        let event = match terminal {
+            State::Created => Event::Created,
+            State::Exists => Event::Exists,
+            State::RevisionConflict => Event::RevisionConflict,
+            State::IllegalTransition => Event::IllegalTransition,
+            State::Create => unreachable!("create operation must terminate"),
+        };
+        let reached = State::Create.step(event).expect("declared create cell");
+        debug_assert_eq!(reached, terminal);
+        outcome
+    }
+}
+
+/// Host-exclusive preview record task: load, claim, record a verified
 /// signature progress state and record the terminal outcome.
 pub struct PreviewStoreTask<'a> {
     store: &'a LocalStore,
@@ -69,35 +188,6 @@ pub struct PreviewStoreTask<'a> {
 impl<'a> PreviewStoreTask<'a> {
     pub fn new(store: &'a LocalStore) -> Self {
         Self { store }
-    }
-
-    /// Apply a proposed record with CAS. The proposed state selects create
-    /// (`Available` with no existing file), claim, signature progress or
-    /// terminal outcome; the Host-injected time must match every new state
-    /// timestamp and gates claim expiry.
-    pub fn run(
-        &self,
-        record: PreviewRecord,
-        expected_revision: Revision,
-        now: Timestamp,
-    ) -> ProcessResult<PreviewRecord> {
-        let digest = record.digest();
-        let proposed = record;
-        self.apply_proposed(digest, expected_revision, now, move |_| Ok(proposed))
-    }
-
-    /// Create a new available preview record. The file is created exclusively
-    /// in the private namespace and must not already exist.
-    pub fn create(
-        &self,
-        record: &PreviewRecord,
-        expected_revision: Revision,
-        now: Timestamp,
-    ) -> ProcessResult<PreviewRecord> {
-        let proposed = record.clone();
-        self.apply_proposed(record.digest(), expected_revision, now, move |_| {
-            Ok(proposed)
-        })
     }
 
     /// Load a record by digest using the Host-injected time. Missing, corrupt,
@@ -275,46 +365,9 @@ impl<'a> PreviewStoreTask<'a> {
     where
         F: FnOnce(Option<&PreviewRecord>) -> Result<PreviewRecord, SafeError>,
     {
-        let dir = match ensure_preview_namespace(self.store) {
-            Ok(dir) => dir,
-            Err(fault) => return process_write_setup_fault(fault),
-        };
-        let _lock = match acquire_preview_lock(&dir) {
-            Ok(lock) => lock,
-            Err(fault) => return process_write_setup_fault(fault),
-        };
-        let current = match read_record(&dir, digest) {
-            Ok(current) => current,
-            Err(fault) => return process_fault(fault),
-        };
-        let proposed = match prepare(current.as_ref()) {
-            Ok(proposed) => proposed,
-            Err(error) if error.code == SafeErrorCode::SettingUnreadable => {
-                return ProcessResult::Unavailable(error);
-            }
-            Err(error) => return ProcessResult::Refused(error),
-        };
-        let next = match validate_change(current.as_ref(), proposed, digest, expected_revision, now)
-        {
-            Ok(next) => next,
-            Err(error) => return ProcessResult::Refused(error),
-        };
-        let bytes = match encode_preview_record(&next) {
-            Ok(bytes) => bytes,
-            Err(error) => return ProcessResult::Refused(error),
-        };
-        let create_only = current.is_none();
-        match write_record_atomic(&dir, digest, &bytes, create_only) {
-            Ok(()) => ProcessResult::Completed(next),
-            Err(WriteFault::Exists) => refused(SafeErrorCode::WriteConflict, PREVIEW_EXISTS),
-            Err(WriteFault::NotPersisted) => ProcessResult::Failed(SafeError::new(
-                SafeErrorCode::WriteNotSubmitted,
-                PREVIEW_NOT_PERSISTED,
-            )),
-            Err(WriteFault::Uncertain) => ProcessResult::Unavailable(SafeError::new(
-                SafeErrorCode::WriteUncertain,
-                PREVIEW_UNCERTAIN,
-            )),
+        match apply_proposed_result(self.store, digest, expected_revision, now, prepare) {
+            Ok(record) => ProcessResult::Completed(record),
+            Err(error) => error.into_process_result(),
         }
     }
 
@@ -332,6 +385,112 @@ impl<'a> PreviewStoreTask<'a> {
             Err(_) => return Err(FileFault::Unreadable),
         }
         Ok(Some(version_root))
+    }
+}
+
+enum ChangeFault {
+    InvalidRecord,
+    Conflict,
+    Exists,
+    Backwards,
+    Expired,
+    ClockOrder,
+    InvalidTransition,
+}
+
+impl ChangeFault {
+    fn error(self) -> SafeError {
+        match self {
+            Self::InvalidRecord => {
+                SafeError::new(SafeErrorCode::ContractViolation, PREVIEW_INVALID_RECORD)
+            }
+            Self::Conflict => SafeError::new(SafeErrorCode::WriteConflict, PREVIEW_CONFLICT),
+            Self::Exists => SafeError::new(SafeErrorCode::WriteConflict, PREVIEW_EXISTS),
+            Self::Backwards => {
+                SafeError::new(SafeErrorCode::ContractViolation, PREVIEW_BACKWARDS)
+            }
+            Self::Expired => SafeError::new(SafeErrorCode::ContractViolation, PREVIEW_EXPIRED),
+            Self::ClockOrder => {
+                SafeError::new(SafeErrorCode::ContractViolation, PREVIEW_CLOCK_ORDER)
+            }
+            Self::InvalidTransition => {
+                SafeError::new(SafeErrorCode::ContractViolation, PREVIEW_INVALID_TRANSITION)
+            }
+        }
+    }
+}
+
+enum ApplyError {
+    Process(ProcessResult<PreviewRecord>),
+    Change(ChangeFault),
+}
+
+impl ApplyError {
+    fn into_process_result(self) -> ProcessResult<PreviewRecord> {
+        match self {
+            Self::Process(result) => result,
+            Self::Change(fault) => ProcessResult::Refused(fault.error()),
+        }
+    }
+}
+
+fn classify_error(error: SafeError) -> ProcessResult<PreviewRecord> {
+    match error.code {
+        SafeErrorCode::WriteNotSubmitted => ProcessResult::Failed(error),
+        SafeErrorCode::SettingUnreadable | SafeErrorCode::WriteUncertain => {
+            ProcessResult::Unavailable(error)
+        }
+        _ => ProcessResult::Refused(error),
+    }
+}
+
+fn apply_proposed_result<F>(
+    store: &LocalStore,
+    digest: ConfirmationDigest,
+    expected_revision: Revision,
+    now: Timestamp,
+    prepare: F,
+) -> Result<PreviewRecord, ApplyError>
+where
+    F: FnOnce(Option<&PreviewRecord>) -> Result<PreviewRecord, SafeError>,
+{
+    let dir = match ensure_preview_namespace(store) {
+        Ok(dir) => dir,
+        Err(fault) => return Err(ApplyError::Process(process_write_setup_fault(fault))),
+    };
+    let _lock = match acquire_preview_lock(&dir) {
+        Ok(lock) => lock,
+        Err(fault) => return Err(ApplyError::Process(process_write_setup_fault(fault))),
+    };
+    let current = match read_record(&dir, digest) {
+        Ok(current) => current,
+        Err(fault) => return Err(ApplyError::Process(process_fault(fault))),
+    };
+    let proposed = match prepare(current.as_ref()) {
+        Ok(proposed) => proposed,
+        Err(error) if error.code == SafeErrorCode::SettingUnreadable => {
+            return Err(ApplyError::Process(ProcessResult::Unavailable(error)));
+        }
+        Err(error) => return Err(ApplyError::Process(ProcessResult::Refused(error))),
+    };
+    let next = match validate_change(current.as_ref(), proposed, digest, expected_revision, now) {
+        Ok(next) => next,
+        Err(fault) => return Err(ApplyError::Change(fault)),
+    };
+    let bytes = match encode_preview_record(&next) {
+        Ok(bytes) => bytes,
+        Err(error) => return Err(ApplyError::Process(ProcessResult::Refused(error))),
+    };
+    let create_only = current.is_none();
+    match write_record_atomic(&dir, digest, &bytes, create_only) {
+        Ok(()) => Ok(next),
+        Err(WriteFault::Exists) => Err(ApplyError::Change(ChangeFault::Exists)),
+        Err(WriteFault::NotPersisted) => Err(ApplyError::Process(ProcessResult::Failed(
+            SafeError::new(SafeErrorCode::WriteNotSubmitted, PREVIEW_NOT_PERSISTED),
+        ))),
+        Err(WriteFault::Uncertain) => Err(ApplyError::Process(ProcessResult::Unavailable(
+            SafeError::new(SafeErrorCode::WriteUncertain, PREVIEW_UNCERTAIN),
+        ))),
     }
 }
 
@@ -372,57 +531,37 @@ fn validate_change(
     digest: ConfirmationDigest,
     expected_revision: Revision,
     now: Timestamp,
-) -> Result<PreviewRecord, SafeError> {
+) -> Result<PreviewRecord, ChangeFault> {
     if proposed.digest() != digest {
-        return Err(SafeError::new(
-            SafeErrorCode::ContractViolation,
-            PREVIEW_INVALID_RECORD,
-        ));
+        return Err(ChangeFault::InvalidRecord);
     }
     match current {
         None => {
             if expected_revision != Revision::INITIAL || proposed.revision() != Revision::INITIAL {
-                return Err(SafeError::new(
-                    SafeErrorCode::WriteConflict,
-                    PREVIEW_CONFLICT,
-                ));
+                return Err(ChangeFault::Conflict);
             }
             if !matches!(proposed.state(), PreviewState::Available) {
-                return Err(SafeError::new(
-                    SafeErrorCode::ContractViolation,
-                    PREVIEW_INVALID_RECORD,
-                ));
+                return Err(ChangeFault::InvalidRecord);
             }
             if now < proposed.issued_at() {
-                return Err(SafeError::new(
-                    SafeErrorCode::ContractViolation,
-                    PREVIEW_BACKWARDS,
-                ));
+                return Err(ChangeFault::Backwards);
             }
             if now >= proposed.expires_at() {
-                return Err(SafeError::new(
-                    SafeErrorCode::ContractViolation,
-                    PREVIEW_EXPIRED,
-                ));
+                return Err(ChangeFault::Expired);
             }
             Ok(proposed)
         }
         Some(current) => {
             if expected_revision != current.revision() {
-                return Err(SafeError::new(
-                    SafeErrorCode::WriteConflict,
-                    PREVIEW_CONFLICT,
-                ));
+                return Err(ChangeFault::Conflict);
             }
             if matches!(proposed.state(), PreviewState::Available) {
-                return Err(SafeError::new(SafeErrorCode::WriteConflict, PREVIEW_EXISTS));
+                return Err(ChangeFault::Exists);
             }
-            let expected_next = next_revision(current.revision())?;
+            let expected_next =
+                next_revision(current.revision()).map_err(|_| ChangeFault::InvalidRecord)?;
             if proposed.revision() != expected_next {
-                return Err(SafeError::new(
-                    SafeErrorCode::ContractViolation,
-                    PREVIEW_INVALID_RECORD,
-                ));
+                return Err(ChangeFault::InvalidRecord);
             }
             if proposed.canonical_payload() != current.canonical_payload()
                 || proposed.nonce() != current.nonce()
@@ -430,33 +569,21 @@ fn validate_change(
                 || proposed.expires_at() != current.expires_at()
                 || proposed.schema_version() != current.schema_version()
             {
-                return Err(SafeError::new(
-                    SafeErrorCode::ContractViolation,
-                    PREVIEW_INVALID_RECORD,
-                ));
+                return Err(ChangeFault::InvalidRecord);
             }
             if now < current.issued_at() {
-                return Err(SafeError::new(
-                    SafeErrorCode::ContractViolation,
-                    PREVIEW_BACKWARDS,
-                ));
+                return Err(ChangeFault::Backwards);
             }
             if let Some(previous_timestamp) = state_timestamp(current.state()) {
                 if now < previous_timestamp {
-                    return Err(SafeError::new(
-                        SafeErrorCode::ContractViolation,
-                        PREVIEW_CLOCK_ORDER,
-                    ));
+                    return Err(ChangeFault::ClockOrder);
                 }
             }
             if matches!(current.state(), PreviewState::Available)
                 && matches!(proposed.state(), PreviewState::Claimed { .. })
                 && now >= current.expires_at()
             {
-                return Err(SafeError::new(
-                    SafeErrorCode::ContractViolation,
-                    PREVIEW_EXPIRED,
-                ));
+                return Err(ChangeFault::Expired);
             }
             validate_transition(current, &proposed, now)?;
             Ok(proposed)
@@ -468,8 +595,8 @@ fn validate_transition(
     current: &PreviewRecord,
     proposed: &PreviewRecord,
     now: Timestamp,
-) -> Result<(), SafeError> {
-    let invalid = || SafeError::new(SafeErrorCode::ContractViolation, PREVIEW_INVALID_TRANSITION);
+) -> Result<(), ChangeFault> {
+    let invalid = || ChangeFault::InvalidTransition;
     let current_signature = state_signature(current.state());
     match (current.state(), proposed.state()) {
         (PreviewState::Available, PreviewState::Claimed { claimed_at }) => {

@@ -69,7 +69,9 @@ use uniclaviger_rpc::{
     RpcHttpResponse, RpcTransport, RpcTransportError,
 };
 use uniclaviger_scope::DecodeScopePricesTask as ScopeDecodePricesTask;
-use uniclaviger_store::{LocalStore, PreviewStoreTask as StorePreviewTask, StoreTaskOutcome};
+use uniclaviger_store::{
+    CreatePositionPreviewTask, LocalStore, PreviewStoreTask as StorePreviewTask, StoreTaskOutcome,
+};
 use uniclaviger_tx_submit::SendOutcome;
 
 use position_support::rpc::{scripted_observed_snapshot, scripted_post_accounts};
@@ -985,7 +987,10 @@ fn two_processes_on_same_temp_root_both_revalidate_and_only_one_claims_signs_sen
         PreviewState::Available,
     )
     .unwrap();
-    match StorePreviewTask::new(&root.store()).create(&record, Revision::INITIAL, now) {
+    match CreatePositionPreviewTask::new(&root.store())
+        .create(&record, Revision::INITIAL, now)
+        .process_result()
+    {
         ProcessResult::Completed(_) => {}
         other => panic!("preview create failed: {other:?}"),
     }
@@ -1097,7 +1102,9 @@ fn duplicate_claim_on_same_revision_has_exactly_one_winner() {
     )
     .unwrap();
     assert!(matches!(
-        StorePreviewTask::new(&root.store()).create(&record, Revision::INITIAL, now),
+        CreatePositionPreviewTask::new(&root.store())
+            .create(&record, Revision::INITIAL, now)
+            .process_result(),
         ProcessResult::Completed(_)
     ));
     let store = root.store();
