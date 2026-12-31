@@ -3455,6 +3455,111 @@ impl WithdrawCollateralFacts {
 }
 
 data! {
+    /// Protocol-computed repayment quantities passed from KLend PlanRepayment
+    /// to the write-transaction Repay admission. In-memory only; the value
+    /// carries no judgement and is not persisted by `PlannedPosition`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct RepayFacts {
+        requested_cap: u64,
+        debt_before_sf: u128,
+        penalty: u64,
+        source_balance_before: u64,
+        total_deposited_sf: u128,
+        previous_total_bf_debt_sf: u128,
+        settled_asset_market_value_sf: u128,
+        settled_asset_bf_debt_sf: u128,
+        borrowed_assets_market_value_sf: u128,
+        new_liquidity_asset_mv_sf: u128,
+        min_net_value_sf: u128,
+    }
+}
+
+impl RepayFacts {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        requested_cap: u64,
+        debt_before_sf: u128,
+        penalty: u64,
+        source_balance_before: u64,
+        total_deposited_sf: u128,
+        previous_total_bf_debt_sf: u128,
+        settled_asset_market_value_sf: u128,
+        settled_asset_bf_debt_sf: u128,
+        borrowed_assets_market_value_sf: u128,
+        new_liquidity_asset_mv_sf: u128,
+        min_net_value_sf: u128,
+    ) -> Result<Self, SafeError> {
+        validate_explicit_amount(requested_cap)?;
+        if debt_before_sf == 0 && penalty != 0 {
+            return Err(invalid("repay facts without debt must have zero penalty"));
+        }
+        if settled_asset_market_value_sf > borrowed_assets_market_value_sf {
+            return Err(invalid(
+                "settled debt market value exceeds borrowed assets market value",
+            ));
+        }
+        Ok(Self {
+            requested_cap,
+            debt_before_sf,
+            penalty,
+            source_balance_before,
+            total_deposited_sf,
+            previous_total_bf_debt_sf,
+            settled_asset_market_value_sf,
+            settled_asset_bf_debt_sf,
+            borrowed_assets_market_value_sf,
+            new_liquidity_asset_mv_sf,
+            min_net_value_sf,
+        })
+    }
+
+    pub fn requested_cap(&self) -> u64 {
+        self.requested_cap
+    }
+
+    pub fn debt_before_sf(&self) -> u128 {
+        self.debt_before_sf
+    }
+
+    pub fn penalty(&self) -> u64 {
+        self.penalty
+    }
+
+    pub fn source_balance_before(&self) -> u64 {
+        self.source_balance_before
+    }
+
+    pub fn total_deposited_sf(&self) -> u128 {
+        self.total_deposited_sf
+    }
+
+    pub fn previous_total_bf_debt_sf(&self) -> u128 {
+        self.previous_total_bf_debt_sf
+    }
+
+    pub fn settled_asset_market_value_sf(&self) -> u128 {
+        self.settled_asset_market_value_sf
+    }
+
+    pub fn settled_asset_bf_debt_sf(&self) -> u128 {
+        self.settled_asset_bf_debt_sf
+    }
+
+    pub fn borrowed_assets_market_value_sf(&self) -> u128 {
+        self.borrowed_assets_market_value_sf
+    }
+
+    pub fn new_liquidity_asset_mv_sf(&self) -> u128 {
+        self.new_liquidity_asset_mv_sf
+    }
+
+    pub fn min_net_value_sf(&self) -> u128 {
+        self.min_net_value_sf
+    }
+}
+
+data! {
     /// Checked planning answer: the existing position plan plus the explicit
     /// per-round usage ceiling. A bare `PositionPlan` never upgrades itself to
     /// an authorized plan; the ceiling must be supplied and cannot be
@@ -3468,6 +3573,8 @@ data! {
         deposit_facts: Option<DepositCollateralFacts>,
         #[serde(skip)]
         withdraw_facts: Option<WithdrawCollateralFacts>,
+        #[serde(skip)]
+        repay_facts: Option<RepayFacts>,
     }
 }
 
@@ -3478,6 +3585,7 @@ impl PlannedPosition {
             usage,
             deposit_facts: None,
             withdraw_facts: None,
+            repay_facts: None,
         }
     }
 
@@ -3491,6 +3599,7 @@ impl PlannedPosition {
             usage,
             deposit_facts: Some(deposit_facts),
             withdraw_facts: None,
+            repay_facts: None,
         }
     }
 
@@ -3504,6 +3613,21 @@ impl PlannedPosition {
             usage,
             deposit_facts: None,
             withdraw_facts: Some(withdraw_facts),
+            repay_facts: None,
+        }
+    }
+
+    pub fn with_repay_facts(
+        plan: PositionPlan,
+        usage: PositionPlanUsage,
+        repay_facts: RepayFacts,
+    ) -> Self {
+        Self {
+            plan,
+            usage,
+            deposit_facts: None,
+            withdraw_facts: None,
+            repay_facts: Some(repay_facts),
         }
     }
 
@@ -3521,6 +3645,10 @@ impl PlannedPosition {
 
     pub fn withdraw_facts(&self) -> Option<&WithdrawCollateralFacts> {
         self.withdraw_facts.as_ref()
+    }
+
+    pub fn repay_facts(&self) -> Option<&RepayFacts> {
+        self.repay_facts.as_ref()
     }
 }
 

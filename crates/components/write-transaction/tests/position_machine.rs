@@ -470,6 +470,38 @@ fn mutate_plan<F: FnOnce(&mut Value)>(base: &PositionPlan, mutate: F) -> Positio
     serde_json::from_value(value).unwrap()
 }
 
+fn repay_planned(plan: &PositionPlan, usage: PositionPlanUsage) -> PlannedPosition {
+    let (cap, actual, penalty, source_before) = match (plan.action(), plan.quote()) {
+        (PositionAction::Repay(cap), PositionQuote::Repay(quote)) => (
+            cap.get(),
+            quote.actual_debit(),
+            quote.penalty_liquidity(),
+            quote
+                .before()
+                .wallet_liquidity()
+                .unwrap_or(quote.actual_debit())
+                .max(quote.actual_debit()),
+        ),
+        _ => panic!("repay_planned requires a repay plan"),
+    };
+    let base = actual.checked_sub(penalty).expect("valid repay penalty");
+    let facts = RepayFacts::new(
+        cap,
+        u128::from(base) << 60,
+        penalty,
+        source_before,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    )
+    .expect("scripted repay facts");
+    PlannedPosition::with_repay_facts(plan.clone(), usage, facts)
+}
+
 fn preview_for(plan: &PositionPlan, fx: &Fixture) -> PositionPreview {
     PositionPreview::build(plan, &fx.nonce, fx.issued_at, fx.expires_at).unwrap()
 }
@@ -1143,7 +1175,8 @@ fn limits_accept_equality_and_reject_one_unit_over() {
     .unwrap();
     task.start().unwrap();
     assert_eq!(
-        task.plan_ready(equal).unwrap(),
+        task.plan_planned(repay_planned(&equal, PositionPlanUsage::ExecuteAllowed))
+            .unwrap(),
         PositionTaskStep::NextTask(PositionTaskRequirement::CompilePositionPlan)
     );
 
@@ -1156,7 +1189,10 @@ fn limits_accept_equality_and_reject_one_unit_over() {
     )
     .unwrap();
     task.start().unwrap();
-    match task.plan_ready(over.clone()).unwrap() {
+    match task
+        .plan_planned(repay_planned(&over, PositionPlanUsage::ExecuteAllowed))
+        .unwrap()
+    {
         PositionTaskStep::Terminal(report) => {
             assert_eq!(report.status(), PositionStatus::Refused);
             assert_eq!(report.error(), Some(PositionError::FeeExceeded));
@@ -1211,7 +1247,11 @@ fn limits_accept_equality_and_reject_one_unit_over() {
     .unwrap();
     task.start().unwrap();
     assert_eq!(
-        task.plan_ready(rent_equal).unwrap(),
+        task.plan_planned(repay_planned(
+            &rent_equal,
+            PositionPlanUsage::ExecuteAllowed
+        ))
+        .unwrap(),
         PositionTaskStep::NextTask(PositionTaskRequirement::CompilePositionPlan)
     );
     let too_much_rent = PositionPlan::new(
@@ -1466,7 +1506,10 @@ fn advance_failures_are_reported_and_never_ignored() {
 
     // Out-of-order task methods return an error and record a contract error.
     let mut task = PositionTask::new(sim_request, PositionExecutionAuthority::Disabled).unwrap();
-    assert!(task.plan_ready(fx.plan.clone()).is_err());
+    assert!(
+        task.plan_planned(repay_planned(&fx.plan, PositionPlanUsage::ExecuteAllowed))
+            .is_err()
+    );
     assert!(!task.contract_errors().is_empty());
     task.start().unwrap();
     assert!(task.compiled().is_err());
@@ -1489,7 +1532,10 @@ fn run_simulate(
         PositionTaskStep::NextTask(requirement) => requirements.push(requirement),
         other => panic!("unexpected {other:?}"),
     }
-    match task.plan_ready(plan.clone()).unwrap() {
+    match task
+        .plan_planned(repay_planned(plan, PositionPlanUsage::ExecuteAllowed))
+        .unwrap()
+    {
         PositionTaskStep::NextTask(requirement) => requirements.push(requirement),
         other => panic!("unexpected {other:?}"),
     }
@@ -1606,7 +1652,10 @@ fn unauthorized_execute_is_refused_with_zero_signer_or_send() {
     assert_eq!(report.expires_at(), None);
     // Any further effect call is rejected as a contract violation and cannot
     // replace the first terminal.
-    assert!(task.plan_ready(fx.plan.clone()).is_err());
+    assert!(
+        task.plan_planned(repay_planned(&fx.plan, PositionPlanUsage::ExecuteAllowed))
+            .is_err()
+    );
     assert!(task.load_original(record_for(&fx), fx.issued_at).is_err());
     assert!(!task.contract_errors().is_empty());
 }
@@ -1632,7 +1681,8 @@ fn authorized_execute_to_ready(fx: &Fixture) -> (PositionTask, SimulationReceipt
         PositionTaskStep::NextTask(PositionTaskRequirement::PlanPosition)
     );
     assert_eq!(
-        task.plan_ready(plan.clone()).unwrap(),
+        task.plan_planned(repay_planned(&plan, PositionPlanUsage::ExecuteAllowed))
+            .unwrap(),
         PositionTaskStep::NextTask(PositionTaskRequirement::CompilePositionPlan)
     );
     assert_eq!(
@@ -1949,7 +1999,8 @@ fn pre_sign_blockhash_change_forces_resimulation_and_is_bounded() {
         );
         assert_eq!(task.execution_state(), State::Replan);
         assert_eq!(
-            task.plan_ready(fx.plan.clone()).unwrap(),
+            task.plan_planned(repay_planned(&fx.plan, PositionPlanUsage::ExecuteAllowed))
+                .unwrap(),
             PositionTaskStep::NextTask(PositionTaskRequirement::CompilePositionPlan)
         );
         assert_eq!(
@@ -2145,7 +2196,12 @@ fn original_record_tampering_and_replan_changes_require_new_preview() {
         PositionTask::new(request, PositionExecutionAuthority::ExplicitlyAuthorized).unwrap();
     replan.start().unwrap();
     replan.load_original(record_for(&fx), fx.valid_now).unwrap();
-    replan.plan_ready(changed_plan).unwrap();
+    replan
+        .plan_planned(repay_planned(
+            &changed_plan,
+            PositionPlanUsage::ExecuteAllowed,
+        ))
+        .unwrap();
     replan.compiled().unwrap();
     match replan
         .resimulation_ready(receipt_for(&fx.plan), fx.valid_now)
@@ -2177,7 +2233,10 @@ fn original_record_tampering_and_replan_changes_require_new_preview() {
 fn no_effect_after_terminal(task: &mut PositionTask, plan: &PositionPlan, fx: &Fixture) {
     let before = task.contract_errors().len();
     assert!(task.start().is_err());
-    assert!(task.plan_ready(plan.clone()).is_err());
+    assert!(
+        task.plan_planned(repay_planned(plan, PositionPlanUsage::ExecuteAllowed))
+            .is_err()
+    );
     assert!(task.load_original(record_for(fx), fx.valid_now).is_err());
     assert!(
         task.simulation_ready(receipt_for(plan), &fx.nonce, fx.issued_at)
@@ -2207,7 +2266,8 @@ fn simulate_plan_only(fx: &Fixture) -> PositionTask {
         PositionTaskStep::NextTask(PositionTaskRequirement::PlanPosition)
     );
     assert_eq!(
-        task.plan_ready(fx.plan.clone()).unwrap(),
+        task.plan_planned(repay_planned(&fx.plan, PositionPlanUsage::ExecuteAllowed))
+            .unwrap(),
         PositionTaskStep::NextTask(PositionTaskRequirement::CompilePositionPlan)
     );
     task
@@ -2242,7 +2302,8 @@ fn execute_after_original(fx: &Fixture) -> PositionTask {
 fn execute_compiled(fx: &Fixture) -> PositionTask {
     let mut task = execute_after_original(fx);
     assert_eq!(
-        task.plan_ready(fx.plan.clone()).unwrap(),
+        task.plan_planned(repay_planned(&fx.plan, PositionPlanUsage::ExecuteAllowed))
+            .unwrap(),
         PositionTaskStep::NextTask(PositionTaskRequirement::CompilePositionPlan)
     );
     assert_eq!(
@@ -2508,7 +2569,9 @@ fn typed_effect_failures_converge_to_one_terminal_without_later_effects() {
     // simulation_failed.
     let mut exec_compile = execute_after_original(&fx);
     assert_eq!(
-        exec_compile.plan_ready(fx.plan.clone()).unwrap(),
+        exec_compile
+            .plan_planned(repay_planned(&fx.plan, PositionPlanUsage::ExecuteAllowed))
+            .unwrap(),
         PositionTaskStep::NextTask(PositionTaskRequirement::CompilePositionPlan)
     );
     let failure = PositionFailure::from_write(WriteErrorCode::TransactionTooLarge);
@@ -2937,11 +3000,8 @@ fn t34_simulation_only_simulate_uses_dedicated_transition_without_preview() {
         other => panic!("unexpected {other:?}"),
     }
     assert_eq!(
-        task.plan_planned(PlannedPosition::new(
-            fx.plan.clone(),
-            PositionPlanUsage::SimulationOnly,
-        ))
-        .unwrap(),
+        task.plan_planned(repay_planned(&fx.plan, PositionPlanUsage::SimulationOnly))
+            .unwrap(),
         PositionTaskStep::NextTask(PositionTaskRequirement::CompilePositionPlan)
     );
     assert_eq!(task.plan_usage(), Some(PositionPlanUsage::SimulationOnly));
@@ -3035,11 +3095,8 @@ fn t34_simulation_only_simulate_uses_dedicated_transition_without_preview() {
     assert!(task.preview_stored(fx.issued_at).is_err());
     assert!(task.preview_unavailable(fx.issued_at).is_err());
     assert!(
-        task.plan_planned(PlannedPosition::new(
-            fx.plan.clone(),
-            PositionPlanUsage::SimulationOnly,
-        ))
-        .is_err()
+        task.plan_planned(repay_planned(&fx.plan, PositionPlanUsage::SimulationOnly))
+            .is_err()
     );
     no_effect_after_terminal(&mut task, &fx.plan, &fx);
 
@@ -3052,10 +3109,7 @@ fn t34_simulation_only_simulate_uses_dedicated_transition_without_preview() {
     .unwrap();
     failed_task.start().unwrap();
     failed_task
-        .plan_planned(PlannedPosition::new(
-            fx.plan.clone(),
-            PositionPlanUsage::SimulationOnly,
-        ))
+        .plan_planned(repay_planned(&fx.plan, PositionPlanUsage::SimulationOnly))
         .unwrap();
     failed_task.compiled().unwrap();
     match failed_task
@@ -3094,10 +3148,7 @@ fn t34_simulation_only_execute_is_refused_before_resimulation_or_signer() {
         PositionTaskStep::NextTask(PositionTaskRequirement::PlanPosition)
     );
     let report = match task
-        .plan_planned(PlannedPosition::new(
-            fx.plan.clone(),
-            PositionPlanUsage::SimulationOnly,
-        ))
+        .plan_planned(repay_planned(&fx.plan, PositionPlanUsage::SimulationOnly))
         .unwrap()
     {
         PositionTaskStep::Terminal(report) => report,
@@ -3180,16 +3231,13 @@ fn t34_simulation_only_execute_is_refused_before_resimulation_or_signer() {
     }
     assert!(
         expired
-            .plan_planned(PlannedPosition::new(
-                fx.plan.clone(),
-                PositionPlanUsage::SimulationOnly,
-            ))
+            .plan_planned(repay_planned(&fx.plan, PositionPlanUsage::SimulationOnly))
             .is_err()
     );
 
     // SimulateOnly usage cannot be forged through JSON, missing usage or
     // stripped markers are rejected rather than treated as executable.
-    let planned = PlannedPosition::new(fx.plan.clone(), PositionPlanUsage::SimulationOnly);
+    let planned = repay_planned(&fx.plan, PositionPlanUsage::SimulationOnly);
     let mut value = serde_json::to_value(&planned).unwrap();
     value.as_object_mut().unwrap().remove("usage");
     assert!(serde_json::from_value::<PlannedPosition>(value).is_err());
@@ -3217,11 +3265,8 @@ fn t34_execute_allowed_checked_plan_keeps_non_scope_execute_flow() {
         PositionTaskStep::NextTask(PositionTaskRequirement::PlanPosition)
     );
     assert_eq!(
-        task.plan_planned(PlannedPosition::new(
-            fx.plan.clone(),
-            PositionPlanUsage::ExecuteAllowed,
-        ))
-        .unwrap(),
+        task.plan_planned(repay_planned(&fx.plan, PositionPlanUsage::ExecuteAllowed))
+            .unwrap(),
         PositionTaskStep::NextTask(PositionTaskRequirement::CompilePositionPlan)
     );
     assert_eq!(task.plan_usage(), Some(PositionPlanUsage::ExecuteAllowed));
@@ -3287,10 +3332,7 @@ fn t46_old_valid_confirmation_replanned_restricted_refuses_before_any_effect() {
     let fx = fixture();
     let mut task = execute_after_original(&fx);
     let report = match task
-        .plan_planned(PlannedPosition::new(
-            fx.plan.clone(),
-            PositionPlanUsage::SimulationOnly,
-        ))
+        .plan_planned(repay_planned(&fx.plan, PositionPlanUsage::SimulationOnly))
         .unwrap()
     {
         PositionTaskStep::Terminal(report) => report,

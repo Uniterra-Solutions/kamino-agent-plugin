@@ -1179,3 +1179,402 @@ pub(crate) fn check_post_withdraw_invariants(
     }
     Ok(())
 }
+
+uniclaviger_kernel::machine! {
+    /// Repay operation: validate the fixed maximum debit cap, the no-debt
+    /// condition, the repayment result, the source liquidity balance and the
+    /// post-repay risk admission from protocol facts supplied by KLend
+    /// PlanRepayment. Every other cell is an explicit reject returning `None`.
+    pub repay_flow {
+        initial: Requested;
+        states { Requested, Judging }
+        terminal {
+            RepaymentIntent, NoDebt, DebitExceeded, ExceedsDebt, InsufficientAmount,
+            InvalidIntent, InvalidTarget, RiskRejected
+        }
+        events {
+            Start, IntentAccepted, IntentRejected, TargetRejected, NoDebt, DebitExceeded,
+            ExceedsDebt, Insufficient, RiskRejected
+        }
+        open {}
+        transitions {
+            Requested {
+                Start => Judging,
+            }
+            Judging {
+                IntentAccepted => RepaymentIntent,
+                IntentRejected => InvalidIntent,
+                TargetRejected => InvalidTarget,
+                NoDebt => NoDebt,
+                DebitExceeded => DebitExceeded,
+                ExceedsDebt => ExceedsDebt,
+                Insufficient => InsufficientAmount,
+                RiskRejected => RiskRejected,
+            }
+        }
+        reject {
+            Requested {
+                IntentAccepted, IntentRejected, TargetRejected, NoDebt, DebitExceeded,
+                ExceedsDebt, Insufficient, RiskRejected
+            }
+            Judging { Start }
+        }
+    }
+}
+
+/// Values injected when starting one Repay operation: the frozen typed repay
+/// request plus protocol facts computed by KLend PlanRepayment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepayStart {
+    pub request: PositionRequest,
+    pub facts: RepayFacts,
+}
+
+/// One declared input event handed to the Repay task machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RepayInput {
+    Start(RepayStart),
+}
+
+/// Typed repayment result answered by the Repay operation: the fixed maximum
+/// debit cap, settled/base/penalty debit and remaining debt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RepaymentIntent {
+    requested_cap: u64,
+    debt_before_sf: u128,
+    settled_debt_sf: u128,
+    base_repay: u64,
+    penalty: u64,
+    actual_debit: u64,
+    remaining_debt_sf: u128,
+    closes_borrow: bool,
+    wallet_liquidity_before: u64,
+    wallet_liquidity_after: u64,
+}
+
+impl RepaymentIntent {
+    pub fn requested_cap(&self) -> u64 {
+        self.requested_cap
+    }
+
+    pub fn debt_before_sf(&self) -> u128 {
+        self.debt_before_sf
+    }
+
+    pub fn settled_debt_sf(&self) -> u128 {
+        self.settled_debt_sf
+    }
+
+    pub fn base_repay(&self) -> u64 {
+        self.base_repay
+    }
+
+    pub fn penalty(&self) -> u64 {
+        self.penalty
+    }
+
+    pub fn actual_debit(&self) -> u64 {
+        self.actual_debit
+    }
+
+    pub fn remaining_debt_sf(&self) -> u128 {
+        self.remaining_debt_sf
+    }
+
+    pub fn closes_borrow(&self) -> bool {
+        self.closes_borrow
+    }
+
+    pub fn wallet_liquidity_before(&self) -> u64 {
+        self.wallet_liquidity_before
+    }
+
+    pub fn wallet_liquidity_after(&self) -> u64 {
+        self.wallet_liquidity_after
+    }
+}
+
+/// Declared terminal answer of the Repay operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepayOutcome {
+    RepaymentIntent(RepaymentIntent),
+    NoDebt,
+    DebitExceeded,
+    ExceedsDebt,
+    InsufficientAmount,
+    InvalidIntent(PositionError),
+    InvalidTarget(PositionError),
+    RiskRejected(PositionError),
+    Failed(PositionError),
+}
+
+impl RepayOutcome {
+    /// Typed failure attached to a non-admitted terminal answer.
+    pub fn error(self) -> Option<PositionError> {
+        match self {
+            RepayOutcome::RepaymentIntent(_) => None,
+            RepayOutcome::NoDebt => Some(PositionError::NoDebt),
+            RepayOutcome::DebitExceeded => Some(PositionError::RepayCapExceeded),
+            RepayOutcome::ExceedsDebt => Some(PositionError::RepayExceedsDebt),
+            RepayOutcome::InsufficientAmount => Some(PositionError::from_write(
+                WriteErrorCode::InsufficientAmount,
+            )),
+            RepayOutcome::InvalidIntent(error)
+            | RepayOutcome::InvalidTarget(error)
+            | RepayOutcome::RiskRejected(error)
+            | RepayOutcome::Failed(error) => Some(error),
+        }
+    }
+}
+
+/// One post-repay risk admission rejection. Codes match the existing vendor
+/// risk-error lower_snake_case vocabulary so fixture vectors stay comparable
+/// without depending on the KLend plugin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RepayRiskRejection {
+    NetValueRemainingTooSmall,
+    WorseLtvBlocked,
+    DivisionByZero,
+    Overflow,
+}
+
+/// Stateful Repay task machine. It owns only the fixed cap, no-debt,
+/// debit-exceeded, repayment result, source balance and post-repay risk
+/// admission; protocol rounding, penalty, risk metrics, refresh and
+/// instruction construction stay in KLend PlanRepayment.
+#[derive(Debug, Clone)]
+pub struct RepaySession {
+    state: repay_flow::State,
+}
+
+impl RepaySession {
+    pub fn new() -> Self {
+        Self {
+            state: repay_flow::State::Requested,
+        }
+    }
+
+    pub fn state(&self) -> repay_flow::State {
+        self.state
+    }
+
+    /// Advance the Repay operation with one declared input and return its
+    /// typed terminal answer.
+    pub fn advance(&mut self, input: RepayInput) -> RepayOutcome {
+        let RepayInput::Start(start) = input;
+        let Some(judging) = self.state.step(repay_flow::Event::Start) else {
+            return RepayOutcome::Failed(contract_violation());
+        };
+        self.state = judging;
+        match judge_repay(&start) {
+            RepayJudgement::RepaymentIntent(intent) => {
+                self.state = self
+                    .state
+                    .step(repay_flow::Event::IntentAccepted)
+                    .expect("repay_flow declares intent acceptance");
+                RepayOutcome::RepaymentIntent(intent)
+            }
+            RepayJudgement::NoDebt => {
+                self.state = self
+                    .state
+                    .step(repay_flow::Event::NoDebt)
+                    .expect("repay_flow declares no debt");
+                RepayOutcome::NoDebt
+            }
+            RepayJudgement::DebitExceeded => {
+                self.state = self
+                    .state
+                    .step(repay_flow::Event::DebitExceeded)
+                    .expect("repay_flow declares debit exceeded");
+                RepayOutcome::DebitExceeded
+            }
+            RepayJudgement::ExceedsDebt => {
+                self.state = self
+                    .state
+                    .step(repay_flow::Event::ExceedsDebt)
+                    .expect("repay_flow declares exceeds debt");
+                RepayOutcome::ExceedsDebt
+            }
+            RepayJudgement::Insufficient => {
+                self.state = self
+                    .state
+                    .step(repay_flow::Event::Insufficient)
+                    .expect("repay_flow declares insufficient amount");
+                RepayOutcome::InsufficientAmount
+            }
+            RepayJudgement::InvalidIntent(error) => {
+                self.state = self
+                    .state
+                    .step(repay_flow::Event::IntentRejected)
+                    .expect("repay_flow declares intent rejection");
+                RepayOutcome::InvalidIntent(error)
+            }
+            RepayJudgement::InvalidTarget(error) => {
+                self.state = self
+                    .state
+                    .step(repay_flow::Event::TargetRejected)
+                    .expect("repay_flow declares target rejection");
+                RepayOutcome::InvalidTarget(error)
+            }
+            RepayJudgement::RiskRejected(error) => {
+                self.state = self
+                    .state
+                    .step(repay_flow::Event::RiskRejected)
+                    .expect("repay_flow declares risk rejection");
+                RepayOutcome::RiskRejected(error)
+            }
+        }
+    }
+}
+
+impl Default for RepaySession {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+enum RepayJudgement {
+    RepaymentIntent(RepaymentIntent),
+    NoDebt,
+    DebitExceeded,
+    ExceedsDebt,
+    Insufficient,
+    InvalidIntent(PositionError),
+    InvalidTarget(PositionError),
+    RiskRejected(PositionError),
+}
+
+fn ceil_sf_to_u64(sf: u128) -> Option<u64> {
+    let floor = sf >> 60;
+    let value = if sf & (SCALE_SF - 1) == 0 {
+        floor
+    } else {
+        floor.checked_add(1)?
+    };
+    u64::try_from(value).ok()
+}
+
+fn judge_repay(start: &RepayStart) -> RepayJudgement {
+    let PositionAction::Repay(cap) = start.request.action() else {
+        return RepayJudgement::InvalidTarget(write_error_code(WriteErrorCode::ContractViolation));
+    };
+    let requested_cap = cap.get();
+    if requested_cap == 0 || requested_cap > MAX_POSITION_AMOUNT {
+        return RepayJudgement::InvalidIntent(write_error_code(WriteErrorCode::InvalidAmount));
+    }
+    let facts = &start.facts;
+    if facts.requested_cap() != requested_cap {
+        return RepayJudgement::InvalidTarget(write_error_code(WriteErrorCode::ContractViolation));
+    }
+    let debt_before_sf = facts.debt_before_sf();
+    if debt_before_sf == 0 {
+        return RepayJudgement::NoDebt;
+    }
+    let Some(repayable) = ceil_sf_to_u64(debt_before_sf) else {
+        return RepayJudgement::InvalidIntent(write_error_code(WriteErrorCode::AmountOutOfBounds));
+    };
+    if requested_cap > repayable {
+        return RepayJudgement::ExceedsDebt;
+    }
+    let Some(cap_sf) = u128::from(requested_cap).checked_mul(SCALE_SF) else {
+        return RepayJudgement::InvalidIntent(write_error_code(WriteErrorCode::AmountOutOfBounds));
+    };
+    let settled_debt_sf = cap_sf.min(debt_before_sf);
+    let Some(base_repay) = ceil_sf_to_u64(settled_debt_sf) else {
+        return RepayJudgement::InvalidIntent(write_error_code(WriteErrorCode::AmountOutOfBounds));
+    };
+    if base_repay == 0 {
+        return RepayJudgement::InvalidIntent(write_error_code(WriteErrorCode::InvalidAmount));
+    }
+    let Some(remaining_debt_sf) = debt_before_sf.checked_sub(settled_debt_sf) else {
+        return RepayJudgement::InvalidTarget(write_error_code(WriteErrorCode::ContractViolation));
+    };
+    let closes_borrow = remaining_debt_sf == 0;
+    let Some(actual_debit) = base_repay.checked_add(facts.penalty()) else {
+        return RepayJudgement::InvalidIntent(write_error_code(WriteErrorCode::AmountOutOfBounds));
+    };
+    if actual_debit > requested_cap {
+        return RepayJudgement::DebitExceeded;
+    }
+    let wallet_liquidity_before = facts.source_balance_before();
+    if wallet_liquidity_before < actual_debit {
+        return RepayJudgement::Insufficient;
+    }
+    let Some(new_total_bf_debt_sf) = facts
+        .previous_total_bf_debt_sf()
+        .checked_sub(facts.settled_asset_bf_debt_sf())
+    else {
+        return RepayJudgement::RiskRejected(write_error_code(WriteErrorCode::WorseLtvBlocked));
+    };
+    if facts.borrowed_assets_market_value_sf() < facts.settled_asset_market_value_sf() {
+        return RepayJudgement::RiskRejected(write_error_code(WriteErrorCode::WorseLtvBlocked));
+    }
+    if let Err(error) = check_post_repay_invariants(
+        facts.previous_total_bf_debt_sf(),
+        new_total_bf_debt_sf,
+        facts.total_deposited_sf(),
+        remaining_debt_sf,
+        facts.new_liquidity_asset_mv_sf(),
+        facts.min_net_value_sf(),
+    ) {
+        let code = match error {
+            RepayRiskRejection::NetValueRemainingTooSmall => {
+                WriteErrorCode::NetValueRemainingTooSmall
+            }
+            RepayRiskRejection::WorseLtvBlocked => WriteErrorCode::WorseLtvBlocked,
+            RepayRiskRejection::DivisionByZero | RepayRiskRejection::Overflow => {
+                WriteErrorCode::ContractViolation
+            }
+        };
+        return RepayJudgement::RiskRejected(write_error_code(code));
+    }
+    RepayJudgement::RepaymentIntent(RepaymentIntent {
+        requested_cap,
+        debt_before_sf,
+        settled_debt_sf,
+        base_repay,
+        penalty: facts.penalty(),
+        actual_debit,
+        remaining_debt_sf,
+        closes_borrow,
+        wallet_liquidity_before,
+        wallet_liquidity_after: wallet_liquidity_before - actual_debit,
+    })
+}
+
+/// Vendor `post_repay_obligation_invariants`: `new_ltv > previous_ltv`
+/// rejects (equality passes). The admission moves here from the KLend plugin;
+/// protocol facts are supplied by PlanRepayment.
+pub(crate) fn check_post_repay_invariants(
+    previous_total_bf_debt_sf: u128,
+    new_total_bf_debt_sf: u128,
+    total_deposited_sf: u128,
+    remaining_borrow_borrowed_amount_sf: u128,
+    new_liquidity_asset_mv_sf: u128,
+    min_net_value_sf: u128,
+) -> Result<(), RepayRiskRejection> {
+    if remaining_borrow_borrowed_amount_sf > 0
+        && (new_liquidity_asset_mv_sf == 0 || new_liquidity_asset_mv_sf < min_net_value_sf)
+    {
+        return Err(RepayRiskRejection::NetValueRemainingTooSmall);
+    }
+    if total_deposited_sf > 0 {
+        let new_ltv = fixed_ratio_bits(new_total_bf_debt_sf, total_deposited_sf).map_err(
+            |error| match error {
+                RatioError::DivisionByZero => RepayRiskRejection::DivisionByZero,
+                RatioError::Overflow => RepayRiskRejection::Overflow,
+            },
+        )?;
+        let old_ltv =
+            fixed_ratio_bits(previous_total_bf_debt_sf, total_deposited_sf).map_err(|error| {
+                match error {
+                    RatioError::DivisionByZero => RepayRiskRejection::DivisionByZero,
+                    RatioError::Overflow => RepayRiskRejection::Overflow,
+                }
+            })?;
+        if new_ltv > old_ltv {
+            return Err(RepayRiskRejection::WorseLtvBlocked);
+        }
+    }
+    Ok(())
+}

@@ -49,8 +49,8 @@ use uniclaviger_data::position::{
     PositionTaskResult as SharedTaskResult, ScanEvidence,
 };
 use uniclaviger_data::position::{
-    PositionError, PositionMode, PositionPlan, PositionRequest, PositionSnapshot, PositionStatus,
-    PositionTaskResult, PreviewRecord, PreviewState,
+    PlannedPosition, PositionError, PositionMode, PositionPlan, PositionPlanUsage, PositionRequest,
+    PositionSnapshot, PositionStatus, PositionTaskResult, PreviewRecord, PreviewState,
 };
 use uniclaviger_data::shapes::{AccountId, RequestId, Revision, Scope, Timestamp, WalletAddress};
 use uniclaviger_data::shapes::{Network, Slot};
@@ -260,12 +260,16 @@ impl PositionPlannerPort for ScriptedPlanner {
     ) -> PositionTaskResult<uniclaviger_data::oracle::OracleDecodeAnswer> {
         scripted_decode_scope_prices(task, input)
     }
-    fn plan_position(
+    fn plan_position_input(
         &mut self,
         _task: TaskDescriptor,
-        _input: (PositionRequest, PositionSnapshot),
-    ) -> PositionTaskResult<PositionPlan> {
-        PositionTaskResult::Completed(self.plan.clone())
+        input: PositionPlanningInput,
+    ) -> PositionTaskResult<PlannedPosition> {
+        let usage = match input.oracle() {
+            OraclePlanEvidence::NoExternalDecode => PositionPlanUsage::ExecuteAllowed,
+            OraclePlanEvidence::DecodeScopePrices(_) => PositionPlanUsage::SimulationOnly,
+        };
+        PositionTaskResult::Completed(planned_repay(self.plan.clone(), usage))
     }
 
     fn read_position_snapshot(

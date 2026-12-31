@@ -12,6 +12,8 @@ mod fixed;
 mod layout;
 #[path = "../src/observed.rs"]
 mod observed;
+#[path = "../../../components/write-transaction/src/position_policy.rs"]
+mod position_policy;
 #[path = "../src/position_repay.rs"]
 mod position_repay;
 #[path = "../src/rpc.rs"]
@@ -24,13 +26,12 @@ use std::str::FromStr;
 use base64::Engine;
 use solana_pubkey::Pubkey;
 use uniclaviger_data::contracts::StopReason;
-use uniclaviger_data::position::PositionError;
-use uniclaviger_data::shapes::{AccountId, ChainAccount, Slot, WalletAddress};
+use uniclaviger_data::position::{PositionAction, PositionError, PositionMode, PositionRequest};
+use uniclaviger_data::shapes::{AccountId, ChainAccount, Network, Scope, Slot, WalletAddress};
 use uniclaviger_data::write::{InstructionKind, WriteErrorCode};
 
 use collateral::position_risk::{
     ChainClock, OracleConfidence, OracleKind, OracleObservation, OracleQuote, RiskError,
-    check_post_repay_invariants,
 };
 use collateral::refresh::{refresh_position, validate_instruction_sequence};
 use collateral::snapshot::{PositionVerifyRequest, VerifiedPosition, verify_position};
@@ -510,6 +511,40 @@ fn expected_error(label: &str) -> PositionError {
     }
 }
 
+fn admit_plan(
+    plan: position_repay::RepayPlan,
+    fixture: &Json,
+    vector: &Json,
+    target_reserve: &str,
+) -> Result<position_repay::RepayPlan, PositionError> {
+    let roles = fixture.get("roles");
+    let wallet = WalletAddress::parse(roles.get("wallet").as_str()).unwrap();
+    let cap = vector.get("cap").as_u64();
+    let action = PositionAction::repay(cap)
+        .map_err(|_| PositionError::from_write(WriteErrorCode::InvalidAmount))?;
+    let request = PositionRequest::new(
+        Scope::new("default", Network::MainnetBeta),
+        Some(wallet),
+        AccountId::new(roles.get("market").as_str()),
+        Some(AccountId::new(roles.get("obligation").as_str())),
+        AccountId::new(target_reserve),
+        action,
+        PositionMode::Simulate,
+    )
+    .map_err(|_| PositionError::from_write(WriteErrorCode::ContractViolation))?;
+    let mut session = position_policy::RepaySession::new();
+    let outcome = session.advance(position_policy::RepayInput::Start(
+        position_policy::RepayStart {
+            request,
+            facts: plan.admission,
+        },
+    ));
+    match outcome.error() {
+        None => Ok(plan),
+        Some(error) => Err(error),
+    }
+}
+
 fn run_case(fixture: &Json, vector: &Json) -> Result<position_repay::RepayPlan, PositionError> {
     let mut accounts = base_accounts(fixture);
     apply_patches(&mut accounts, vector);
@@ -536,7 +571,10 @@ fn run_case(fixture: &Json, vector: &Json) -> Result<position_repay::RepayPlan, 
     };
     let cap = vector.get("cap").as_u64();
     let mut source = ScriptedAccounts::new(accounts, &[]);
-    plan_repay(&mut source, &verified, cap, &observations)
+    match plan_repay(&mut source, &verified, cap, &observations) {
+        Ok(plan) => admit_plan(plan, fixture, vector, &target_reserve),
+        Err(error) => Err(error),
+    }
 }
 
 // ------------------------- negative cases first -------------------------
@@ -571,7 +609,7 @@ fn t15_repay_rejects_before_accept_evidence() {
     for vector in post_vectors {
         let id = vector.get("id").as_str();
         let expected = vector.get("expected").as_str();
-        let result = check_post_repay_invariants(
+        let result = position_policy::check_post_repay_invariants(
             vector.get("previous_total_bf_debt_sf").as_u128(),
             vector.get("new_total_bf_debt_sf").as_u128(),
             vector.get("total_deposited_sf").as_u128(),
@@ -584,8 +622,10 @@ fn t15_repay_rejects_before_accept_evidence() {
         } else {
             let error = result.expect_err("expected invariant rejection");
             let actual = match error {
-                RiskError::WorseLtvBlocked => "WorseLtvBlocked",
-                RiskError::NetValueRemainingTooSmall => "NetValueRemainingTooSmall",
+                position_policy::RepayRiskRejection::WorseLtvBlocked => "WorseLtvBlocked",
+                position_policy::RepayRiskRejection::NetValueRemainingTooSmall => {
+                    "NetValueRemainingTooSmall"
+                }
                 other => panic!("{id}: unhandled risk error {other:?}"),
             };
             assert_eq!(actual, expected, "{id}: wrong post-repay invariant code");
