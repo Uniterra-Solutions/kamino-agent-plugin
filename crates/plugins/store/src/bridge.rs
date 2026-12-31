@@ -17,7 +17,7 @@ use uniclaviger_data::bridge::{
     BRIDGE_TRANSFER_NAMESPACE, BRIDGE_TRANSFER_SCHEMA_VERSION, BridgeDigest, BridgePreviewRecord,
     BridgePreviewReference, BridgePreviewState, BridgeStepRecord, BridgeStepState,
     BridgeTransactionIdentity, BridgeTransferId, BridgeTransferRecord, BridgeTransferStatus,
-    BridgeWriteStep, LastKnownFact, MessageId,
+    BridgeWriteStep, LastKnownFact,
 };
 use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::shapes::{Revision, SafeError, SafeErrorCode, Timestamp};
@@ -1469,12 +1469,7 @@ fn validate_preview_binds_record(
                 }
             }
         }
-        BridgeWriteStep::Receive => {
-            let recorded = effective_message_id(record).ok_or_else(invalid)?;
-            if preview.message_id() != Some(recorded) {
-                return Err(invalid());
-            }
-        }
+        BridgeWriteStep::Receive => {}
     }
     Ok(())
 }
@@ -1508,15 +1503,6 @@ pub(crate) fn judge_preview_claim_record(
     }
     validate_preview_binds_record(record, step, preview)
         .map_err(|_| PreviewClaimRecordFault::PointerMismatch)
-}
-
-fn effective_message_id(record: &BridgeTransferRecord) -> Option<MessageId> {
-    record
-        .last_known()
-        .iter()
-        .find(|fact| fact.key() == "attestedMessageId")
-        .and_then(|fact| MessageId::parse_hex(fact.value()).ok())
-        .or_else(|| record.message_id())
 }
 
 fn step_record_of(record: &BridgeTransferRecord, step: BridgeWriteStep) -> &BridgeStepRecord {

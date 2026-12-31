@@ -58,9 +58,12 @@ pub use policy::{
 };
 pub use status::{
     BridgeAttestationSession, BridgeResumeAction, BridgeResumePlan, EvidenceExpectation,
-    ObservedMessageEvidence, ResolveEvidenceInput, ResolveEvidenceOutcome, ResolveEvidenceTask,
+    ObservedDestinationEvidence, ObservedMessageEvidence, ObservedProofEvidence,
+    ObservedSourceEvidence, ProofEvidenceState, ProofQueryRequest, RecordTransition,
+    ResolveEvidenceInput, ResolveEvidenceOutcome, ResolveEvidenceTask, ResolvedEvidence,
     ResolvedMessageEvidence, ResolvedRecordEvidence, SelectMessageInput, SelectMessageOutcome,
-    SelectMessageTask, bridge_attestation_flow, resolve_evidence_flow, select_message_flow,
+    SelectMessageTask, SourceEvidenceState, StatusResolution, bridge_attestation_flow,
+    resolve_evidence_flow, select_message_flow,
 };
 pub use task::{
     ApproveGateTask, ApproveInput, ApproveOutcome, ApproveTask, BridgeTaskRequirement,

@@ -1399,3 +1399,86 @@ fn select_message_operation_owns_candidate_selection_and_host_does_not_guess() {
         );
     }
 }
+
+#[test]
+fn resolve_evidence_operation_owns_source_status_evidence_and_removes_duplicate_paths() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let status = std::fs::read_to_string(
+        manifest_dir.join("../../components/bridge-transfer/src/status.rs"),
+    )
+    .unwrap();
+    for required in [
+        "pub resolve_evidence_flow {",
+        "terminal {\n            Matched, PendingVerification, Conflicting,\n            IdentityMismatch, InvalidAttestation\n        }",
+        "pub enum ResolveEvidenceOutcome {",
+        "PendingVerification(ResolvedEvidence)",
+        "Conflicting(ResolvedEvidence)",
+        "pub enum ResolvedEvidence {",
+        "Status(StatusResolution)",
+        "pub struct ObservedSourceEvidence<'a>",
+        "pub struct ObservedProofEvidence<'a>",
+        "pub struct StatusResolution {",
+        "fn judge_status(",
+        "fn judge_record_evidence(",
+        "fn judge_observed_evidence(",
+        "fn effective_message_id(",
+        "fn rebuild_with_confirmed_approve(",
+        "fn rebuild_with_confirmed_burn(",
+        "fn rebuild_status_only(",
+        "fn rebuild_with_confirmed_receive(",
+        "fn record_with_attested_message_fact(",
+        "fn chain_tx_from_last_known(",
+        "\"destinationConsumed\"",
+        "\"destinationCreditEvidence\"",
+    ] {
+        assert!(
+            status.contains(required),
+            "bridge-transfer ResolveEvidence must own source/status evidence: {required:?}"
+        );
+    }
+    let read = std::fs::read_to_string(manifest_dir.join("src/host/bridge_read.rs")).unwrap();
+    for required in [
+        "ResolveEvidenceInput::Status {",
+        "ResolveEvidenceTask::new(",
+        "fn read_status_report(",
+        "apply_status_transitions(",
+        "fn proof_evidence_state(",
+    ] {
+        assert!(
+            read.contains(required),
+            "Host bridge_read must route status evidence through ResolveEvidence: {required:?}"
+        );
+    }
+    for removed in [
+        "fn build_status_report(",
+        "fn rebuild_with_confirmed_approve(",
+        "fn rebuild_with_confirmed_burn(",
+        "fn rebuild_status_only(",
+        "fn rebuild_with_confirmed_receive(",
+        "fn attestation_status_from_outcome(",
+        "fn chain_tx_from_last_known(",
+        "fn source_observation_state(",
+        "record_with_attested_message_fact(",
+        "destinationConsumed",
+        "destinationCreditEvidence",
+        "destinationThirdPartyTx",
+    ] {
+        assert!(
+            !read.contains(removed),
+            "Host bridge_read must not retain duplicate source/status evidence path: {removed:?}"
+        );
+    }
+    let bridge = std::fs::read_to_string(manifest_dir.join("src/host/bridge.rs")).unwrap();
+    assert!(
+        !bridge.contains("fn record_with_attested_message_fact("),
+        "Host bridge.rs must not retain the record rebuild helper"
+    );
+    let store =
+        std::fs::read_to_string(manifest_dir.join("../../plugins/store/src/bridge.rs")).unwrap();
+    for removed in ["fn effective_message_id(", "\"attestedMessageId\""] {
+        assert!(
+            !store.contains(removed),
+            "store bridge.rs must not derive effective message identity itself: {removed:?}"
+        );
+    }
+}
