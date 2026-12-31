@@ -45,16 +45,15 @@ use uniclaviger_store::{
 };
 use uniclaviger_terminal::{BridgeCommandInput, BridgeTransferLookup, ParsedBridgeCommand};
 use uniclaviger_tx_submit::{
-    Commitment, QuoteFeeOutcome, QuoteRentOutcome, QuoteRentRequest, QuoteRentTask, SendOutcome,
+    Commitment, QuoteRentOutcome, QuoteRentRequest, QuoteRentTask, SendOutcome,
     SignatureStatus, SignatureStatuses, TxSubmitConfig, TxSubmitTask,
 };
 
 use super::{
-    BridgeDependencies, BridgeRunConfig, EvmOutcomeInfo, EvmResultOutcome, IrisAttestationQuery,
-    ReportParts, RuntimeNow, bridge_error, evm_error, from_safe_result, iris_fee_facts,
-    iris_unavailable_attestation, legacy_record_cleanup_permission, parts_from_record,
-    query_iris_attestation_with_wait, record_with_attested_message_fact, retry_evm_outcome,
-    retry_solana_outcome, seal_report, tx_error,
+    BridgeDependencies, EvmResultOutcome, IrisAttestationQuery, ReportParts, RuntimeNow,
+    bridge_error, evm_error, from_safe_result, iris_fee_facts, iris_unavailable_attestation,
+    legacy_record_cleanup_permission, parts_from_record, query_iris_attestation_with_wait,
+    record_with_attested_message_fact, retry_evm, retry_solana, seal_report, tx_error,
 };
 
 pub(crate) const USDC_MINT: &str = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
@@ -195,24 +194,6 @@ fn evm_outcome<O: EvmResultOutcome>(
         .map_err(|error| evm_error(error, stage))
 }
 
-pub(crate) fn retry_evm<O: EvmOutcomeInfo>(
-    deps: &BridgeDependencies<'_>,
-    mut call: impl FnMut() -> O,
-) -> O {
-    let mut attempt = 0usize;
-    loop {
-        let outcome = call();
-        if !retry_evm_outcome(outcome.evm_result_class()).retries()
-            || attempt + 1 >= deps.config.retry_policy.max_attempts()
-        {
-            return outcome;
-        }
-        attempt += 1;
-        deps.sleeper
-            .sleep(retry_delay(&deps.config, attempt.saturating_sub(1)));
-    }
-}
-
 /// Read one pending EVM account nonce for the transaction configured in the
 /// same simulation round through the Host retry table. Callers configure the
 /// returned nonce unchanged into exactly one transaction.
@@ -224,51 +205,6 @@ pub(crate) fn read_evm_transaction_nonce(
     retry_evm(deps, || task.run(owner))
 }
 
-pub(crate) trait SolanaOutcomeClass {
-    fn result_class(&self) -> uniclaviger_tx_submit::TxSubmitResultClass;
-}
-
-impl<T> SolanaOutcomeClass for uniclaviger_tx_submit::TxSubmitOutcome<T> {
-    fn result_class(&self) -> uniclaviger_tx_submit::TxSubmitResultClass {
-        self.result_class
-    }
-}
-
-impl SolanaOutcomeClass for uniclaviger_tx_submit::ReadBlockhashOutcome {
-    fn result_class(&self) -> uniclaviger_tx_submit::TxSubmitResultClass {
-        self.result_class
-    }
-}
-
-impl SolanaOutcomeClass for QuoteFeeOutcome {
-    fn result_class(&self) -> uniclaviger_tx_submit::TxSubmitResultClass {
-        self.result_class
-    }
-}
-
-impl SolanaOutcomeClass for QuoteRentOutcome {
-    fn result_class(&self) -> uniclaviger_tx_submit::TxSubmitResultClass {
-        self.result_class
-    }
-}
-
-pub(crate) fn retry_solana<O: SolanaOutcomeClass>(
-    deps: &BridgeDependencies<'_>,
-    mut call: impl FnMut() -> O,
-) -> O {
-    let mut attempt = 0usize;
-    loop {
-        let outcome = call();
-        if !retry_solana_outcome(outcome.result_class()).retries()
-            || attempt + 1 >= deps.config.retry_policy.max_attempts()
-        {
-            return outcome;
-        }
-        attempt += 1;
-        deps.sleeper
-            .sleep(retry_delay(&deps.config, attempt.saturating_sub(1)));
-    }
-}
 
 pub(crate) fn read_solana_account(
     deps: &BridgeDependencies<'_>,
@@ -393,16 +329,6 @@ pub(crate) fn recipient_from_input(
 
 pub(crate) fn native_usdc_asset(chain: BridgeChain) -> NativeUsdcAsset {
     CctpProtocolTask::new().native_usdc(chain)
-}
-
-pub(crate) fn retry_delay(config: &BridgeRunConfig, attempt: usize) -> std::time::Duration {
-    let shift = u32::try_from(attempt.min(31)).unwrap_or(31);
-    config
-        .retry_policy
-        .initial_backoff()
-        .checked_mul(1u32.checked_shl(shift).unwrap_or(u32::MAX))
-        .unwrap_or_else(|| config.retry_policy.max_backoff())
-        .min(config.retry_policy.max_backoff())
 }
 
 pub(crate) fn evm_native_fee(
@@ -552,7 +478,7 @@ pub(crate) fn quote_for_request(
             "use one of the four approved bidirectional native USDC routes",
         ));
     }
-    let (fee_bps, fast_allowance, _retry_after) = iris_fee_facts(deps, route, mode);
+    let (fee_bps, fast_allowance) = iris_fee_facts(deps, route, mode);
     let cctp = CctpQuoteTask::new().quote(&CctpQuoteInput { amount, fee_bps });
     let fast_allowance_base_units = match fast_allowance {
         Fact::Known(value) => Fact::Known(value.base_units()),
