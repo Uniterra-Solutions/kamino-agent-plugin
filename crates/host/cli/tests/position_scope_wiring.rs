@@ -27,8 +27,7 @@ use position_support::*;
 use serde_json::{Value, json};
 use uniclaviger_component_task_contract::contracts::{
     DecodeScopePricesTask as DecodeScopeContract, DescribePricesTask as DescribeContract,
-    PositionPlannerTask, PreviewStoreTask, ReadPositionSnapshotTask,
-    SimulatePositionTransactionTask, TaskContract, TaskKind,
+    PositionPlannerTask, PreviewStoreTask, ReadPositionSnapshotTask, TaskContract, TaskKind,
 };
 use uniclaviger_data::contracts::OutputMode;
 use uniclaviger_data::oracle::{OracleDecodeAnswer, OraclePlanEvidence, PriceDemand};
@@ -1713,7 +1712,7 @@ fn each_formal_adapter_boundary_checks_its_exact_task_descriptor() {
     }
     assert_contract_failure(
         adapter.simulation_post_accounts(
-            wrong,
+            TaskKind::PreviewStore,
             bundle.planned.plan(),
             &bundle.snapshot,
             bundle.snapshot.selection_review_slot(),
@@ -1749,7 +1748,7 @@ fn each_formal_adapter_boundary_checks_its_exact_task_descriptor() {
     };
     assert_eq!(planned.usage(), PositionPlanUsage::SimulationOnly);
     match adapter.simulation_post_accounts(
-        SimulatePositionTransactionTask::descriptor(),
+        TaskKind::SimulatePositionTransaction,
         bundle.planned.plan(),
         &bundle.snapshot,
         bundle.snapshot.selection_review_slot(),
@@ -1784,7 +1783,7 @@ fn each_formal_adapter_boundary_checks_its_exact_task_descriptor() {
         .expect("simulation receipt");
     assert_contract_failure(
         adapter.validate_simulation(
-            wrong,
+            TaskKind::PreviewStore,
             bundle.planned.plan(),
             &bundle.snapshot,
             bundle.snapshot.selection_review_slot(),

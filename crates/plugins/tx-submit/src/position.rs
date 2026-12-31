@@ -9,15 +9,17 @@
 
 use uniclaviger_data::position::{
     MAX_NETWORK_FEE_LAMPORTS, MAX_RENT_LAMPORTS, PositionAccountSnapshot, PositionError,
-    PositionFailure, PositionStatus, PositionTaskResult, SimulatedAccountDiff, SimulationReceipt,
+    PositionFailure, PositionStatus, PositionTaskResult, SimulationReceipt,
 };
 use uniclaviger_data::shapes::{Network, Slot, WalletAddress};
-use uniclaviger_data::write::{MessageDigest, SignatureBytes, SignedTransaction, UnsignedMessage};
+use uniclaviger_data::write::{
+    MessageDigest, SignatureBytes, SignedTransaction, SimulationOutcome, UnsignedMessage,
+};
 
 use crate::rpc;
 use crate::task::{
     QuoteFeeOutcome, QuoteFeeRequest, QuoteRentOutcome, QuoteRentRequest, ReadBlockhashOutcome,
-    TxSubmitOutcome,
+    SimulateOutcome, SimulateRequest, TxSubmitOutcome, simulate_flow,
 };
 use crate::{
     Blockhash, SendOutcome, SignatureStatus, SignatureStatuses, SolanaRpcTransport, TxSubmitConfig,
@@ -66,13 +68,6 @@ fn position_error(error: TxSubmitError) -> PositionError {
 
 fn position_failure(error: TxSubmitError) -> PositionFailure {
     PositionFailure::new(position_error(error))
-}
-
-fn position_outcome<T>(outcome: TxSubmitOutcome<T>) -> PositionTaskResult<T> {
-    match outcome.into_result() {
-        Ok(value) => PositionTaskResult::Completed(value),
-        Err(error) => PositionTaskResult::Failed(position_failure(error)),
-    }
 }
 
 impl ReadBlockhashOutcome {
@@ -151,6 +146,69 @@ impl QuoteRentOutcome {
     }
 }
 
+impl SimulateRequest {
+    /// Generic simulation request: compiled message plus its digest, no
+    /// required post accounts and no explicit context floor (bridge path).
+    pub fn new(message: UnsignedMessage, message_digest: MessageDigest) -> Self {
+        Self {
+            message,
+            message_digest,
+            before_accounts: Vec::new(),
+            min_context_slot: None,
+        }
+    }
+
+    /// Position simulation request carrying the compiled message, its bound
+    /// digest, the before snapshots for required post accounts and the explicit
+    /// context floor (when supplied, a response below the floor is
+    /// ContextTooOld and explicit post account closures are preserved).
+    pub fn position(
+        message: UnsignedMessage,
+        message_digest: MessageDigest,
+        before_accounts: Vec<PositionAccountSnapshot>,
+        min_context_slot: Option<Slot>,
+    ) -> Self {
+        Self {
+            message,
+            message_digest,
+            before_accounts,
+            min_context_slot,
+        }
+    }
+}
+
+impl SimulateOutcome {
+    /// Convert one typed Simulate answer into the position-shaped result using
+    /// the operation's own unchanged failure classification. A passed Receipt
+    /// returns its bound receipt; ProgramRejected returns the unchanged write
+    /// error code; every chain/context failure uses the unchanged position map.
+    pub fn into_position_result(self) -> PositionTaskResult<SimulationReceipt> {
+        match self.terminal {
+            simulate_flow::State::Receipt => match self.receipt {
+                Some(receipt) => PositionTaskResult::Completed(receipt),
+                None => {
+                    PositionTaskResult::Failed(position_failure(TxSubmitError::MalformedResponse))
+                }
+            },
+            simulate_flow::State::ProgramRejected => match self.simulation {
+                Some(SimulationOutcome::Failed { error, .. }) => PositionTaskResult::Failed(
+                    PositionFailure::new(PositionError::from_write(error)),
+                ),
+                _ => PositionTaskResult::Failed(position_failure(TxSubmitError::MalformedResponse)),
+            },
+            simulate_flow::State::ContextTooOld | simulate_flow::State::ChainFailed => {
+                match self.error {
+                    Some(error) => PositionTaskResult::Failed(position_failure(error)),
+                    None => PositionTaskResult::Failed(position_failure(
+                        TxSubmitError::MalformedResponse,
+                    )),
+                }
+            }
+            _ => PositionTaskResult::Failed(position_failure(TxSubmitError::MalformedResponse)),
+        }
+    }
+}
+
 struct FrozenSubmission {
     signed: SignedTransaction,
     resends: u8,
@@ -211,172 +269,6 @@ impl<'a> PositionRpcTask<'a> {
 
     pub fn get_block_height(&self) -> TxSubmitOutcome<u64> {
         TxSubmitTask::new(self.transport, self.config).get_block_height()
-    }
-
-    /// Simulate the complete unsigned transaction envelope with a 1-signature
-    /// zero placeholder prefix, request every required post account, verify the
-    /// explicit context/err/account fields and return a bound receipt.
-    pub fn simulate_position_transaction(
-        &self,
-        message: &UnsignedMessage,
-        message_digest: MessageDigest,
-        before_accounts: &[PositionAccountSnapshot],
-    ) -> TxSubmitOutcome<SimulationReceipt> {
-        let transport = self.transport;
-        let config = self.config;
-        let commitment = config.commitment();
-        let addresses: Vec<uniclaviger_data::shapes::AccountId> = before_accounts
-            .iter()
-            .map(|account| account.address().clone())
-            .collect();
-        let request_addresses = addresses.clone();
-        let before = before_accounts.to_vec();
-        let message_for_request = message.clone();
-        let message_for_receipt = message.clone();
-        rpc::call(
-            transport,
-            config,
-            move || {
-                Ok((
-                    "simulateTransaction",
-                    rpc::simulate_params(&message_for_request, commitment, &request_addresses)?,
-                ))
-            },
-            move |root| {
-                let parsed = rpc::parse_simulation_detailed(root, &addresses)?;
-                let mut diffs = Vec::with_capacity(parsed.post_accounts.len());
-                for (snapshot, after) in before.iter().zip(parsed.post_accounts.iter()) {
-                    diffs.push(
-                        SimulatedAccountDiff::new(
-                            snapshot.address().clone(),
-                            after
-                                .owner
-                                .clone()
-                                .ok_or(TxSubmitError::MalformedResponse)?,
-                            snapshot.lamports(),
-                            after.lamports,
-                            snapshot.data().to_vec(),
-                            after.data.clone(),
-                        )
-                        .map_err(|_| TxSubmitError::MalformedResponse)?,
-                    );
-                }
-                SimulationReceipt::new(
-                    message_for_receipt,
-                    message_digest,
-                    parsed.context_slot,
-                    parsed.outcome,
-                    diffs,
-                )
-                .map_err(|_| TxSubmitError::MalformedResponse)
-            },
-        )
-    }
-
-    /// Simulate with an explicit minimum context slot. The response must be
-    /// at or above the floor. Post accounts may include explicit closures
-    /// (`null` entries) so lifecycle evidence is preserved.
-    pub fn simulate_position_transaction_at(
-        &self,
-        message: &UnsignedMessage,
-        message_digest: MessageDigest,
-        before_accounts: &[PositionAccountSnapshot],
-        min_context_slot: Slot,
-    ) -> PositionTaskResult<SimulationReceipt> {
-        if min_context_slot.get() == 0 {
-            return PositionTaskResult::Failed(position_failure(TxSubmitError::InvalidRequest));
-        }
-        let transport = self.transport;
-        let config = self.config;
-        let commitment = config.commitment();
-        let addresses: Vec<uniclaviger_data::shapes::AccountId> = before_accounts
-            .iter()
-            .map(|account| account.address().clone())
-            .collect();
-        let request_addresses = addresses.clone();
-        let before = before_accounts.to_vec();
-        let message_for_request = message.clone();
-        let message_for_receipt = message.clone();
-        let outcome = rpc::call(
-            transport,
-            config,
-            move || {
-                Ok((
-                    "simulateTransaction",
-                    rpc::simulate_params_with_floor(
-                        &message_for_request,
-                        commitment,
-                        &request_addresses,
-                        Some(min_context_slot),
-                    )?,
-                ))
-            },
-            move |root| {
-                let parsed = rpc::parse_simulation_detailed_with_closed(root, &addresses)?;
-                if parsed.context_slot.get() < min_context_slot.get() {
-                    return Err(TxSubmitError::MalformedResponse);
-                }
-                let mut diffs = Vec::with_capacity(parsed.post_accounts.len());
-                for (snapshot, after) in before.iter().zip(parsed.post_accounts.iter()) {
-                    let owner = if after.closed {
-                        snapshot.owner().clone()
-                    } else {
-                        after
-                            .owner
-                            .clone()
-                            .ok_or(TxSubmitError::MalformedResponse)?
-                    };
-                    diffs.push(
-                        SimulatedAccountDiff::new(
-                            snapshot.address().clone(),
-                            owner,
-                            snapshot.lamports(),
-                            if after.closed { 0 } else { after.lamports },
-                            snapshot.data().to_vec(),
-                            if after.closed {
-                                Vec::new()
-                            } else {
-                                after.data.clone()
-                            },
-                        )
-                        .map_err(|_| TxSubmitError::MalformedResponse)?,
-                    );
-                }
-                SimulationReceipt::new(
-                    message_for_receipt,
-                    message_digest,
-                    parsed.context_slot,
-                    parsed.outcome,
-                    diffs,
-                )
-                .map_err(|_| TxSubmitError::MalformedResponse)
-            },
-        );
-        position_outcome(outcome)
-    }
-
-    /// Simulate after deriving the newest floor across the snapshot batch slot,
-    /// optional selection re-review slot and compiled blockhash context.
-    pub fn simulate_position_transaction_with_context(
-        &self,
-        message: &UnsignedMessage,
-        message_digest: MessageDigest,
-        before_accounts: &[PositionAccountSnapshot],
-        batch_slot: Slot,
-        selection_review_slot: Option<Slot>,
-        blockhash_context_slot: Slot,
-    ) -> PositionTaskResult<SimulationReceipt> {
-        let floor = match PositionRpcTask::latest_context_floor(
-            batch_slot,
-            selection_review_slot,
-            blockhash_context_slot,
-        ) {
-            PositionTaskResult::Completed(floor) => floor,
-            PositionTaskResult::Failed(failure) => {
-                return PositionTaskResult::Failed(failure);
-            }
-        };
-        self.simulate_position_transaction_at(message, message_digest, before_accounts, floor)
     }
 
     pub fn send_frozen_transaction(

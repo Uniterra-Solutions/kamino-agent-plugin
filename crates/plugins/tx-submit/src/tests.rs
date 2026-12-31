@@ -18,10 +18,21 @@ use crate::task::TxSubmitResultClass;
 use crate::{
     CHECK_SIGNATURE_STATUS_TASK_KIND, Commitment, QuoteFeeRequest, QuoteFeeTask, QuoteRentRequest,
     QuoteRentTask, ReadBlockhashRequest, ReadBlockhashTask, RpcHttpRequest, RpcHttpResponse,
-    RpcTransportError, SIMULATE_TRANSACTION_TASK_KIND, SUBMIT_TRANSACTION_TASK_KIND, SendOutcome,
-    SignatureStatus, SolanaRpcTransport, TxSubmitConfig, TxSubmitError, TxSubmitTask,
-    quote_fee_flow, quote_rent_flow, read_blockhash_flow, tx_submit_flow,
+    RpcTransportError, SUBMIT_TRANSACTION_TASK_KIND, SendOutcome, SignatureStatus, SimulateRequest,
+    SimulateTask, SolanaRpcTransport, TxSubmitConfig, TxSubmitError, TxSubmitTask, quote_fee_flow,
+    quote_rent_flow, read_blockhash_flow, simulate_flow, tx_submit_flow,
 };
+
+fn simulate(
+    transport: &ScriptedTransport,
+    cfg: &TxSubmitConfig,
+    message: &UnsignedMessage,
+) -> crate::SimulateOutcome {
+    SimulateTask::new(transport, cfg).run(&SimulateRequest::new(
+        message.clone(),
+        MessageDigest::from_bytes([0x11; 32]),
+    ))
+}
 
 fn fixture(name: &str) -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -197,7 +208,7 @@ fn non_mainnet_is_rejected_with_zero_requests_for_every_method() {
                     min_context_slot: None,
                 })
                 .error,
-            task.simulate_transaction(&unsigned()).error,
+            simulate(&transport, &cfg, &unsigned()).error,
             task.send_transaction(&signed).error,
             task.resend_same_bytes(&signed).error,
             task.get_signature_statuses(&[signature]).error,
@@ -312,12 +323,19 @@ fn simulate_transaction_sends_unsigned_flags_and_classifies_passed_failed_logs()
         ],
     );
     let cfg = mainnet();
-    let task = TxSubmitTask::new(&transport, &cfg);
     let message = unsigned();
 
-    let passed = task.simulate_transaction(&message);
+    let passed = simulate(&transport, &cfg, &message);
+    assert_eq!(passed.terminal, simulate_flow::State::Receipt);
     assert_eq!(passed.result_class, TxSubmitResultClass::Complete);
-    assert_eq!(passed.result, Some(SimulationOutcome::passed(Some(12345))));
+    assert_eq!(
+        passed.simulation,
+        Some(SimulationOutcome::passed(Some(12345)))
+    );
+    assert_eq!(
+        passed.receipt.as_ref().expect("passed receipt").outcome(),
+        &SimulationOutcome::passed(Some(12345))
+    );
     let body = request_json(&transport.requests()[0]);
     assert_eq!(body["method"], "simulateTransaction");
     let mut envelope = vec![1u8];
@@ -336,34 +354,38 @@ fn simulate_transaction_sends_unsigned_flags_and_classifies_passed_failed_logs()
     assert_eq!(body["params"][1]["replaceRecentBlockhash"], false);
     assert_eq!(body["params"][1]["commitment"], "confirmed");
 
-    let too_large = task.simulate_transaction(&message);
+    let too_large = simulate(&transport, &cfg, &message);
+    assert_eq!(too_large.terminal, simulate_flow::State::ProgramRejected);
     assert_eq!(
-        too_large.result,
+        too_large.simulation,
         Some(SimulationOutcome::failed(
             WriteErrorCode::WithdrawWouldViolateHealth,
             Some(45000)
         ))
     );
-    let log_error = task.simulate_transaction(&message);
+    let log_error = simulate(&transport, &cfg, &message);
+    assert_eq!(log_error.terminal, simulate_flow::State::ProgramRejected);
     assert_eq!(
-        log_error.result,
+        log_error.simulation,
         Some(SimulationOutcome::failed(
             WriteErrorCode::InsufficientLiquidity,
             Some(21000)
         ))
     );
-    let generic = task.simulate_transaction(&message);
+    let generic = simulate(&transport, &cfg, &message);
+    assert_eq!(generic.terminal, simulate_flow::State::ProgramRejected);
     assert_eq!(
-        generic.result,
+        generic.simulation,
         Some(SimulationOutcome::failed(
             WriteErrorCode::SimulationFailed,
             None
         ))
     );
-    let malformed = task.simulate_transaction(&message);
+    let malformed = simulate(&transport, &cfg, &message);
+    assert_eq!(malformed.terminal, simulate_flow::State::ChainFailed);
     assert_eq!(malformed.result_class, TxSubmitResultClass::Malformed);
     assert_eq!(malformed.error, Some(TxSubmitError::MalformedResponse));
-    assert!(malformed.result.is_none());
+    assert!(malformed.receipt.is_none());
 }
 
 #[test]
@@ -398,8 +420,7 @@ fn simulate_envelope_derives_signature_count_from_legacy_and_v0_headers() {
     for (name, message_bytes, expected_count, raw_message) in cases {
         let message = UnsignedMessage::new(message_bytes).unwrap();
         let transport = ScriptedTransport::from_json_bodies(vec![rpc_ok.clone()]);
-        let task = TxSubmitTask::new(&transport, &cfg);
-        let outcome = task.simulate_transaction(&message).into_result().unwrap();
+        let outcome = simulate(&transport, &cfg, &message).into_result().unwrap();
         assert_eq!(outcome, SimulationOutcome::passed(Some(5)), "{name}");
         let body = request_json(&transport.requests()[0]);
         let payload = base64::engine::general_purpose::STANDARD
@@ -420,8 +441,8 @@ fn simulate_envelope_derives_signature_count_from_legacy_and_v0_headers() {
     oversized.resize(1_232, 0x11);
     let oversized = UnsignedMessage::new(oversized).unwrap();
     let transport = ScriptedTransport::from_json_bodies(vec![rpc_ok.clone()]);
-    let task = TxSubmitTask::new(&transport, &cfg);
-    let outcome = task.simulate_transaction(&oversized);
+    let outcome = simulate(&transport, &cfg, &oversized);
+    assert_eq!(outcome.terminal, simulate_flow::State::ChainFailed);
     assert_eq!(outcome.result_class, TxSubmitResultClass::Failed);
     assert_eq!(outcome.error, Some(TxSubmitError::InvalidRequest));
     assert!(transport.requests().is_empty());
@@ -430,8 +451,7 @@ fn simulate_envelope_derives_signature_count_from_legacy_and_v0_headers() {
     for invalid in [vec![0u8, 1, 2], vec![0x80u8], vec![0x81u8, 1, 2, 3]] {
         let message = UnsignedMessage::new(invalid).unwrap();
         let transport = ScriptedTransport::from_json_bodies(vec![rpc_ok.clone()]);
-        let task = TxSubmitTask::new(&transport, &cfg);
-        let outcome = task.simulate_transaction(&message);
+        let outcome = simulate(&transport, &cfg, &message);
         assert_eq!(outcome.error, Some(TxSubmitError::InvalidRequest));
         assert!(transport.requests().is_empty());
     }
@@ -452,10 +472,10 @@ fn simulate_detailed_captures_rpc_error_message_logs_and_units() {
         "id": 1
     });
     let transport = ScriptedTransport::from_json_bodies(vec![rpc_error]);
-    let task = TxSubmitTask::new(&transport, &cfg);
-    let detailed = task.simulate_transaction_detailed(&message);
+    let detailed = simulate(&transport, &cfg, &message);
+    assert_eq!(detailed.terminal, simulate_flow::State::ChainFailed);
     assert_eq!(
-        detailed.outcome.error,
+        detailed.error,
         Some(TxSubmitError::JsonRpcError { code: -32602 })
     );
     let diagnostic = detailed.diagnostic.expect("structured RPC diagnostic");
@@ -483,10 +503,10 @@ fn simulate_detailed_captures_rpc_error_message_logs_and_units() {
         }
     });
     let transport = ScriptedTransport::from_json_bodies(vec![program_error]);
-    let task = TxSubmitTask::new(&transport, &cfg);
-    let detailed = task.simulate_transaction_detailed(&message);
+    let detailed = simulate(&transport, &cfg, &message);
+    assert_eq!(detailed.terminal, simulate_flow::State::ProgramRejected);
     assert!(matches!(
-        detailed.outcome.result,
+        detailed.simulation,
         Some(SimulationOutcome::Failed { .. })
     ));
     let diagnostic = detailed.diagnostic.expect("structured program diagnostic");
@@ -524,9 +544,9 @@ fn simulation_classification_table_covers_r7_error_names() {
         body["result"]["value"]["logs"] = json!([format!("Program log: Error Code: {name}")]);
         let transport = ScriptedTransport::from_json_bodies(vec![body]);
         let cfg = mainnet();
-        let task = TxSubmitTask::new(&transport, &cfg);
-        let outcome = task.simulate_transaction(&unsigned());
-        let result = outcome.result.expect("simulation observation");
+        let outcome = simulate(&transport, &cfg, &unsigned());
+        assert_eq!(outcome.terminal, simulate_flow::State::ProgramRejected);
+        let result = outcome.simulation.expect("simulation observation");
         match result {
             SimulationOutcome::Failed {
                 error,
@@ -1106,9 +1126,68 @@ fn task_machine_and_error_mappings_are_consistent() {
         quote_rent_flow::State::Finalizing.step(quote_rent_flow::Event::ReachPreflightRejected),
         Some(quote_rent_flow::State::PreflightRejected)
     );
+    let simulate_spec = &simulate_flow::SPEC;
+    validate_machine(simulate_spec).unwrap();
+    assert!(
+        simulate_spec.open.is_empty(),
+        "simulate_flow must close open states with explicit reject cells"
+    );
+    for state in simulate_flow::State::ALL {
+        for event in simulate_flow::Event::ALL {
+            let declared = declared_target(simulate_spec, state.name(), event.name());
+            if !simulate_spec.terminal.contains(&state.name()) {
+                assert!(
+                    declared.is_some(),
+                    "missing explicit cell ({}, {})",
+                    state.name(),
+                    event.name()
+                );
+            }
+            assert_eq!(
+                state.step(*event).map(simulate_flow::State::name),
+                declared.and_then(declared_step),
+                "cell ({}, {}) disagrees with declaration",
+                state.name(),
+                event.name()
+            );
+            if simulate_spec.terminal.contains(&state.name()) {
+                assert_eq!(
+                    state.step(*event),
+                    None,
+                    "terminal state {} must not accept {}",
+                    state.name(),
+                    event.name()
+                );
+            }
+        }
+    }
     assert_eq!(
-        SIMULATE_TRANSACTION_TASK_KIND,
-        TaskKind::SimulateTransaction
+        simulate_flow::State::Accepted.step(simulate_flow::Event::Accept),
+        Some(simulate_flow::State::Dispatching)
+    );
+    assert_eq!(
+        simulate_flow::State::Decoding.step(simulate_flow::Event::DecodeContextTooOld),
+        Some(simulate_flow::State::Finalizing)
+    );
+    assert_eq!(
+        simulate_flow::State::Decoding.step(simulate_flow::Event::DecodeProgramRejected),
+        Some(simulate_flow::State::Finalizing)
+    );
+    assert_eq!(
+        simulate_flow::State::Finalizing.step(simulate_flow::Event::ReachReceipt),
+        Some(simulate_flow::State::Receipt)
+    );
+    assert_eq!(
+        simulate_flow::State::Finalizing.step(simulate_flow::Event::ReachContextTooOld),
+        Some(simulate_flow::State::ContextTooOld)
+    );
+    assert_eq!(
+        simulate_flow::State::Finalizing.step(simulate_flow::Event::ReachProgramRejected),
+        Some(simulate_flow::State::ProgramRejected)
+    );
+    assert_eq!(
+        simulate_flow::State::Finalizing.step(simulate_flow::Event::ReachChainFailed),
+        Some(simulate_flow::State::ChainFailed)
     );
     assert_eq!(SUBMIT_TRANSACTION_TASK_KIND, TaskKind::SubmitTransaction);
     assert_eq!(

@@ -289,7 +289,7 @@ impl PositionPlannerPort for ScriptedPlanner {
 
     fn simulation_post_accounts(
         &mut self,
-        _task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
+        _task: TaskKind,
         _plan: &PositionPlan,
         snapshot: &PositionSnapshot,
         _selection_review_slot: Option<uniclaviger_data::shapes::Slot>,
@@ -303,7 +303,7 @@ impl PositionPlannerPort for ScriptedPlanner {
 
     fn validate_simulation(
         &mut self,
-        _task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
+        _task: TaskKind,
         _plan: &PositionPlan,
         _snapshot: &PositionSnapshot,
         _selection_review_slot: Option<uniclaviger_data::shapes::Slot>,

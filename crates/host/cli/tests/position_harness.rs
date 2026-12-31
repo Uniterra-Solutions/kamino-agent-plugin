@@ -38,7 +38,8 @@ use uniclaviger_store::{LocalStore, StoreReadTask, StoreWriteTask};
 use uniclaviger_tx_submit::{
     Commitment, QuoteFeeRequest, QuoteFeeTask, QuoteRentRequest, QuoteRentTask,
     ReadBlockhashRequest, ReadBlockhashTask, RpcHttpRequest as TxRequest, SendOutcome,
-    SignatureStatus, SolanaRpcTransport, TxSubmitConfig, TxSubmitTask,
+    SignatureStatus, SimulateRequest, SimulateTask, SolanaRpcTransport, TxSubmitConfig,
+    TxSubmitTask,
 };
 
 use position_support::clock::deterministic_nonce;
@@ -1185,7 +1186,13 @@ fn scripted_rpc_fixture_drives_read_and_tx_transports_on_single_endpoint() {
 
     let (_, message_bytes, signed_bytes, _) = wire_fixture();
     let message = UnsignedMessage::new(message_bytes).unwrap();
-    let simulation = task.simulate_transaction(&message).into_result().unwrap();
+    let simulation = SimulateTask::new(&tx, &config)
+        .run(&SimulateRequest::new(
+            message.clone(),
+            MessageDigest::from_bytes([0x11; 32]),
+        ))
+        .into_result()
+        .unwrap();
     assert_eq!(simulation, SimulationOutcome::passed(Some(12_345)));
     let fee = QuoteFeeTask::new(&tx, &config)
         .run(&QuoteFeeRequest::new(message.clone(), None))

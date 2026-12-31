@@ -107,6 +107,15 @@ fn private_module_holds_no_public_declarations_and_no_sleep_or_retry_loop() {
         "ReadBlockhash is the sole blockhash entry; remove TxSubmitTask default context delegation"
     );
     for removed in [
+        "fn simulate_transaction(",
+        "fn simulate_transaction_detailed(",
+    ] {
+        assert!(
+            !lib.contains(removed),
+            "Simulate is the sole simulation entry; remove TxSubmitTask duplicate: {removed}"
+        );
+    }
+    for removed in [
         "fn get_fee_for_message(",
         "fn get_minimum_balance_for_rent_exemption(",
     ] {
@@ -122,6 +131,9 @@ fn private_module_holds_no_public_declarations_and_no_sleep_or_retry_loop() {
         "fn quote_position_fee(",
         "fn quote_position_fee_at(",
         "fn quote_position_rent(",
+        "fn simulate_position_transaction(",
+        "fn simulate_position_transaction_at(",
+        "fn simulate_position_transaction_with_context(",
     ] {
         assert!(
             !position.contains(removed),
@@ -152,6 +164,10 @@ fn private_module_holds_no_public_declarations_and_no_sleep_or_retry_loop() {
         "pub struct QuoteRentTask",
         "pub struct QuoteRentRequest",
         "pub struct QuoteRentOutcome",
+        "pub simulate_flow",
+        "pub struct SimulateTask",
+        "pub struct SimulateRequest",
+        "pub struct SimulateOutcome",
     ] {
         assert!(
             task.contains(required),
@@ -165,6 +181,11 @@ fn private_module_holds_no_public_declarations_and_no_sleep_or_retry_loop() {
     for removed in [
         "fee_for_message_params_with_floor",
         "fn parse_rent_exemption(",
+        "call_simulation",
+        "fn parse_simulation(",
+        "fn parse_simulation_detailed(",
+        "fn parse_simulation_detailed_with_closed(",
+        "fn simulate_params(",
     ] {
         assert!(
             !rpc.contains(removed),

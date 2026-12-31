@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 use base64::Engine as _;
 use serde_json::{Value, json};
-use uniclaviger_data::position::MAX_ACCOUNT_DATA_BYTES;
+use uniclaviger_data::position::{MAX_ACCOUNT_DATA_BYTES, SimulatedAccountDiff, SimulationReceipt};
 use uniclaviger_data::shapes::{AccountId, Network, Slot, WalletAddress};
 use uniclaviger_data::write::{
     MAX_TRANSACTION_BYTES, SignatureBytes, SignedTransaction, SimulationOutcome, UnsignedMessage,
@@ -18,8 +18,8 @@ use uniclaviger_data::write::{
 
 use crate::task::{
     QuoteFeeOutcome, QuoteFeeRequest, QuoteRentOutcome, QuoteRentRequest, ReadBlockhashOutcome,
-    SimulationDiagnostic, TxSubmitOutcome, TxSubmitResultClass, quote_fee_flow, quote_rent_flow,
-    read_blockhash_flow, tx_submit_flow,
+    SimulateOutcome, SimulateRequest, SimulationDiagnostic, TxSubmitOutcome, TxSubmitResultClass,
+    quote_fee_flow, quote_rent_flow, read_blockhash_flow, simulate_flow, tx_submit_flow,
 };
 use crate::{
     Blockhash, Commitment, FeeQuote, RentExemption, RpcHttpRequest, RpcHttpResponse,
@@ -61,6 +61,12 @@ fn quote_rent_step(
     state
         .step(event)
         .unwrap_or_else(|| panic!("quote_rent_flow has no cell from {state:?} on {event:?}"))
+}
+
+fn simulate_step(state: simulate_flow::State, event: simulate_flow::Event) -> simulate_flow::State {
+    state
+        .step(event)
+        .unwrap_or_else(|| panic!("simulate_flow has no cell from {state:?} on {event:?}"))
 }
 
 fn reach_event(class: TxSubmitResultClass) -> tx_submit_flow::Event {
@@ -535,6 +541,267 @@ pub(crate) fn quote_rent(
     }
 }
 
+fn finish_simulate_receipt(
+    finalizing: simulate_flow::State,
+    receipt: SimulationReceipt,
+    diagnostic: Option<SimulationDiagnostic>,
+) -> SimulateOutcome {
+    let terminal = simulate_step(finalizing, simulate_flow::Event::ReachReceipt);
+    debug_assert_eq!(terminal, simulate_flow::State::Receipt);
+    SimulateOutcome {
+        terminal,
+        result_class: TxSubmitResultClass::Complete,
+        simulation: Some(receipt.outcome().clone()),
+        receipt: Some(receipt),
+        error: None,
+        diagnostic,
+    }
+}
+
+fn finish_simulate_context_too_old(
+    finalizing: simulate_flow::State,
+    diagnostic: Option<SimulationDiagnostic>,
+) -> SimulateOutcome {
+    let terminal = simulate_step(finalizing, simulate_flow::Event::ReachContextTooOld);
+    debug_assert_eq!(terminal, simulate_flow::State::ContextTooOld);
+    SimulateOutcome {
+        terminal,
+        result_class: TxSubmitResultClass::Malformed,
+        receipt: None,
+        simulation: None,
+        error: Some(TxSubmitError::MalformedResponse),
+        diagnostic,
+    }
+}
+
+fn finish_simulate_program_rejected(
+    finalizing: simulate_flow::State,
+    error: WriteErrorCode,
+    units_consumed: Option<u64>,
+    diagnostic: Option<SimulationDiagnostic>,
+) -> SimulateOutcome {
+    let terminal = simulate_step(finalizing, simulate_flow::Event::ReachProgramRejected);
+    debug_assert_eq!(terminal, simulate_flow::State::ProgramRejected);
+    SimulateOutcome {
+        terminal,
+        result_class: TxSubmitResultClass::Complete,
+        receipt: None,
+        simulation: Some(SimulationOutcome::failed(error, units_consumed)),
+        error: None,
+        diagnostic,
+    }
+}
+
+fn finish_simulate_chain_failed(
+    finalizing: simulate_flow::State,
+    error: TxSubmitError,
+    diagnostic: Option<SimulationDiagnostic>,
+) -> SimulateOutcome {
+    let terminal = simulate_step(finalizing, simulate_flow::Event::ReachChainFailed);
+    debug_assert_eq!(terminal, simulate_flow::State::ChainFailed);
+    SimulateOutcome {
+        terminal,
+        result_class: class_for_error(error),
+        receipt: None,
+        simulation: None,
+        error: Some(error),
+        diagnostic,
+    }
+}
+
+fn simulate_http_failure(
+    response: &RpcHttpResponse,
+) -> Option<(simulate_flow::Event, TxSubmitError)> {
+    Some(match classify_http_failure(response.status)? {
+        HttpFailure::RateLimited => (
+            simulate_flow::Event::HttpRateLimited,
+            TxSubmitError::RateLimited,
+        ),
+        HttpFailure::ServerError => (
+            simulate_flow::Event::HttpServerFailed,
+            TxSubmitError::ServerError,
+        ),
+        HttpFailure::Refused(status) => (
+            simulate_flow::Event::HttpRefused,
+            TxSubmitError::HttpRejected { status },
+        ),
+    })
+}
+
+/// Execute the single Simulate operation through its declared state machine:
+/// one mainnet-only `simulateTransaction` exchange over the complete unsigned
+/// envelope with an explicit optional context floor and optional required post
+/// accounts. A passed simulation answers `Receipt`; a response below the floor
+/// answers `ContextTooOld`; a passed RPC envelope whose simulation `err` or
+/// logs failed answers `ProgramRejected` with the unchanged write error
+/// classification; every other refusal or chain failure answers `ChainFailed`.
+pub(crate) fn simulate(
+    transport: &dyn SolanaRpcTransport,
+    config: &TxSubmitConfig,
+    request: &SimulateRequest,
+) -> SimulateOutcome {
+    let mut state = simulate_flow::State::Accepted;
+    if config.network() != Network::MainnetBeta {
+        state = simulate_step(state, simulate_flow::Event::RejectUnsupported);
+        return finish_simulate_chain_failed(state, TxSubmitError::UnsupportedNetwork, None);
+    }
+    state = simulate_step(state, simulate_flow::Event::Accept);
+    if matches!(request.min_context_slot, Some(slot) if slot.get() == 0) {
+        state = simulate_step(state, simulate_flow::Event::Refuse);
+        return finish_simulate_chain_failed(state, TxSubmitError::InvalidRequest, None);
+    }
+    let addresses: Vec<AccountId> = request
+        .before_accounts
+        .iter()
+        .map(|account| account.address().clone())
+        .collect();
+    let params = match simulate_params_with_floor(
+        &request.message,
+        config.commitment(),
+        &addresses,
+        request.min_context_slot,
+    ) {
+        Ok(params) => params,
+        Err(error) => {
+            state = simulate_step(state, simulate_flow::Event::Refuse);
+            return finish_simulate_chain_failed(state, error, None);
+        }
+    };
+    let body = encode_request("simulateTransaction", params);
+    let http_request = RpcHttpRequest {
+        url: config.rpc_url().to_string(),
+        body,
+    };
+    match transport.post(&http_request) {
+        Err(RpcTransportError::Timeout) => {
+            state = simulate_step(state, simulate_flow::Event::TransportTimeout);
+            finish_simulate_chain_failed(state, TxSubmitError::Timeout, None)
+        }
+        Err(RpcTransportError::ConnectionFailed) => {
+            state = simulate_step(state, simulate_flow::Event::TransportFailed);
+            finish_simulate_chain_failed(state, TxSubmitError::ConnectionFailed, None)
+        }
+        Err(RpcTransportError::ConnectionReset) => {
+            state = simulate_step(state, simulate_flow::Event::TransportReset);
+            finish_simulate_chain_failed(state, TxSubmitError::ConnectionReset, None)
+        }
+        Ok(response) => {
+            state = simulate_step(state, simulate_flow::Event::Dispatch);
+            if let Some((event, error)) = simulate_http_failure(&response) {
+                state = simulate_step(state, event);
+                return finish_simulate_chain_failed(state, error, None);
+            }
+            state = simulate_step(state, simulate_flow::Event::Receive);
+            let root: Value = match serde_json::from_str(&response.body) {
+                Ok(root) => root,
+                Err(_) => {
+                    state = simulate_step(state, simulate_flow::Event::DecodeFailed);
+                    return finish_simulate_chain_failed(
+                        state,
+                        TxSubmitError::MalformedResponse,
+                        None,
+                    );
+                }
+            };
+            let diagnostic = extract_simulation_diagnostic(&root);
+            let parsed = match parse_simulation_detailed_inner(
+                &root,
+                &addresses,
+                request.min_context_slot.is_some(),
+            ) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    state = simulate_step(state, simulate_flow::Event::DecodeFailed);
+                    return finish_simulate_chain_failed(state, error, diagnostic);
+                }
+            };
+            if let Some(floor) = request.min_context_slot
+                && parsed.context_slot.get() < floor.get()
+            {
+                state = simulate_step(state, simulate_flow::Event::DecodeContextTooOld);
+                return finish_simulate_context_too_old(state, diagnostic);
+            }
+            let mut diffs = Vec::with_capacity(parsed.post_accounts.len());
+            for (snapshot, after) in request
+                .before_accounts
+                .iter()
+                .zip(parsed.post_accounts.iter())
+            {
+                let owner = if after.closed {
+                    snapshot.owner().clone()
+                } else {
+                    match after.owner.clone() {
+                        Some(owner) => owner,
+                        None => {
+                            state = simulate_step(state, simulate_flow::Event::DecodeFailed);
+                            return finish_simulate_chain_failed(
+                                state,
+                                TxSubmitError::MalformedResponse,
+                                diagnostic,
+                            );
+                        }
+                    }
+                };
+                let lamports_after = if after.closed { 0 } else { after.lamports };
+                let data_after = if after.closed {
+                    Vec::new()
+                } else {
+                    after.data.clone()
+                };
+                let diff = match SimulatedAccountDiff::new(
+                    snapshot.address().clone(),
+                    owner,
+                    snapshot.lamports(),
+                    lamports_after,
+                    snapshot.data().to_vec(),
+                    data_after,
+                ) {
+                    Ok(diff) => diff,
+                    Err(_) => {
+                        state = simulate_step(state, simulate_flow::Event::DecodeFailed);
+                        return finish_simulate_chain_failed(
+                            state,
+                            TxSubmitError::MalformedResponse,
+                            diagnostic,
+                        );
+                    }
+                };
+                diffs.push(diff);
+            }
+            match parsed.outcome {
+                SimulationOutcome::Failed {
+                    error,
+                    units_consumed,
+                } => {
+                    state = simulate_step(state, simulate_flow::Event::DecodeProgramRejected);
+                    finish_simulate_program_rejected(state, error, units_consumed, diagnostic)
+                }
+                SimulationOutcome::Passed { units_consumed } => {
+                    let receipt = match SimulationReceipt::new(
+                        request.message.clone(),
+                        request.message_digest,
+                        parsed.context_slot,
+                        SimulationOutcome::passed(units_consumed),
+                        diffs,
+                    ) {
+                        Ok(receipt) => receipt,
+                        Err(_) => {
+                            state = simulate_step(state, simulate_flow::Event::DecodeFailed);
+                            return finish_simulate_chain_failed(
+                                state,
+                                TxSubmitError::MalformedResponse,
+                                diagnostic,
+                            );
+                        }
+                    };
+                    state = simulate_step(state, simulate_flow::Event::DecodeOk);
+                    finish_simulate_receipt(state, receipt, diagnostic)
+                }
+            }
+        }
+    }
+}
+
 /// Execute one mainnet-only RPC call through the injected transport and state
 /// machine. The request builder only runs after the network check, so a
 /// non-mainnet configuration issues zero transport calls.
@@ -545,21 +812,6 @@ pub(crate) fn call<T>(
     parse: impl FnOnce(&Value) -> Result<T, TxSubmitError>,
 ) -> TxSubmitOutcome<T> {
     call_with_diagnostic(transport, config, build, parse, |_| None).0
-}
-
-/// Detailed simulate call: same transition table and result classes as
-/// `call`, additionally preserving the raw RPC error/log fields when present.
-pub(crate) fn call_simulation(
-    transport: &dyn SolanaRpcTransport,
-    config: &TxSubmitConfig,
-    build: impl FnOnce() -> Result<(&'static str, Value), TxSubmitError>,
-) -> (
-    TxSubmitOutcome<SimulationOutcome>,
-    Option<SimulationDiagnostic>,
-) {
-    call_with_diagnostic(transport, config, build, parse_simulation, |root| {
-        extract_simulation_diagnostic(root)
-    })
 }
 
 /// Send call preserving bounded raw RPC error code/message/data on the
@@ -842,14 +1094,6 @@ pub(crate) fn unsigned_transaction_bytes(
     Ok(bytes)
 }
 
-pub(crate) fn simulate_params(
-    message: &UnsignedMessage,
-    commitment: Commitment,
-    post_accounts: &[AccountId],
-) -> Result<Value, TxSubmitError> {
-    simulate_params_with_floor(message, commitment, post_accounts, None)
-}
-
 pub(crate) fn simulate_params_with_floor(
     message: &UnsignedMessage,
     commitment: Commitment,
@@ -1074,24 +1318,6 @@ fn extract_simulation_diagnostic(root: &Value) -> Option<SimulationDiagnostic> {
         logs,
         units_consumed,
     })
-}
-
-pub(crate) fn parse_simulation(root: &Value) -> Result<SimulationOutcome, TxSubmitError> {
-    parse_simulation_detailed(root, &[]).map(|parsed| parsed.outcome)
-}
-
-pub(crate) fn parse_simulation_detailed(
-    root: &Value,
-    expected_accounts: &[AccountId],
-) -> Result<ParsedSimulation, TxSubmitError> {
-    parse_simulation_detailed_inner(root, expected_accounts, false)
-}
-
-pub(crate) fn parse_simulation_detailed_with_closed(
-    root: &Value,
-    expected_accounts: &[AccountId],
-) -> Result<ParsedSimulation, TxSubmitError> {
-    parse_simulation_detailed_inner(root, expected_accounts, true)
 }
 
 fn parse_simulation_detailed_inner(

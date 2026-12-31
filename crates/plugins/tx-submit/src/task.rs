@@ -8,8 +8,9 @@
 //! empty success.
 
 use uniclaviger_data::contracts::ProcessResult;
+use uniclaviger_data::position::{PositionAccountSnapshot, SimulationReceipt};
 use uniclaviger_data::shapes::Slot;
-use uniclaviger_data::write::{SimulationOutcome, UnsignedMessage};
+use uniclaviger_data::write::{MessageDigest, SimulationOutcome, UnsignedMessage};
 use uniclaviger_kernel::machine;
 
 use crate::{
@@ -414,6 +415,96 @@ machine! {
     }
 }
 
+machine! {
+    /// Simulate operation: one mainnet simulateTransaction exchange for the
+    /// complete unsigned transaction envelope with an explicit optional
+    /// minimum context floor and optional required post accounts. A passed
+    /// simulation answers Receipt with the bound receipt and account diffs; a
+    /// response context below the floor answers ContextTooOld; a passed RPC
+    /// envelope whose simulation `err` or logs indicate failure answers
+    /// ProgramRejected with the unchanged write error classification; every
+    /// other refusal or chain failure answers ChainFailed with the unchanged
+    /// typed classification. Every other cell is an explicit reject returning
+    /// `None`.
+    pub simulate_flow {
+        initial: Accepted;
+        states { Accepted, Dispatching, Receiving, Decoding, Finalizing }
+        terminal { Receipt, ContextTooOld, ProgramRejected, ChainFailed }
+        events {
+            Accept, RejectUnsupported, Refuse, Dispatch, Receive, DecodeOk,
+            DecodeFailed, DecodeContextTooOld, DecodeProgramRejected,
+            HttpRateLimited, HttpServerFailed, HttpRefused, TransportTimeout,
+            TransportFailed, TransportReset, ReachReceipt, ReachContextTooOld,
+            ReachProgramRejected, ReachChainFailed
+        }
+        open {}
+        transitions {
+            Accepted {
+                Accept => Dispatching,
+                RejectUnsupported => Finalizing,
+            }
+            Dispatching {
+                Dispatch => Receiving,
+                Refuse => Finalizing,
+                TransportTimeout => Finalizing,
+                TransportFailed => Finalizing,
+                TransportReset => Finalizing,
+            }
+            Receiving {
+                Receive => Decoding,
+                HttpRateLimited => Finalizing,
+                HttpServerFailed => Finalizing,
+                HttpRefused => Finalizing,
+            }
+            Decoding {
+                DecodeOk => Finalizing,
+                DecodeFailed => Finalizing,
+                DecodeContextTooOld => Finalizing,
+                DecodeProgramRejected => Finalizing,
+            }
+            Finalizing {
+                ReachReceipt => Receipt,
+                ReachContextTooOld => ContextTooOld,
+                ReachProgramRejected => ProgramRejected,
+                ReachChainFailed => ChainFailed,
+            }
+        }
+        reject {
+            Accepted {
+                Refuse, Dispatch, Receive, DecodeOk, DecodeFailed,
+                DecodeContextTooOld, DecodeProgramRejected, HttpRateLimited,
+                HttpServerFailed, HttpRefused, TransportTimeout,
+                TransportFailed, TransportReset, ReachReceipt, ReachContextTooOld,
+                ReachProgramRejected, ReachChainFailed
+            }
+            Dispatching {
+                Accept, RejectUnsupported, Receive, DecodeOk, DecodeFailed,
+                DecodeContextTooOld, DecodeProgramRejected, HttpRateLimited,
+                HttpServerFailed, HttpRefused, ReachReceipt, ReachContextTooOld,
+                ReachProgramRejected, ReachChainFailed
+            }
+            Receiving {
+                Accept, RejectUnsupported, Refuse, Dispatch, DecodeOk,
+                DecodeFailed, DecodeContextTooOld, DecodeProgramRejected,
+                TransportTimeout, TransportFailed, TransportReset, ReachReceipt,
+                ReachContextTooOld, ReachProgramRejected, ReachChainFailed
+            }
+            Decoding {
+                Accept, RejectUnsupported, Refuse, Dispatch, Receive,
+                HttpRateLimited, HttpServerFailed, HttpRefused, TransportTimeout,
+                TransportFailed, TransportReset, ReachReceipt, ReachContextTooOld,
+                ReachProgramRejected, ReachChainFailed
+            }
+            Finalizing {
+                Accept, RejectUnsupported, Refuse, Dispatch, Receive, DecodeOk,
+                DecodeFailed, DecodeContextTooOld, DecodeProgramRejected,
+                HttpRateLimited, HttpServerFailed, HttpRefused, TransportTimeout,
+                TransportFailed, TransportReset
+            }
+        }
+    }
+}
+
 /// Input to one QuoteFee operation: the exact v0 message, optional minimum
 /// context floor (`None` keeps the legacy request free of `minContextSlot`,
 /// `Some(0)` is refused locally) and optional lamport bound. The position
@@ -611,12 +702,74 @@ impl SimulationDiagnostic {
     }
 }
 
-/// Result of one detailed simulation call: the unchanged fixed outcome plus an
-/// optional diagnostic when the RPC returned structured error/log details.
+/// Input to one Simulate operation: the exact unsigned message, the digest
+/// bound to its receipt and optional required post accounts with explicit
+/// optional minimum context floor. Position requests supply the bound digest
+/// and before snapshots; bridge requests carry the compiled digest with no
+/// post accounts. `Some(0)` floor is refused locally before any request.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SimulationCallOutcome {
-    pub outcome: TxSubmitOutcome<SimulationOutcome>,
+pub struct SimulateRequest {
+    pub message: UnsignedMessage,
+    pub message_digest: MessageDigest,
+    pub before_accounts: Vec<PositionAccountSnapshot>,
+    pub min_context_slot: Option<Slot>,
+}
+
+/// Outcome of one Simulate operation. The terminal state answers `Receipt`,
+/// `ContextTooOld`, `ProgramRejected` or `ChainFailed`; `receipt` carries the
+/// bound passed receipt and diffs, `simulation` carries the unchanged passed
+/// or failed simulation outcome, `error` carries the unchanged chain failure
+/// classification and `diagnostic` carries bounded raw RPC details when the
+/// response supplied structured error/log fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SimulateOutcome {
+    pub terminal: simulate_flow::State,
+    pub result_class: TxSubmitResultClass,
+    pub receipt: Option<SimulationReceipt>,
+    pub simulation: Option<SimulationOutcome>,
+    pub error: Option<TxSubmitError>,
     pub diagnostic: Option<SimulationDiagnostic>,
+}
+
+impl SimulateOutcome {
+    pub fn result_class(&self) -> TxSubmitResultClass {
+        self.result_class
+    }
+
+    pub fn into_result(self) -> Result<SimulationOutcome, TxSubmitError> {
+        match (self.simulation, self.error) {
+            (Some(simulation), _) => Ok(simulation),
+            (None, Some(error)) => Err(error),
+            (None, None) => Err(TxSubmitError::MalformedResponse),
+        }
+    }
+
+    pub fn into_process_result(self) -> ProcessResult<SimulationOutcome> {
+        match (self.simulation, self.error) {
+            (Some(simulation), _) => ProcessResult::Completed(simulation),
+            (None, Some(error)) => error.into_process_result(),
+            (None, None) => TxSubmitError::MalformedResponse.into_process_result(),
+        }
+    }
+}
+
+/// The single public Simulate operation handle: one closed machine performs
+/// one `simulateTransaction` exchange over the complete unsigned envelope and
+/// answers `Receipt`, `ContextTooOld`, `ProgramRejected` or `ChainFailed`.
+pub struct SimulateTask<'a> {
+    transport: &'a dyn SolanaRpcTransport,
+    config: &'a TxSubmitConfig,
+}
+
+impl<'a> SimulateTask<'a> {
+    pub fn new(transport: &'a dyn SolanaRpcTransport, config: &'a TxSubmitConfig) -> Self {
+        Self { transport, config }
+    }
+
+    /// Execute one Simulate operation through its declared state machine.
+    pub fn run(&self, request: &SimulateRequest) -> SimulateOutcome {
+        crate::rpc::simulate(self.transport, self.config, request)
+    }
 }
 
 /// Outcome of one tx-submit RPC call. A success carries `result`; every failure
