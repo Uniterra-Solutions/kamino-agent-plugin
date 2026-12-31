@@ -158,6 +158,381 @@ machine! {
     }
 }
 
+machine! {
+    /// ExtractSent operation: decode one observed source `MessageSent` event
+    /// account, locate source event account addresses in one observed Solana
+    /// transaction using the fixed CCTP program identity and event account
+    /// position, or reject malformed event-account data. Every other cell is
+    /// an explicit reject returning `None` with no self-loop.
+    pub extract_sent_flow {
+        initial: Requested;
+        states { Requested, Inspecting, Finalizing }
+        terminal { Extracted, Located, Rejected }
+        events { Begin, Found, FoundAccounts, Failed, ReachExtracted, ReachLocated, ReachRejected }
+        open {}
+        transitions {
+            Requested { Begin => Inspecting }
+            Inspecting {
+                Found => Finalizing,
+                FoundAccounts => Finalizing,
+                Failed => Finalizing,
+            }
+            Finalizing {
+                ReachExtracted => Extracted,
+                ReachLocated => Located,
+                ReachRejected => Rejected,
+            }
+        }
+        reject {
+            Requested { Found, FoundAccounts, Failed, ReachExtracted, ReachLocated, ReachRejected }
+            Inspecting { Begin, ReachExtracted, ReachLocated, ReachRejected }
+            Finalizing { Begin, Found, FoundAccounts, Failed }
+        }
+    }
+}
+
+machine! {
+    /// ExtractReceived operation: decode one observed destination
+    /// `MessageReceived` event-CPI payload. Malformed or non-canonical payloads
+    /// keep their original bridge error refusal. Every other cell is an
+    /// explicit reject returning `None` with no self-loop.
+    pub extract_received_flow {
+        initial: Requested;
+        states { Requested, Inspecting, Finalizing }
+        terminal { Extracted, Rejected }
+        events { Begin, Found, Failed, ReachExtracted, ReachRejected }
+        open {}
+        transitions {
+            Requested { Begin => Inspecting }
+            Inspecting {
+                Found => Finalizing,
+                Failed => Finalizing,
+            }
+            Finalizing {
+                ReachExtracted => Extracted,
+                ReachRejected => Rejected,
+            }
+        }
+        reject {
+            Requested { Found, Failed, ReachExtracted, ReachRejected }
+            Inspecting { Begin, ReachExtracted, ReachRejected }
+            Finalizing { Begin, Found, Failed }
+        }
+    }
+}
+
+machine! {
+    /// CheckEventAccount operation: present the read-only status of one
+    /// observed source `MessageSent` event account. It reports the original
+    /// rent payer for manual disposal guidance only and never builds a reclaim
+    /// instruction. Every other cell is an explicit reject returning `None`
+    /// with no self-loop.
+    pub check_event_account_flow {
+        initial: Requested;
+        states { Requested, Checking, Finalizing }
+        terminal { Checked }
+        events { Begin, CheckDone, ReachChecked }
+        open {}
+        transitions {
+            Requested { Begin => Checking }
+            Checking { CheckDone => Finalizing }
+            Finalizing { ReachChecked => Checked }
+        }
+        reject {
+            Requested { CheckDone, ReachChecked }
+            Checking { Begin, ReachChecked }
+            Finalizing { Begin, CheckDone }
+        }
+    }
+}
+
+machine! {
+    /// MatchEventTemplate operation: compare a canonical attested CCTP message
+    /// with a Solana `MessageSent` event-account template, relaxing only the
+    /// placeholder zero nonce and finalityThresholdExecuted bytes. Every other
+    /// cell is an explicit reject returning `None` with no self-loop.
+    pub match_event_template_flow {
+        initial: Requested;
+        states { Requested, Comparing, Finalizing }
+        terminal { Matched, Mismatch }
+        events { Begin, ComparedMatch, ComparedMismatch, ReachMatched, ReachMismatch }
+        open {}
+        transitions {
+            Requested { Begin => Comparing }
+            Comparing {
+                ComparedMatch => Finalizing,
+                ComparedMismatch => Finalizing,
+            }
+            Finalizing {
+                ReachMatched => Matched,
+                ReachMismatch => Mismatch,
+            }
+        }
+        reject {
+            Requested { ComparedMatch, ComparedMismatch, ReachMatched, ReachMismatch }
+            Comparing { Begin, ReachMatched, ReachMismatch }
+            Finalizing { Begin, ComparedMatch, ComparedMismatch }
+        }
+    }
+}
+
+/// Declared input for the ExtractSent operation.
+#[derive(Debug, Clone, Copy)]
+pub enum ExtractSentInput<'a> {
+    Account {
+        account: &'a ObservedSolanaAccount,
+    },
+    Transaction {
+        transaction: &'a ObservedSolanaTransaction,
+    },
+}
+
+/// ExtractSent answer: the decoded source event, the source event-account
+/// addresses located in an observed transaction, or the original refusal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExtractSentOutcome {
+    Event(MessageSentEvent),
+    EventAccounts(Vec<WalletAddress>),
+    Rejected(BridgeError),
+}
+
+impl ExtractSentOutcome {
+    pub fn terminal_state(&self) -> extract_sent_flow::State {
+        match self {
+            Self::Event(_) => extract_sent_flow::State::Extracted,
+            Self::EventAccounts(_) => extract_sent_flow::State::Located,
+            Self::Rejected(_) => extract_sent_flow::State::Rejected,
+        }
+    }
+}
+
+/// The single public ExtractSent operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ExtractSentTask;
+
+impl ExtractSentTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn run(&self, input: ExtractSentInput<'_>) -> ExtractSentOutcome {
+        let mut state = extract_sent_flow::State::Requested
+            .step(extract_sent_flow::Event::Begin)
+            .expect("extract_sent_flow accepts Begin from Requested");
+        match input {
+            ExtractSentInput::Account { account } => match extract_sent_account(account) {
+                Ok(parsed) => {
+                    state = state
+                        .step(extract_sent_flow::Event::Found)
+                        .expect("extract_sent_flow declares extracted event");
+                    let terminal = state
+                        .step(extract_sent_flow::Event::ReachExtracted)
+                        .expect("extract_sent_flow reaches Extracted");
+                    debug_assert_eq!(terminal, extract_sent_flow::State::Extracted);
+                    ExtractSentOutcome::Event(MessageSentEvent {
+                        rent_payer: WalletAddress::from_bytes(parsed.rent_payer),
+                        created_at: parsed.created_at,
+                        message: parsed.message,
+                        parsed: extracted(parsed.parsed),
+                    })
+                }
+                Err(error) => {
+                    state = state
+                        .step(extract_sent_flow::Event::Failed)
+                        .expect("extract_sent_flow declares refused event");
+                    let terminal = state
+                        .step(extract_sent_flow::Event::ReachRejected)
+                        .expect("extract_sent_flow reaches Rejected");
+                    debug_assert_eq!(terminal, extract_sent_flow::State::Rejected);
+                    ExtractSentOutcome::Rejected(error)
+                }
+            },
+            ExtractSentInput::Transaction { transaction } => {
+                let accounts = locate_sent_event_accounts(transaction);
+                state = state
+                    .step(extract_sent_flow::Event::FoundAccounts)
+                    .expect("extract_sent_flow declares located event accounts");
+                let terminal = state
+                    .step(extract_sent_flow::Event::ReachLocated)
+                    .expect("extract_sent_flow reaches Located");
+                debug_assert_eq!(terminal, extract_sent_flow::State::Located);
+                ExtractSentOutcome::EventAccounts(accounts)
+            }
+        }
+    }
+}
+
+/// Declared input for the ExtractReceived operation.
+#[derive(Debug, Clone, Copy)]
+pub struct ExtractReceivedInput<'a> {
+    pub event_data: &'a [u8],
+}
+
+/// ExtractReceived answer: the decoded destination event or its refusal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExtractReceivedOutcome {
+    Event(MessageReceivedEvent),
+    Rejected(BridgeError),
+}
+
+impl ExtractReceivedOutcome {
+    pub fn terminal_state(&self) -> extract_received_flow::State {
+        match self {
+            Self::Event(_) => extract_received_flow::State::Extracted,
+            Self::Rejected(_) => extract_received_flow::State::Rejected,
+        }
+    }
+}
+
+/// The single public ExtractReceived operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ExtractReceivedTask;
+
+impl ExtractReceivedTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn run(&self, input: ExtractReceivedInput<'_>) -> ExtractReceivedOutcome {
+        let mut state = extract_received_flow::State::Requested
+            .step(extract_received_flow::Event::Begin)
+            .expect("extract_received_flow accepts Begin from Requested");
+        match event::parse_message_received_event(input.event_data) {
+            Ok(parsed) => {
+                state = state
+                    .step(extract_received_flow::Event::Found)
+                    .expect("extract_received_flow declares extracted event");
+                let terminal = state
+                    .step(extract_received_flow::Event::ReachExtracted)
+                    .expect("extract_received_flow reaches Extracted");
+                debug_assert_eq!(terminal, extract_received_flow::State::Extracted);
+                ExtractReceivedOutcome::Event(MessageReceivedEvent {
+                    caller: WalletAddress::from_bytes(parsed.caller),
+                    source_domain: parsed.source_domain,
+                    nonce: parsed.nonce,
+                    sender: parsed.sender,
+                    finality_threshold_executed: parsed.finality_threshold_executed,
+                    message_body: parsed.message_body,
+                })
+            }
+            Err(error) => {
+                state = state
+                    .step(extract_received_flow::Event::Failed)
+                    .expect("extract_received_flow declares refused event");
+                let terminal = state
+                    .step(extract_received_flow::Event::ReachRejected)
+                    .expect("extract_received_flow reaches Rejected");
+                debug_assert_eq!(terminal, extract_received_flow::State::Rejected);
+                ExtractReceivedOutcome::Rejected(error)
+            }
+        }
+    }
+}
+
+/// Declared input for the CheckEventAccount operation.
+#[derive(Debug, Clone, Copy)]
+pub struct CheckEventAccountInput<'a> {
+    pub account: &'a ObservedSolanaAccount,
+}
+
+/// CheckEventAccount answer: the read-only event-account status presentation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckEventAccountOutcome {
+    Status(EventAccountStatus),
+}
+
+impl CheckEventAccountOutcome {
+    pub fn terminal_state(&self) -> check_event_account_flow::State {
+        match self {
+            Self::Status(_) => check_event_account_flow::State::Checked,
+        }
+    }
+}
+
+/// The single public CheckEventAccount operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct CheckEventAccountTask;
+
+impl CheckEventAccountTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn run(&self, input: CheckEventAccountInput<'_>) -> CheckEventAccountOutcome {
+        let mut state = check_event_account_flow::State::Requested
+            .step(check_event_account_flow::Event::Begin)
+            .expect("check_event_account_flow accepts Begin from Requested");
+        let status = check_event_account_status(input.account);
+        state = state
+            .step(check_event_account_flow::Event::CheckDone)
+            .expect("check_event_account_flow declares checked account");
+        let terminal = state
+            .step(check_event_account_flow::Event::ReachChecked)
+            .expect("check_event_account_flow reaches Checked");
+        debug_assert_eq!(terminal, check_event_account_flow::State::Checked);
+        CheckEventAccountOutcome::Status(status)
+    }
+}
+
+/// Declared input for the MatchEventTemplate operation.
+#[derive(Debug, Clone, Copy)]
+pub struct MatchEventTemplateInput<'a> {
+    pub canonical: &'a [u8],
+    pub event: &'a [u8],
+}
+
+/// MatchEventTemplate answer: whether the canonical attested message matches
+/// the Solana event-account template.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchEventTemplateOutcome {
+    Matched,
+    Mismatch,
+}
+
+impl MatchEventTemplateOutcome {
+    pub fn terminal_state(&self) -> match_event_template_flow::State {
+        match self {
+            Self::Matched => match_event_template_flow::State::Matched,
+            Self::Mismatch => match_event_template_flow::State::Mismatch,
+        }
+    }
+}
+
+/// The single public MatchEventTemplate operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct MatchEventTemplateTask;
+
+impl MatchEventTemplateTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn run(&self, input: MatchEventTemplateInput<'_>) -> MatchEventTemplateOutcome {
+        let mut state = match_event_template_flow::State::Requested
+            .step(match_event_template_flow::Event::Begin)
+            .expect("match_event_template_flow accepts Begin from Requested");
+        if event::message_matches_template(input.canonical, input.event) {
+            state = state
+                .step(match_event_template_flow::Event::ComparedMatch)
+                .expect("match_event_template_flow declares matched template");
+            let terminal = state
+                .step(match_event_template_flow::Event::ReachMatched)
+                .expect("match_event_template_flow reaches Matched");
+            debug_assert_eq!(terminal, match_event_template_flow::State::Matched);
+            MatchEventTemplateOutcome::Matched
+        } else {
+            state = state
+                .step(match_event_template_flow::Event::ComparedMismatch)
+                .expect("match_event_template_flow declares mismatched template");
+            let terminal = state
+                .step(match_event_template_flow::Event::ReachMismatch)
+                .expect("match_event_template_flow reaches Mismatch");
+            debug_assert_eq!(terminal, match_event_template_flow::State::Mismatch);
+            MatchEventTemplateOutcome::Mismatch
+        }
+    }
+}
+
 use solana_cctp_flow::{Event, State};
 
 fn step(state: State, event: Event) -> State {
@@ -285,6 +660,20 @@ pub struct ObservedSolanaAccount {
     pub owner_program: Option<WalletAddress>,
     pub exists: bool,
     pub data: Option<Vec<u8>>,
+}
+
+/// One instruction position observed in a Solana transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObservedSolanaInstruction {
+    pub program_id_index: u64,
+    pub accounts: Vec<Option<u64>>,
+}
+
+/// One Solana transaction observation supplied by the Host RPC adapter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObservedSolanaTransaction {
+    pub account_keys: Vec<String>,
+    pub instructions: Vec<ObservedSolanaInstruction>,
 }
 
 /// Explicit Solana fee, rent and payer-balance facts. Unknown values keep their
@@ -947,74 +1336,6 @@ impl SolanaCctpTask {
         message::parse_message(message).map(extracted)
     }
 
-    pub fn extract_message_sent_event(
-        &self,
-        account_owner: &WalletAddress,
-        data: &[u8],
-    ) -> Result<MessageSentEvent, BridgeError> {
-        let parsed = event::parse_message_sent_account(account_owner, data)?;
-        Ok(MessageSentEvent {
-            rent_payer: WalletAddress::from_bytes(parsed.rent_payer),
-            created_at: parsed.created_at,
-            message: parsed.message,
-            parsed: extracted(parsed.parsed),
-        })
-    }
-
-    pub fn extract_message_received_event(
-        &self,
-        event_data: &[u8],
-    ) -> Result<MessageReceivedEvent, BridgeError> {
-        let parsed = event::parse_message_received_event(event_data)?;
-        Ok(MessageReceivedEvent {
-            caller: WalletAddress::from_bytes(parsed.caller),
-            source_domain: parsed.source_domain,
-            nonce: parsed.nonce,
-            sender: parsed.sender,
-            finality_threshold_executed: parsed.finality_threshold_executed,
-            message_body: parsed.message_body,
-        })
-    }
-
-    /// Read-only check/status presentation for one source event account. It
-    /// never builds a reclaim instruction and reports `reclaim_action_supported`
-    /// as false. The original rent payer is decoded from the account data for
-    /// manual disposal guidance only.
-    pub fn check_event_account_status(
-        &self,
-        account: &WalletAddress,
-        owner_program: Option<&WalletAddress>,
-        exists: bool,
-        data: Option<&[u8]>,
-    ) -> EventAccountStatus {
-        let expected_owner = program::pubkey_to_wallet(program::message_transmitter_v2_program());
-        let owner_matches_message_transmitter =
-            owner_program.is_some_and(|owner| *owner == expected_owner);
-        let mut status = EventAccountStatus {
-            account: account.clone(),
-            exists,
-            owner_matches_message_transmitter,
-            rent_payer: None,
-            created_at: None,
-            message_present: false,
-            reclaim_eligible: false,
-            reclaim_action_supported: false,
-        };
-        if !exists || !owner_matches_message_transmitter {
-            return status;
-        }
-        let Some(data) = data else {
-            return status;
-        };
-        if let Ok(parsed) = event::parse_message_sent_account(&expected_owner, data) {
-            status.rent_payer = Some(WalletAddress::from_bytes(parsed.rent_payer));
-            status.created_at = Some(parsed.created_at);
-            status.message_present = true;
-            status.reclaim_eligible = true;
-        }
-        status
-    }
-
     /// Assemble one frozen Solana CCTP burn envelope after verifying both
     /// exact public identities, the required two-signature set, the burn
     /// message account/event-account layout and the frozen message bytes.
@@ -1373,6 +1694,91 @@ impl SolanaCctpTask {
             instruction,
         })
     }
+}
+
+fn malformed_sent_event() -> BridgeError {
+    bridge_error(
+        BridgeErrorCode::InvalidInput,
+        BridgeStage::Precheck,
+        false,
+        "provide a canonical CCTP V2 event account or event-CPI payload",
+    )
+}
+
+fn extract_sent_account(
+    account: &ObservedSolanaAccount,
+) -> Result<event::MessageSentAccount, BridgeError> {
+    let owner = account
+        .owner_program
+        .as_ref()
+        .ok_or_else(malformed_sent_event)?;
+    if !account.exists {
+        return Err(malformed_sent_event());
+    }
+    let data = account.data.as_deref().ok_or_else(malformed_sent_event)?;
+    event::parse_message_sent_account(owner, data)
+}
+
+fn locate_sent_event_accounts(
+    transaction: &ObservedSolanaTransaction,
+) -> Vec<WalletAddress> {
+    let mut accounts = Vec::new();
+    for instruction in &transaction.instructions {
+        let Some(program_id) = transaction
+            .account_keys
+            .get(instruction.program_id_index as usize)
+        else {
+            continue;
+        };
+        if program_id != program::TOKEN_MESSENGER_MINTER_V2_PROGRAM {
+            continue;
+        }
+        let Some(event_index) = instruction
+            .accounts
+            .get(program::MESSAGE_SENT_EVENT_ACCOUNT_INDEX)
+            .and_then(|index| *index)
+        else {
+            continue;
+        };
+        let Some(event_address) = transaction.account_keys.get(event_index as usize) else {
+            continue;
+        };
+        if let Ok(wallet) = WalletAddress::parse(event_address) {
+            accounts.push(wallet);
+        }
+    }
+    accounts
+}
+
+fn check_event_account_status(account: &ObservedSolanaAccount) -> EventAccountStatus {
+    let expected_owner = program::pubkey_to_wallet(program::message_transmitter_v2_program());
+    let owner_matches_message_transmitter = account
+        .owner_program
+        .as_ref()
+        .is_some_and(|owner| *owner == expected_owner);
+    let mut status = EventAccountStatus {
+        account: account.address.clone(),
+        exists: account.exists,
+        owner_matches_message_transmitter,
+        rent_payer: None,
+        created_at: None,
+        message_present: false,
+        reclaim_eligible: false,
+        reclaim_action_supported: false,
+    };
+    if !account.exists || !owner_matches_message_transmitter {
+        return status;
+    }
+    let Some(data) = account.data.as_deref() else {
+        return status;
+    };
+    if let Ok(parsed) = event::parse_message_sent_account(&expected_owner, data) {
+        status.rent_payer = Some(WalletAddress::from_bytes(parsed.rent_payer));
+        status.created_at = Some(parsed.created_at);
+        status.message_present = true;
+        status.reclaim_eligible = true;
+    }
+    status
 }
 
 fn pad_evm_address(address: &EvmAddress) -> [u8; 32] {

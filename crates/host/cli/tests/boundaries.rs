@@ -1806,6 +1806,8 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
     assert!(host_bridge.contains("ExtractBurnCandidatesTask::new("));
     assert!(host_bridge.contains("ExtractApprovalTask::new("));
     assert!(host_bridge.contains("ResolveRecipientTask::new("));
+    assert!(host_bridge.contains("ExtractSentTask::new("));
+    assert!(host_bridge.contains("MatchEventTemplateTask::new("));
     for forbidden in [
         "StoreWriteTask::new(",
         "StoreReadTask::new(",
@@ -1846,6 +1848,11 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
         "validate_native_usdc_mint_account",
         "data[0..32]",
         "data[32..64]",
+        "solana_event_message_matches_template",
+        "extract_message_sent_event",
+        "extract_message_received_event",
+        "check_event_account_status",
+        "instruction.accounts.get(11)",
     ] {
         assert!(
             !host_bridge.contains(forbidden),

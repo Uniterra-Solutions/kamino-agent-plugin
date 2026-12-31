@@ -37,8 +37,10 @@ use uniclaviger_evm::{
     VerifySignatureInput, VerifySignatureTask,
 };
 use uniclaviger_solana_cctp::{
-    BurnPlanRequest, CctpPlan, CctpSignerSignature, CompiledCctpTransaction, ObservedSolanaAccount,
-    ReceivePlanRequest, SolanaCctpTask, SolanaFeeQuote,
+    BurnPlanRequest, CctpPlan, CctpSignerSignature, CompiledCctpTransaction, ExtractSentInput,
+    ExtractSentOutcome, ExtractSentTask, MatchEventTemplateInput, MatchEventTemplateOutcome,
+    MatchEventTemplateTask, ObservedSolanaAccount, ReceivePlanRequest, SolanaCctpTask,
+    SolanaFeeQuote,
 };
 use uniclaviger_store::{
     BridgePreviewOutcome, BridgePreviewSignatureStage, BridgePreviewTask, BridgeRecordTask,
@@ -62,8 +64,7 @@ use super::{
     BridgeDependencies, EvmOutcomeInfo, EvmResultOutcome, ReportParts, RuntimeNow, bridge_error,
     bridge_evm_diagnostics, bridge_simulation_diagnostics_from_tx_error,
     bridge_simulation_diagnostics_from_write_error, bridge_submit_solana_diagnostics, evm_error,
-    from_safe_result, parts_from_record, seal_report, solana_event_message_matches_template,
-    tx_error,
+    from_safe_result, parts_from_record, seal_report, tx_error,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -833,7 +834,11 @@ fn verify_receive_message_template(
             "attested message identity does not match the attested message bytes",
         ));
     }
-    if !solana_event_message_matches_template(raw_message, source_template) {
+    if MatchEventTemplateTask::new().run(MatchEventTemplateInput {
+        canonical: raw_message,
+        event: source_template,
+    }) != MatchEventTemplateOutcome::Matched
+    {
         return Err(receive_invalid_attestation(
             "attested message does not match the source event template",
         ));
@@ -918,27 +923,35 @@ fn receive_proof_payload(
                     "source event account is unavailable; cannot bind the receive proof",
                 )));
             }
-            let owner = WalletAddress::parse(MESSAGE_TRANSMITTER_PROGRAM)
-                .map_err(|_| unsupported_stage(BridgeStage::Receive))?;
-            let data = account.data.ok_or_else(|| {
-                bridge_error(
+            if account.data.is_none() {
+                return Err(SimulationFailure::from(bridge_error(
                     BridgeErrorCode::DestinationProofMissing,
                     BridgeStage::Receive,
                     false,
                     "source event account data is unavailable",
-                )
-            })?;
-            let template = SolanaCctpTask::new()
-                .extract_message_sent_event(&owner, &data)
-                .map_err(|error| {
-                    bridge_error(
+                )));
+            }
+            let template = match ExtractSentTask::new()
+                .run(ExtractSentInput::Account { account: &account })
+            {
+                ExtractSentOutcome::Event(event) => event.message,
+                ExtractSentOutcome::Rejected(error) => {
+                    return Err(SimulationFailure::from(bridge_error(
                         error.code(),
                         BridgeStage::Receive,
                         false,
                         "decode the source MessageSent event",
-                    )
-                })?
-                .message;
+                    )));
+                }
+                _ => {
+                    return Err(SimulationFailure::from(bridge_error(
+                        BridgeErrorCode::InvalidInput,
+                        BridgeStage::Receive,
+                        false,
+                        "decode the source MessageSent event",
+                    )));
+                }
+            };
             let config = solana_tx_config(deps)?;
             let task = TxSubmitTask::new(deps.solana_transport, &config);
             let block = task.get_block_height().result.unwrap_or(1);
@@ -2224,11 +2237,13 @@ fn solana_confirmed_burn_facts(
     if !account.exists {
         return None;
     }
-    let owner = WalletAddress::parse(MESSAGE_TRANSMITTER_PROGRAM).ok()?;
-    let data = account.data?;
-    let event = SolanaCctpTask::new()
-        .extract_message_sent_event(&owner, &data)
-        .ok()?;
+    if account.data.is_none() {
+        return None;
+    }
+    let event = match ExtractSentTask::new().run(ExtractSentInput::Account { account: &account }) {
+        ExtractSentOutcome::Event(event) => event,
+        _ => return None,
+    };
     let raw = event.message;
     let message_id = MessageId::from_bytes(uniclaviger_evm::keccak256(&raw)).ok()?;
     let parsed = SolanaCctpTask::new().parse_message(&raw).ok()?;
@@ -2308,27 +2323,38 @@ pub(crate) fn verify_solana_attested_template(
             "source event account is unavailable for attested message binding",
         ));
     }
-    let owner = WalletAddress::parse(MESSAGE_TRANSMITTER_PROGRAM)
-        .map_err(|_| unsupported_stage(BridgeStage::Status))?;
-    let data = account.data.ok_or_else(|| {
-        bridge_error(
+    if account.data.is_none() {
+        return Err(bridge_error(
             BridgeErrorCode::DestinationProofMissing,
             BridgeStage::Status,
             false,
             "source event account data is unavailable for attested message binding",
-        )
-    })?;
-    let event = SolanaCctpTask::new()
-        .extract_message_sent_event(&owner, &data)
-        .map_err(|error| {
-            bridge_error(
+        ));
+    }
+    let event = match ExtractSentTask::new().run(ExtractSentInput::Account { account: &account }) {
+        ExtractSentOutcome::Event(event) => event,
+        ExtractSentOutcome::Rejected(error) => {
+            return Err(bridge_error(
                 error.code(),
                 BridgeStage::Status,
                 false,
                 "decode the source MessageSent event account",
-            )
-        })?;
-    if !solana_event_message_matches_template(canonical_raw, &event.message) {
+            ));
+        }
+        _ => {
+            return Err(bridge_error(
+                BridgeErrorCode::InvalidInput,
+                BridgeStage::Status,
+                false,
+                "decode the source MessageSent event account",
+            ));
+        }
+    };
+    if MatchEventTemplateTask::new().run(MatchEventTemplateInput {
+        canonical: canonical_raw,
+        event: &event.message,
+    }) != MatchEventTemplateOutcome::Matched
+    {
         return Err(bridge_error(
             BridgeErrorCode::MessageMismatch,
             BridgeStage::Status,

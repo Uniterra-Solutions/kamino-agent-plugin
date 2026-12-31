@@ -34,8 +34,10 @@ use uniclaviger_rpc::{
     ReadTransactionRequest, ReadTransactionResultClass, ReadTransactionTask,
 };
 use uniclaviger_solana_cctp::{
-    ObservedSolanaAccount, ResolveRecipientInput, ResolveRecipientOutcome, ResolveRecipientTask,
-    SolanaCctpTask, SolanaFeeQuote,
+    ExtractSentInput, ExtractSentOutcome, ExtractSentTask, MatchEventTemplateInput,
+    MatchEventTemplateOutcome, MatchEventTemplateTask, ObservedSolanaAccount,
+    ObservedSolanaInstruction, ObservedSolanaTransaction, ResolveRecipientInput,
+    ResolveRecipientOutcome, ResolveRecipientTask, SolanaCctpTask, SolanaFeeQuote,
 };
 use uniclaviger_store::{BridgePreviewTask, BridgeRecordTask};
 use uniclaviger_terminal::{BridgeCommandInput, BridgeTransferLookup, ParsedBridgeCommand};
@@ -1246,38 +1248,34 @@ pub(crate) fn solana_transaction_candidates(
     if transaction.failed {
         return Ok(Vec::new());
     }
+    let observed_transaction = ObservedSolanaTransaction {
+        account_keys: transaction.account_keys.clone(),
+        instructions: transaction
+            .instructions
+            .iter()
+            .map(|instruction| ObservedSolanaInstruction {
+                program_id_index: instruction.program_id_index,
+                accounts: instruction.accounts.clone(),
+            })
+            .collect(),
+    };
+    let event_accounts = match ExtractSentTask::new().run(ExtractSentInput::Transaction {
+        transaction: &observed_transaction,
+    }) {
+        ExtractSentOutcome::EventAccounts(accounts) => accounts,
+        _ => Vec::new(),
+    };
     let mut candidates = Vec::new();
-    for instruction in &transaction.instructions {
-        let Some(program_id) = transaction
-            .account_keys
-            .get(instruction.program_id_index as usize)
-        else {
-            continue;
-        };
-        if program_id != TOKEN_MESSENGER_PROGRAM {
-            continue;
-        }
-        let Some(event_index) = instruction.accounts.get(11).and_then(|index| *index) else {
-            continue;
-        };
-        let Some(event_address) = transaction.account_keys.get(event_index as usize) else {
-            continue;
-        };
-        let Ok(event_wallet) = WalletAddress::parse(event_address) else {
-            continue;
-        };
+    for event_wallet in event_accounts {
         let Ok(account) = read_solana_account(deps, &event_wallet) else {
             continue;
         };
         if !account.exists {
             continue;
         }
-        let owner = WalletAddress::parse(MESSAGE_TRANSMITTER_PROGRAM)
-            .map_err(|_| unsupported_stage(BridgeStage::Status))?;
-        let Some(data) = account.data else {
-            continue;
-        };
-        if let Ok(event) = SolanaCctpTask::new().extract_message_sent_event(&owner, &data) {
+        if let ExtractSentOutcome::Event(event) = ExtractSentTask::new().run(
+            ExtractSentInput::Account { account: &account },
+        ) {
             if let Ok(message_id) =
                 MessageId::from_bytes(uniclaviger_evm::keccak256(&event.message))
             {
@@ -1874,7 +1872,11 @@ fn verify_evm_attested_template(
     if computed != message_id {
         return false;
     }
-    if !super::solana_event_message_matches_template(canonical_raw, template) {
+    if MatchEventTemplateTask::new().run(MatchEventTemplateInput {
+        canonical: canonical_raw,
+        event: template,
+    }) != MatchEventTemplateOutcome::Matched
+    {
         return false;
     }
     let Ok(expected) = VerifiedTransferFacts::new(
