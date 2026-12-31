@@ -1,9 +1,11 @@
-//! Offline/simulated RPC boundary for direct KLend account reads.
+//! RPC boundary declarations for direct KLend account reads.
 //!
-//! The reader never opens a socket. A provider supplies program accounts and
-//! reserve accounts through this trait; every terminal answer is explicit so
-//! callers can return partial results together with unexamined scope. The
-//! account payload uses the shared [`ChainAccount`] boundary shape.
+//! The KLend reader never opens a socket and never calls the Host account
+//! source directly: scan and reserve-account reads are forwarded as typed
+//! read events. A provider supplies program accounts and reserve accounts
+//! through this trait for planners and Host forwarding; every terminal answer
+//! is explicit so callers can return partial results together with unexamined
+//! scope. The account payload uses the shared [`ChainAccount`] boundary shape.
 
 use uniclaviger_data::contracts::StopReason;
 use uniclaviger_data::position::{ObservedBatch, PositionBatchInput, PositionTaskResult};
@@ -15,6 +17,13 @@ pub struct AccountScanQuery {
     pub program_id: AccountId,
     pub filters: Vec<AccountFilter>,
     pub cursor: Option<String>,
+}
+
+/// Host-forwarded read event for one reserve account. The Host answers it
+/// with one typed [`AccountResponse`]; the KLend reader decodes the account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountReadQuery {
+    pub address: AccountId,
 }
 
 /// One terminal answer from a program-account scan page.

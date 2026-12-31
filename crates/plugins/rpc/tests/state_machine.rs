@@ -2,10 +2,10 @@
 
 use uniclaviger_data::contracts::StopReason;
 use uniclaviger_kernel::{IGNORE_TARGET, MachineSpec, REJECT_TARGET};
-use uniclaviger_rpc::rpc_exchange_flow::{Event, State};
+use uniclaviger_rpc::read_account_flow::{Event, State};
 use uniclaviger_rpc::{
-    RpcCallOutcome, RpcResultClass, RpcTaskOutcome, ScanAccountsResultClass, position_batch_flow,
-    position_read_flow, rpc_exchange_flow, scan_accounts_flow,
+    ReadAccountOutcome, ReadAccountResultClass, ScanAccountsResultClass, position_batch_flow,
+    position_read_flow, read_account_flow, scan_accounts_flow,
 };
 
 fn state_by_name(name: &str) -> State {
@@ -39,11 +39,11 @@ fn declared_step(target: &str) -> Option<&str> {
 
 #[test]
 fn every_state_event_cell_matches_the_declared_transition_table() {
-    let spec = &rpc_exchange_flow::SPEC;
+    let spec = &read_account_flow::SPEC;
     uniclaviger_kernel::validate_machine(spec).unwrap();
     assert!(
         spec.open.is_empty(),
-        "rpc_exchange_flow must close open states"
+        "read_account_flow must close open states"
     );
     // Exhaust the full finite state x event product.
     for state in State::ALL {
@@ -71,7 +71,7 @@ fn every_state_event_cell_matches_the_declared_transition_table() {
 
 #[test]
 fn terminal_states_accept_no_events_and_no_event_waits_or_repeats() {
-    let spec = &rpc_exchange_flow::SPEC;
+    let spec = &read_account_flow::SPEC;
     let terminals = spec.terminal;
     for state in State::ALL {
         for event in Event::ALL {
@@ -96,7 +96,7 @@ fn terminal_states_accept_no_events_and_no_event_waits_or_repeats() {
 
 #[test]
 fn all_declared_paths_are_acyclic_bounded_and_reach_every_state() {
-    let spec = &rpc_exchange_flow::SPEC;
+    let spec = &read_account_flow::SPEC;
     let initial = state_by_name(spec.initial);
     let mut visited = Vec::new();
     let mut terminal_paths = 0usize;
@@ -110,7 +110,7 @@ fn all_declared_paths_are_acyclic_bounded_and_reach_every_state() {
         terminal_paths: &mut usize,
         max_depth: &mut usize,
     ) {
-        let spec = &rpc_exchange_flow::SPEC;
+        let spec = &read_account_flow::SPEC;
         let is_terminal = spec.terminal.contains(&state.name());
         // No cycles: a state may not repeat on a path.
         assert!(
@@ -164,84 +164,43 @@ fn all_declared_paths_are_acyclic_bounded_and_reach_every_state() {
 #[test]
 fn every_result_class_survives_outcome_construction() {
     let cases = [
+        (ReadAccountResultClass::Complete, None),
         (
-            RpcResultClass::Complete,
-            RpcCallOutcome {
-                result_class: RpcResultClass::Complete,
-                context_slot: None,
-                accounts: Vec::new(),
-                next_cursor: None,
-                stop_reason: None,
-            },
+            ReadAccountResultClass::UnavailableTimeout,
+            Some(StopReason::Timeout),
+        ),
+        (ReadAccountResultClass::Refused, Some(StopReason::Rejected)),
+        (
+            ReadAccountResultClass::StoppedByBudget,
+            Some(StopReason::LimitReached),
         ),
         (
-            RpcResultClass::UnavailableTimeout,
-            RpcCallOutcome {
-                result_class: RpcResultClass::UnavailableTimeout,
-                context_slot: None,
-                accounts: Vec::new(),
-                next_cursor: None,
-                stop_reason: Some(StopReason::Timeout),
-            },
+            ReadAccountResultClass::StoppedDuplicateCursor,
+            Some(StopReason::DuplicateCursor),
         ),
         (
-            RpcResultClass::Refused,
-            RpcCallOutcome {
-                result_class: RpcResultClass::Refused,
-                context_slot: None,
-                accounts: Vec::new(),
-                next_cursor: None,
-                stop_reason: Some(StopReason::Rejected),
-            },
+            ReadAccountResultClass::Failed,
+            Some(StopReason::SourceFailed),
         ),
         (
-            RpcResultClass::StoppedByBudget,
-            RpcCallOutcome {
-                result_class: RpcResultClass::StoppedByBudget,
-                context_slot: None,
-                accounts: Vec::new(),
-                next_cursor: None,
-                stop_reason: Some(StopReason::LimitReached),
-            },
-        ),
-        (
-            RpcResultClass::StoppedDuplicateCursor,
-            RpcCallOutcome {
-                result_class: RpcResultClass::StoppedDuplicateCursor,
-                context_slot: None,
-                accounts: Vec::new(),
-                next_cursor: None,
-                stop_reason: Some(StopReason::DuplicateCursor),
-            },
-        ),
-        (
-            RpcResultClass::Failed,
-            RpcCallOutcome {
-                result_class: RpcResultClass::Failed,
-                context_slot: None,
-                accounts: Vec::new(),
-                next_cursor: None,
-                stop_reason: Some(StopReason::SourceFailed),
-            },
-        ),
-        (
-            RpcResultClass::Unsupported,
-            RpcCallOutcome {
-                result_class: RpcResultClass::Unsupported,
-                context_slot: None,
-                accounts: Vec::new(),
-                next_cursor: None,
-                stop_reason: Some(StopReason::Unsupported),
-            },
+            ReadAccountResultClass::Unsupported,
+            Some(StopReason::Unsupported),
         ),
     ];
-    for (class, outcome) in cases {
+    for (class, stop_reason) in cases {
         let terminal = state_by_name(class.terminal_state().name());
         let _ = event_by_name("Accept");
-        let task = RpcTaskOutcome::new(terminal, outcome.clone());
-        assert_eq!(task.terminal, terminal);
-        assert_eq!(task.result_class, class);
-        assert_eq!(task.outcome, outcome);
+        let outcome = ReadAccountOutcome {
+            terminal,
+            result_class: class,
+            context_slot: None,
+            account: None,
+            stop_reason,
+            error: None,
+        };
+        assert_eq!(outcome.terminal, terminal);
+        assert_eq!(outcome.result_class, class);
+        assert_eq!(outcome.stop_reason, stop_reason);
     }
 }
 

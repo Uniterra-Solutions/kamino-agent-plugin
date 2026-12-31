@@ -1,8 +1,8 @@
-//! RPC exchange and ScanAccounts task handles plus private JSON-RPC 2.0 wire implementation.
+//! ReadAccount and ScanAccounts task handles plus private JSON-RPC 2.0 wire implementation.
 //!
 //! This module encodes JSON-RPC 2.0 POST requests, classifies transport, HTTP
 //! and JSON-RPC failures as pure functions, decodes Solana account data and
-//! drives the declared `rpc_exchange_flow`/`scan_accounts_flow` state
+//! drives the declared `read_account_flow`/`scan_accounts_flow` state
 //! machines. It never reads a clock, waits, sleeps, retries or backs off;
 //! timeout, retry and backoff scheduling belong to the Host outside every task.
 //! It returns typed result classes only, never a control retryable decision.
@@ -21,10 +21,10 @@ use uniclaviger_data::contracts::StopReason;
 use uniclaviger_data::shapes::{AccountFilter, AccountId, ChainAccount, Slot, WalletAddress};
 
 use crate::task::{
-    RpcResultClass, RpcTaskOutcome, ScanAccountsResultClass, rpc_exchange_flow, scan_accounts_flow,
+    ReadAccountResultClass, ScanAccountsResultClass, read_account_flow, scan_accounts_flow,
 };
 use crate::{
-    RpcCallOutcome, RpcCallRequest, RpcHttpRequest, RpcQuery, RpcTransport, RpcTransportError,
+    ReadAccountError, ReadAccountRequest, RpcHttpRequest, RpcTransport, RpcTransportError,
     ScanAccount, ScanAccountsError, ScanAccountsRequest, decode_base64, encode_base64,
 };
 
@@ -119,26 +119,60 @@ impl ScanAccountsOutcome {
     }
 }
 
-/// RPC exchange task wrapper over an injected transport.
-pub struct RpcTask<'a> {
+/// One decoded ReadAccount outcome: account content or explicit absence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadAccountOutcome {
+    pub terminal: read_account_flow::State,
+    pub result_class: ReadAccountResultClass,
+    pub context_slot: Option<Slot>,
+    pub account: Option<ChainAccount>,
+    pub stop_reason: Option<StopReason>,
+    pub error: Option<ReadAccountError>,
+}
+
+impl ReadAccountOutcome {
+    fn failure(decoding_state: read_account_flow::State, error: ScanAccountsError) -> Self {
+        let read_error = read_error_from_scan(error);
+        finish_read_account(
+            decoding_state,
+            failure_outcome(
+                rpc_class_for_error(error),
+                generic_stop_for_error(error),
+                read_error,
+            ),
+        )
+    }
+
+    fn http_failure(decoding_state: read_account_flow::State, stop: StopReason) -> Self {
+        finish_read_account(
+            decoding_state,
+            failure_outcome(class_for_stop(stop), stop, http_error_for_stop(stop)),
+        )
+    }
+}
+
+/// ReadAccount task wrapper over an injected transport. One invocation
+/// performs one `getAccountInfo` exchange and returns the account content or
+/// explicit absence evidence plus typed result classification.
+pub struct ReadAccountTask<'a> {
     transport: &'a dyn RpcTransport,
 }
 
-impl<'a> RpcTask<'a> {
+impl<'a> ReadAccountTask<'a> {
     pub fn new(transport: &'a dyn RpcTransport) -> Self {
         Self { transport }
     }
 
-    /// Run one RPC exchange task through its declared state machine.
-    pub fn run(&self, request: &RpcCallRequest) -> RpcTaskOutcome {
+    /// Run one ReadAccount operation through its declared state machine.
+    pub fn run(&self, request: &ReadAccountRequest) -> ReadAccountOutcome {
         let mut state = transition(
-            rpc_exchange_flow::State::Accepted,
-            rpc_exchange_flow::Event::Accept,
+            read_account_flow::State::Accepted,
+            read_account_flow::Event::Accept,
         );
-        let body = match encode_request(request) {
+        let body = match encode_read_account_request(request) {
             Ok(body) => body,
             Err(error) => {
-                state = transition(state, rpc_exchange_flow::Event::Send);
+                state = transition(state, read_account_flow::Event::Send);
                 let unsupported = matches!(
                     error,
                     ScanAccountsError::WrongNetwork | ScanAccountsError::UnsupportedMethod
@@ -146,15 +180,12 @@ impl<'a> RpcTask<'a> {
                 state = transition(
                     state,
                     if unsupported {
-                        rpc_exchange_flow::Event::UnsupportedQuery
+                        read_account_flow::Event::UnsupportedQuery
                     } else {
-                        rpc_exchange_flow::Event::HttpRefused
+                        read_account_flow::Event::HttpRefused
                     },
                 );
-                return finish_exchange(
-                    state,
-                    failure_outcome(rpc_class_for_error(error), generic_stop_for_error(error)),
-                );
+                return ReadAccountOutcome::failure(state, error);
             }
         };
 
@@ -163,92 +194,62 @@ impl<'a> RpcTask<'a> {
             body,
         }) {
             Err(RpcTransportError::Timeout) => {
-                state = transition(state, rpc_exchange_flow::Event::TransportTimedOut);
-                state = transition(state, rpc_exchange_flow::Event::Receive);
-                finish_exchange(
-                    state,
-                    failure_outcome(RpcResultClass::UnavailableTimeout, StopReason::Timeout),
-                )
+                state = transition(state, read_account_flow::Event::TransportTimedOut);
+                state = transition(state, read_account_flow::Event::Receive);
+                ReadAccountOutcome::failure(state, ScanAccountsError::TransportTimeout)
             }
             Err(RpcTransportError::ConnectionFailed) => {
-                state = transition(state, rpc_exchange_flow::Event::TransportFailed);
-                state = transition(state, rpc_exchange_flow::Event::Receive);
-                finish_exchange(
-                    state,
-                    failure_outcome(RpcResultClass::Failed, StopReason::SourceFailed),
-                )
+                state = transition(state, read_account_flow::Event::TransportFailed);
+                state = transition(state, read_account_flow::Event::Receive);
+                ReadAccountOutcome::failure(state, ScanAccountsError::TransportFailed)
             }
             Ok(response) => {
-                state = transition(state, rpc_exchange_flow::Event::Send);
+                state = transition(state, read_account_flow::Event::Send);
                 if let Some(stop) = classify_http_status(response.status) {
-                    state = transition(state, rpc_exchange_flow::Event::HttpRefused);
-                    return finish_exchange(state, failure_outcome(class_for_stop(stop), stop));
+                    state = transition(state, read_account_flow::Event::HttpRefused);
+                    return ReadAccountOutcome::http_failure(state, stop);
                 }
-                state = transition(state, rpc_exchange_flow::Event::Receive);
+                state = transition(state, read_account_flow::Event::Receive);
 
                 let parsed = match parse_rpc_response_detailed(&response.body, RPC_ID) {
                     Ok(parsed) => parsed,
-                    Err(error) => {
-                        return finish_exchange(
-                            state,
-                            failure_outcome(
-                                rpc_class_for_error(error),
-                                generic_stop_for_error(error),
-                            ),
-                        );
-                    }
+                    Err(error) => return ReadAccountOutcome::failure(state, error),
                 };
-                let decoded = match decode_response(&request.query, &parsed) {
+                let decoded = match decode_account_info_detailed(&parsed.result, &request.address) {
                     Ok(decoded) => decoded,
-                    Err(error) => {
-                        return finish_exchange(
-                            state,
-                            failure_outcome(
-                                rpc_class_for_error(error),
-                                generic_stop_for_error(error),
-                            ),
-                        );
-                    }
+                    Err(error) => return ReadAccountOutcome::failure(state, error),
                 };
 
-                let (requested_cursor, is_program_accounts) = match &request.query {
-                    RpcQuery::AccountInfo { .. } => (None, false),
-                };
-                let next_cursor = if is_program_accounts {
-                    parsed.next_cursor.clone()
-                } else {
-                    None
-                };
-                let (class, stop_reason) = if parsed.truncated {
+                let (class, stop_reason, error) = if parsed.truncated {
                     (
-                        RpcResultClass::StoppedByBudget,
+                        ReadAccountResultClass::StoppedByBudget,
                         Some(StopReason::LimitReached),
+                        Some(ReadAccountError::Truncated),
                     )
                 } else if parsed.interrupted {
                     (
-                        RpcResultClass::Failed,
+                        ReadAccountResultClass::Failed,
                         Some(StopReason::PaginationInterrupted),
+                        Some(ReadAccountError::PaginationInterrupted),
                     )
                 } else if decoded.context_slot.is_none() {
-                    (RpcResultClass::Failed, Some(StopReason::SourceFailed))
-                } else if is_program_accounts
-                    && cursor_is_duplicate(requested_cursor, next_cursor.as_deref())
-                {
                     (
-                        RpcResultClass::StoppedDuplicateCursor,
-                        Some(StopReason::DuplicateCursor),
+                        ReadAccountResultClass::Failed,
+                        Some(StopReason::SourceFailed),
+                        Some(ReadAccountError::SlotMissing),
                     )
                 } else {
-                    (RpcResultClass::Complete, None)
+                    (ReadAccountResultClass::Complete, None, None)
                 };
-                let outcome = RpcCallOutcome {
+                let outcome = ReadAccountOutcome {
+                    terminal: read_account_flow::State::Finalizing,
                     result_class: class,
                     context_slot: decoded.context_slot,
-                    accounts: decoded.accounts,
-                    next_cursor,
+                    account: decoded.accounts.into_iter().next(),
                     stop_reason,
+                    error,
                 };
-                finish_exchange(state, outcome)
+                finish_read_account(state, outcome)
             }
         }
     }
@@ -391,84 +392,134 @@ fn scan_step(
 }
 
 fn transition(
-    state: rpc_exchange_flow::State,
-    event: rpc_exchange_flow::Event,
-) -> rpc_exchange_flow::State {
+    state: read_account_flow::State,
+    event: read_account_flow::Event,
+) -> read_account_flow::State {
     state.step(event).unwrap_or_else(|| {
         panic!(
-            "rpc_exchange_flow has no cell from {:?} on {:?}",
+            "read_account_flow has no cell from {:?} on {:?}",
             state, event
         )
     })
 }
 
-fn finish_exchange(state: rpc_exchange_flow::State, outcome: RpcCallOutcome) -> RpcTaskOutcome {
+fn finish_read_account(
+    state: read_account_flow::State,
+    mut outcome: ReadAccountOutcome,
+) -> ReadAccountOutcome {
     let class = outcome.result_class;
     let decoding_event = match class {
-        RpcResultClass::Complete => rpc_exchange_flow::Event::Decode,
-        RpcResultClass::StoppedByBudget => rpc_exchange_flow::Event::BudgetExhausted,
-        RpcResultClass::StoppedDuplicateCursor => rpc_exchange_flow::Event::DuplicateCursorStop,
-        RpcResultClass::UnavailableTimeout
-        | RpcResultClass::Refused
-        | RpcResultClass::Failed
-        | RpcResultClass::Unsupported => rpc_exchange_flow::Event::DecodeFailed,
+        ReadAccountResultClass::Complete => read_account_flow::Event::Decode,
+        ReadAccountResultClass::StoppedByBudget => read_account_flow::Event::BudgetExhausted,
+        ReadAccountResultClass::StoppedDuplicateCursor => {
+            read_account_flow::Event::DuplicateCursorStop
+        }
+        ReadAccountResultClass::UnavailableTimeout
+        | ReadAccountResultClass::Refused
+        | ReadAccountResultClass::Failed
+        | ReadAccountResultClass::Unsupported => read_account_flow::Event::DecodeFailed,
     };
     let reach_event = match class {
-        RpcResultClass::Complete => rpc_exchange_flow::Event::ReachComplete,
-        RpcResultClass::UnavailableTimeout => rpc_exchange_flow::Event::ReachTimeout,
-        RpcResultClass::Refused => rpc_exchange_flow::Event::ReachRefused,
-        RpcResultClass::StoppedByBudget => rpc_exchange_flow::Event::ReachBudget,
-        RpcResultClass::StoppedDuplicateCursor => rpc_exchange_flow::Event::ReachDuplicateCursor,
-        RpcResultClass::Failed => rpc_exchange_flow::Event::ReachFailed,
-        RpcResultClass::Unsupported => rpc_exchange_flow::Event::ReachUnsupported,
+        ReadAccountResultClass::Complete => read_account_flow::Event::ReachComplete,
+        ReadAccountResultClass::UnavailableTimeout => read_account_flow::Event::ReachTimeout,
+        ReadAccountResultClass::Refused => read_account_flow::Event::ReachRefused,
+        ReadAccountResultClass::StoppedByBudget => read_account_flow::Event::ReachBudget,
+        ReadAccountResultClass::StoppedDuplicateCursor => {
+            read_account_flow::Event::ReachDuplicateCursor
+        }
+        ReadAccountResultClass::Failed => read_account_flow::Event::ReachFailed,
+        ReadAccountResultClass::Unsupported => read_account_flow::Event::ReachUnsupported,
     };
     let finalizing = transition(transition(state, decoding_event), reach_event);
     debug_assert_eq!(finalizing, class.terminal_state());
-    RpcTaskOutcome::new(finalizing, outcome)
+    outcome.terminal = finalizing;
+    outcome
 }
 
-fn failure_outcome(class: RpcResultClass, stop: StopReason) -> RpcCallOutcome {
-    RpcCallOutcome {
+fn failure_outcome(
+    class: ReadAccountResultClass,
+    stop: StopReason,
+    error: ReadAccountError,
+) -> ReadAccountOutcome {
+    ReadAccountOutcome {
+        terminal: read_account_flow::State::Finalizing,
         result_class: class,
         context_slot: None,
-        accounts: Vec::new(),
-        next_cursor: None,
+        account: None,
         stop_reason: Some(stop),
+        error: Some(error),
     }
 }
 
-fn class_for_stop(stop: StopReason) -> RpcResultClass {
+fn read_error_from_scan(error: ScanAccountsError) -> ReadAccountError {
+    match error {
+        ScanAccountsError::InvalidEndpoint => ReadAccountError::InvalidEndpoint,
+        ScanAccountsError::WrongNetwork => ReadAccountError::WrongNetwork,
+        ScanAccountsError::InvalidRequest => ReadAccountError::InvalidRequest,
+        ScanAccountsError::Redirected => ReadAccountError::Redirected,
+        ScanAccountsError::TransportTimeout => ReadAccountError::TransportTimeout,
+        ScanAccountsError::TransportFailed => ReadAccountError::TransportFailed,
+        ScanAccountsError::HttpRejected => ReadAccountError::HttpRejected,
+        ScanAccountsError::JsonRpcRejected => ReadAccountError::JsonRpcRejected,
+        ScanAccountsError::UnsupportedMethod => ReadAccountError::UnsupportedMethod,
+        ScanAccountsError::RateLimited => ReadAccountError::JsonRpcRateLimited,
+        ScanAccountsError::ServerFailed => ReadAccountError::ServerFailed,
+        ScanAccountsError::PaginationInterrupted => ReadAccountError::PaginationInterrupted,
+        ScanAccountsError::Truncated => ReadAccountError::Truncated,
+        ScanAccountsError::SlotMissing => ReadAccountError::SlotMissing,
+        ScanAccountsError::MalformedResponse
+        | ScanAccountsError::DuplicateCursor
+        | ScanAccountsError::SlotBelowFloor => ReadAccountError::MalformedResponse,
+    }
+}
+
+fn http_error_for_stop(stop: StopReason) -> ReadAccountError {
     match stop {
-        StopReason::LimitReached => RpcResultClass::StoppedByBudget,
-        StopReason::DuplicateCursor => RpcResultClass::StoppedDuplicateCursor,
-        StopReason::Timeout => RpcResultClass::UnavailableTimeout,
-        StopReason::Rejected => RpcResultClass::Refused,
-        StopReason::Unsupported => RpcResultClass::Unsupported,
-        StopReason::SourceFailed | StopReason::PaginationInterrupted => RpcResultClass::Failed,
+        StopReason::Timeout => ReadAccountError::TransportTimeout,
+        StopReason::LimitReached => ReadAccountError::RateLimited,
+        StopReason::Rejected => ReadAccountError::HttpRejected,
+        StopReason::Unsupported => ReadAccountError::UnsupportedMethod,
+        StopReason::DuplicateCursor => ReadAccountError::MalformedResponse,
+        StopReason::SourceFailed | StopReason::PaginationInterrupted => {
+            ReadAccountError::ServerFailed
+        }
     }
 }
 
-fn rpc_class_for_error(error: ScanAccountsError) -> RpcResultClass {
+fn class_for_stop(stop: StopReason) -> ReadAccountResultClass {
+    match stop {
+        StopReason::LimitReached => ReadAccountResultClass::StoppedByBudget,
+        StopReason::DuplicateCursor => ReadAccountResultClass::StoppedDuplicateCursor,
+        StopReason::Timeout => ReadAccountResultClass::UnavailableTimeout,
+        StopReason::Rejected => ReadAccountResultClass::Refused,
+        StopReason::Unsupported => ReadAccountResultClass::Unsupported,
+        StopReason::SourceFailed | StopReason::PaginationInterrupted => {
+            ReadAccountResultClass::Failed
+        }
+    }
+}
+
+fn rpc_class_for_error(error: ScanAccountsError) -> ReadAccountResultClass {
     match error {
         ScanAccountsError::InvalidEndpoint
         | ScanAccountsError::InvalidRequest
         | ScanAccountsError::Redirected
         | ScanAccountsError::HttpRejected
-        | ScanAccountsError::JsonRpcRejected => RpcResultClass::Refused,
+        | ScanAccountsError::JsonRpcRejected => ReadAccountResultClass::Refused,
         ScanAccountsError::WrongNetwork | ScanAccountsError::UnsupportedMethod => {
-            RpcResultClass::Unsupported
+            ReadAccountResultClass::Unsupported
         }
-        ScanAccountsError::TransportTimeout => RpcResultClass::UnavailableTimeout,
+        ScanAccountsError::TransportTimeout => ReadAccountResultClass::UnavailableTimeout,
         ScanAccountsError::RateLimited | ScanAccountsError::Truncated => {
-            RpcResultClass::StoppedByBudget
+            ReadAccountResultClass::StoppedByBudget
         }
-        ScanAccountsError::DuplicateCursor => RpcResultClass::StoppedDuplicateCursor,
+        ScanAccountsError::DuplicateCursor => ReadAccountResultClass::StoppedDuplicateCursor,
         ScanAccountsError::TransportFailed
         | ScanAccountsError::ServerFailed
         | ScanAccountsError::PaginationInterrupted
         | ScanAccountsError::SlotMissing
         | ScanAccountsError::SlotBelowFloor
-        | ScanAccountsError::MalformedResponse => RpcResultClass::Failed,
+        | ScanAccountsError::MalformedResponse => ReadAccountResultClass::Failed,
     }
 }
 
@@ -535,15 +586,6 @@ fn validate_url_detailed(url: &str) -> Result<(), ScanAccountsError> {
     Ok(())
 }
 
-fn validate_query(query: &RpcQuery) -> Result<(), StopReason> {
-    match query {
-        RpcQuery::AccountInfo { address } => {
-            WalletAddress::parse(address.as_str()).map_err(|_| StopReason::Rejected)?;
-        }
-    }
-    Ok(())
-}
-
 fn validate_scan_request(request: &ScanAccountsRequest) -> Result<(), ScanAccountsError> {
     validate_url_detailed(&request.url)?;
     WalletAddress::parse(request.program_id.as_str())
@@ -551,21 +593,21 @@ fn validate_scan_request(request: &ScanAccountsRequest) -> Result<(), ScanAccoun
     Ok(())
 }
 
-/// Encode one JSON-RPC 2.0 AccountInfo request.
-fn encode_request(request: &RpcCallRequest) -> Result<String, ScanAccountsError> {
+/// Encode one JSON-RPC 2.0 ReadAccount request.
+fn encode_read_account_request(request: &ReadAccountRequest) -> Result<String, ScanAccountsError> {
     validate_url_detailed(&request.url)?;
-    validate_query(&request.query).map_err(|_| ScanAccountsError::InvalidRequest)?;
-    let (method, params) = match &request.query {
-        RpcQuery::AccountInfo { address } => (
-            "getAccountInfo",
-            json!([address.as_str(), { "encoding": "base64" }]),
-        ),
-    };
+    WalletAddress::parse(request.address.as_str())
+        .map_err(|_| ScanAccountsError::InvalidRequest)?;
+    let mut config = Map::new();
+    config.insert("encoding".to_string(), json!("base64"));
+    if request.confirmed {
+        config.insert("commitment".to_string(), json!("confirmed"));
+    }
     let body = json!({
         "jsonrpc": "2.0",
         "id": RPC_ID,
-        "method": method,
-        "params": params,
+        "method": "getAccountInfo",
+        "params": [request.address.as_str(), Value::Object(config)],
     });
     serde_json::to_string(&body).map_err(|_| ScanAccountsError::MalformedResponse)
 }
@@ -1024,15 +1066,6 @@ fn decode_account_info_detailed(
     })
 }
 
-fn decode_response(
-    query: &RpcQuery,
-    parsed: &ParsedResponse,
-) -> Result<DecodedResponse, ScanAccountsError> {
-    match query {
-        RpcQuery::AccountInfo { address } => decode_account_info_detailed(&parsed.result, address),
-    }
-}
-
 #[cfg(test)]
 fn decode_account_info(
     result: &Value,
@@ -1062,10 +1095,11 @@ mod tests {
     const ACCOUNT_B: &str = "4vJM1pRTVmvyFSTNeJ7YXHnxYzPEajgaYJ8XaETUC2a";
     const MAINNET_URL: &str = "https://api.mainnet-beta.solana.com";
 
-    fn request(query: RpcQuery) -> RpcCallRequest {
-        RpcCallRequest {
+    fn read_request(address: AccountId) -> ReadAccountRequest {
+        ReadAccountRequest {
             url: MAINNET_URL.to_string(),
-            query,
+            address,
+            confirmed: false,
         }
     }
 
@@ -1249,10 +1283,7 @@ mod tests {
 
     #[test]
     fn request_encoding_uses_account_info_with_base64() {
-        let body = encode_request(&request(RpcQuery::AccountInfo {
-            address: AccountId::new(ACCOUNT_A),
-        }))
-        .unwrap();
+        let body = encode_read_account_request(&read_request(AccountId::new(ACCOUNT_A))).unwrap();
         let value: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(value["jsonrpc"], "2.0");
         assert_eq!(value["id"], 1);
@@ -1293,11 +1324,9 @@ mod tests {
             Err(ScanAccountsError::InvalidRequest)
         );
 
-        let bad_address = request(RpcQuery::AccountInfo {
-            address: AccountId::new("0OIl"),
-        });
+        let bad_address = read_request(AccountId::new("0OIl"));
         assert_eq!(
-            encode_request(&bad_address),
+            encode_read_account_request(&bad_address),
             Err(ScanAccountsError::InvalidRequest)
         );
     }
@@ -1513,24 +1542,33 @@ mod tests {
 
     #[test]
     fn stop_reason_table_maps_every_class() {
-        let cases: &[(StopReason, RpcResultClass)] = &[
-            (StopReason::LimitReached, RpcResultClass::StoppedByBudget),
+        let cases: &[(StopReason, ReadAccountResultClass)] = &[
+            (
+                StopReason::LimitReached,
+                ReadAccountResultClass::StoppedByBudget,
+            ),
             (
                 StopReason::DuplicateCursor,
-                RpcResultClass::StoppedDuplicateCursor,
+                ReadAccountResultClass::StoppedDuplicateCursor,
             ),
-            (StopReason::Timeout, RpcResultClass::UnavailableTimeout),
-            (StopReason::Rejected, RpcResultClass::Refused),
-            (StopReason::Unsupported, RpcResultClass::Unsupported),
-            (StopReason::SourceFailed, RpcResultClass::Failed),
-            (StopReason::PaginationInterrupted, RpcResultClass::Failed),
+            (
+                StopReason::Timeout,
+                ReadAccountResultClass::UnavailableTimeout,
+            ),
+            (StopReason::Rejected, ReadAccountResultClass::Refused),
+            (StopReason::Unsupported, ReadAccountResultClass::Unsupported),
+            (StopReason::SourceFailed, ReadAccountResultClass::Failed),
+            (
+                StopReason::PaginationInterrupted,
+                ReadAccountResultClass::Failed,
+            ),
         ];
         for (stop, class) in cases {
             assert_eq!(class_for_stop(*stop), *class);
-            let outcome = failure_outcome(*class, *stop);
+            let outcome = failure_outcome(*class, *stop, http_error_for_stop(*stop));
             assert_eq!(outcome.result_class, *class);
             assert_eq!(outcome.stop_reason, Some(*stop));
-            assert!(outcome.accounts.is_empty());
+            assert!(outcome.account.is_none());
             assert_eq!(outcome.context_slot, None);
         }
         let _ = ACCOUNT_B;

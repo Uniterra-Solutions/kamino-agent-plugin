@@ -61,9 +61,10 @@ fn default_metrics_config() -> MetricsConfig {
     MetricsConfig::new(endpoint::default_metrics_endpoint().as_str())
 }
 
-/// Drive the KLend scan task by forwarding each Host-supplied scan page event
-/// into the task; the plugin never calls an account-source callback for scans.
-fn run_klend_with_forwarded_scan(
+/// Drive the KLend read task by forwarding each Host-supplied scan page and
+/// reserve-account read event into the task; the plugin never calls an
+/// account-source callback directly.
+fn run_klend_with_forwarded_reads(
     input: &KlendReadRequest,
     source: &mut dyn KlendAccountSource,
 ) -> ExternalEvidence {
@@ -73,9 +74,14 @@ fn run_klend_with_forwarded_scan(
         let page = source.scan_program_accounts(&query);
         match task.accept_scan_page(page) {
             Some(next) => query = next,
-            None => return task.finish(source),
+            None => break,
         }
     }
+    while let Some(query) = task.next_account_query() {
+        let response = source.get_account(&query.address);
+        task.accept_account(response);
+    }
+    task.finish()
 }
 
 /// Concrete task runner for the real CLI and offline acceptance harnesses.
@@ -373,9 +379,9 @@ impl HostTasks for RealTaskRunner {
     ) -> ExternalEvidence {
         if input.target.scope.network != Network::MainnetBeta {
             let mut source = UnsupportedKlendSource;
-            return run_klend_with_forwarded_scan(&input, &mut source);
+            return run_klend_with_forwarded_reads(&input, &mut source);
         }
-        run_klend_with_forwarded_scan(&input, self.klend_source.as_mut())
+        run_klend_with_forwarded_reads(&input, self.klend_source.as_mut())
     }
 
     fn collect_metrics(&mut self, input: MetricsReadRequest) -> ExternalEvidence {

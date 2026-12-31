@@ -1,31 +1,32 @@
-//! Generic JSON-RPC exchange plugin boundary declarations.
+//! JSON-RPC read plugin boundary declarations.
 //!
-//! The plugin owns only the RPC exchange task machine, its task handle and the
-//! declared request, query, answer, transport and result-class types. Timeout,
+//! The plugin owns the ReadAccount operation machine, the ScanAccounts page
+//! operation machine, the position read/batch machines, their task handles and
+//! the declared request, answer, transport and result-class types. Timeout,
 //! retry and backoff scheduling stay in the Host outside every task machine.
 //!
-//! Only the task machine, task handle and declared boundary types are public;
-//! exchange internals stay private:
+//! Only the task machines, task handles and declared boundary types are
+//! public; exchange internals stay private:
 //!
 //! ```compile_fail
-//! use uniclaviger_rpc::exchange::RpcTask;
+//! use uniclaviger_rpc::exchange::ReadAccountTask;
 //! ```
 //!
 //! ```compile_fail
-//! use uniclaviger_rpc::exchange::run_exchange;
+//! use uniclaviger_rpc::exchange::run_read_account;
 //! ```
 //!
 //! ```compile_fail
-//! use uniclaviger_rpc::RpcTaskOutcome::new;
+//! use uniclaviger_rpc::ReadAccountOutcome::failure;
 //! ```
 //!
 //! Private handle fields cannot be constructed from outside the crate:
 //!
 //! ```compile_fail
-//! use uniclaviger_rpc::{RpcTask, RpcTransport};
+//! use uniclaviger_rpc::{ReadAccountTask, RpcTransport};
 //!
 //! fn main(transport: &dyn RpcTransport) {
-//!     let _ = RpcTask { transport };
+//!     let _ = ReadAccountTask { transport };
 //! }
 //! ```
 
@@ -55,22 +56,21 @@
 mod exchange;
 mod position_read;
 
-/// RPC exchange task state machine, result classes and terminal outcome.
+/// Operation task state machines and result classes.
 pub mod task;
 
 use serde::{Deserialize, Serialize};
-use uniclaviger_data::contracts::StopReason;
-use uniclaviger_data::shapes::{AccountFilter, AccountId, ChainAccount, Slot};
+use uniclaviger_data::shapes::{AccountFilter, AccountId, Slot};
 use uniclaviger_kernel::data;
 
-pub use exchange::{RpcTask, ScanAccountsOutcome, ScanAccountsTask};
+pub use exchange::{ReadAccountOutcome, ReadAccountTask, ScanAccountsOutcome, ScanAccountsTask};
 pub use position_read::{
     PositionBatchOutcome, PositionBatchTask, PositionReadBatchEntry, PositionReadEndpoint,
     PositionReadError, PositionReadOutcome, PositionReadRequest, PositionReadTask,
 };
 pub use task::{
-    PositionReadResultClass, RpcResultClass, RpcTaskOutcome, ScanAccountsResultClass,
-    position_batch_flow, position_read_flow, rpc_exchange_flow, scan_accounts_flow,
+    PositionReadResultClass, ReadAccountResultClass, ScanAccountsResultClass, position_batch_flow,
+    position_read_flow, read_account_flow, scan_accounts_flow,
 };
 
 data! {
@@ -83,13 +83,12 @@ data! {
 }
 
 data! {
-    /// Query issued by one generic RPC exchange.
+    /// Input to one ReadAccount operation.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum RpcQuery {
-        AccountInfo {
-            address: AccountId,
-        },
+    pub struct ReadAccountRequest {
+        pub url: String,
+        pub address: AccountId,
+        pub confirmed: bool,
     }
 }
 
@@ -118,6 +117,27 @@ data! {
     }
 }
 
+/// Typed read failure classification owned by the ReadAccount operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReadAccountError {
+    InvalidEndpoint,
+    WrongNetwork,
+    InvalidRequest,
+    Redirected,
+    TransportTimeout,
+    TransportFailed,
+    HttpRejected,
+    JsonRpcRejected,
+    UnsupportedMethod,
+    RateLimited,
+    JsonRpcRateLimited,
+    ServerFailed,
+    PaginationInterrupted,
+    Truncated,
+    SlotMissing,
+    MalformedResponse,
+}
+
 /// Typed scan failure classification owned by the ScanAccounts operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScanAccountsError {
@@ -138,27 +158,6 @@ pub enum ScanAccountsError {
     SlotMissing,
     SlotBelowFloor,
     MalformedResponse,
-}
-
-data! {
-    /// Input to one RPC exchange task.
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct RpcCallRequest {
-        pub url: String,
-        pub query: RpcQuery,
-    }
-}
-
-data! {
-    /// Answer returned by one RPC exchange task.
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct RpcCallOutcome {
-        pub result_class: RpcResultClass,
-        pub context_slot: Option<Slot>,
-        pub accounts: Vec<ChainAccount>,
-        pub next_cursor: Option<String>,
-        pub stop_reason: Option<StopReason>,
-    }
 }
 
 /// One outbound HTTP POST issued through the injected RPC transport.

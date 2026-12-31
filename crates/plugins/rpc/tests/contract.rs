@@ -4,9 +4,9 @@ use uniclaviger_data::contracts::StopReason;
 use uniclaviger_data::shapes::{AccountFilter, AccountId, ChainAccount, Slot};
 use uniclaviger_kernel::{MachineSpec, validate_machine};
 use uniclaviger_rpc::{
-    DataSlice, RpcCallOutcome, RpcCallRequest, RpcHttpRequest, RpcHttpResponse, RpcQuery,
-    RpcResultClass, RpcTaskOutcome, RpcTransport, RpcTransportError, ScanAccountsRequest,
-    rpc_exchange_flow, scan_accounts_flow,
+    DataSlice, ReadAccountError, ReadAccountOutcome, ReadAccountRequest, ReadAccountResultClass,
+    RpcHttpRequest, RpcHttpResponse, RpcTransport, RpcTransportError, ScanAccountsRequest,
+    read_account_flow, scan_accounts_flow,
 };
 
 fn assert_machine(name: &str, spec: &MachineSpec, path: &[&str], expected: &[&str]) {
@@ -29,14 +29,14 @@ fn assert_machine(name: &str, spec: &MachineSpec, path: &[&str], expected: &[&st
 }
 
 #[test]
-fn rpc_exchange_machine_has_declared_paths_and_no_waiting_states() {
+fn read_account_machine_has_declared_paths_and_no_waiting_states() {
     assert!(
-        rpc_exchange_flow::SPEC.open.is_empty(),
-        "rpc_exchange_flow must close open states with explicit reject cells"
+        read_account_flow::SPEC.open.is_empty(),
+        "read_account_flow must close open states with explicit reject cells"
     );
     assert_machine(
-        "rpc_exchange_flow",
-        &rpc_exchange_flow::SPEC,
+        "read_account_flow",
+        &read_account_flow::SPEC,
         &["Accept", "Send", "Receive", "Decode", "ReachComplete"],
         &[
             "Accepted",
@@ -48,8 +48,8 @@ fn rpc_exchange_machine_has_declared_paths_and_no_waiting_states() {
         ],
     );
     assert_machine(
-        "rpc_exchange_flow",
-        &rpc_exchange_flow::SPEC,
+        "read_account_flow",
+        &read_account_flow::SPEC,
         &[
             "Accept",
             "TransportTimedOut",
@@ -66,10 +66,10 @@ fn rpc_exchange_machine_has_declared_paths_and_no_waiting_states() {
             "UnavailableTimeout",
         ],
     );
-    for state in rpc_exchange_flow::SPEC
+    for state in read_account_flow::SPEC
         .states
         .iter()
-        .chain(rpc_exchange_flow::SPEC.events.iter())
+        .chain(read_account_flow::SPEC.events.iter())
     {
         let lower = state.to_ascii_lowercase();
         for forbidden in ["wait", "retry", "backoff", "sleep", "poll"] {
@@ -138,26 +138,29 @@ fn scan_accounts_machine_has_declared_paths_and_closed_open() {
 #[test]
 fn every_result_class_maps_to_its_terminal_state() {
     let classes = [
-        RpcResultClass::Complete,
-        RpcResultClass::UnavailableTimeout,
-        RpcResultClass::Refused,
-        RpcResultClass::StoppedByBudget,
-        RpcResultClass::StoppedDuplicateCursor,
-        RpcResultClass::Failed,
-        RpcResultClass::Unsupported,
+        ReadAccountResultClass::Complete,
+        ReadAccountResultClass::UnavailableTimeout,
+        ReadAccountResultClass::Refused,
+        ReadAccountResultClass::StoppedByBudget,
+        ReadAccountResultClass::StoppedDuplicateCursor,
+        ReadAccountResultClass::Failed,
+        ReadAccountResultClass::Unsupported,
     ];
     for class in classes {
         let terminal = class.terminal_state();
-        assert_eq!(RpcResultClass::from_terminal(terminal), Some(class));
+        assert_eq!(ReadAccountResultClass::from_terminal(terminal), Some(class));
     }
     for nonterminal_state in [
-        rpc_exchange_flow::State::Accepted,
-        rpc_exchange_flow::State::Sending,
-        rpc_exchange_flow::State::Receiving,
-        rpc_exchange_flow::State::Decoding,
-        rpc_exchange_flow::State::Finalizing,
+        read_account_flow::State::Accepted,
+        read_account_flow::State::Sending,
+        read_account_flow::State::Receiving,
+        read_account_flow::State::Decoding,
+        read_account_flow::State::Finalizing,
     ] {
-        assert_eq!(RpcResultClass::from_terminal(nonterminal_state), None);
+        assert_eq!(
+            ReadAccountResultClass::from_terminal(nonterminal_state),
+            None
+        );
     }
 }
 
@@ -192,34 +195,33 @@ fn declared_query_outcome_and_transport_types_are_importable_and_round_trip() {
     let decoded: ScanAccountsRequest = serde_json::from_str(&encoded).unwrap();
     assert_eq!(decoded, program_accounts);
 
-    let account_info = RpcCallRequest {
+    let account_info = ReadAccountRequest {
         url: "https://example.invalid/rpc".to_string(),
-        query: RpcQuery::AccountInfo {
-            address: AccountId::new("g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT"),
-        },
+        address: AccountId::new("g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT"),
+        confirmed: false,
     };
     let account_encoded = serde_json::to_string(&account_info).unwrap();
     assert_eq!(
-        serde_json::from_str::<RpcCallRequest>(&account_encoded).unwrap(),
+        serde_json::from_str::<ReadAccountRequest>(&account_encoded).unwrap(),
         account_info
     );
 
-    let outcome = RpcCallOutcome {
-        result_class: RpcResultClass::Complete,
+    let outcome = ReadAccountOutcome {
+        terminal: read_account_flow::State::Finalizing,
+        result_class: ReadAccountResultClass::Complete,
         context_slot: Some(Slot(77)),
-        accounts: vec![ChainAccount {
+        account: Some(ChainAccount {
             address: AccountId::new("g35TxFqwMx95vCk63fTxGTHb6ei4W24qg5t2x6xD3cT"),
-            owner: AccountId::new("KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD"),
+            owner: AccountId::new("KLend2g3cP87fffoy8q1mMqGKjrxjC8boSyAYavgmjD"),
             data: vec![4, 5, 6],
             slot: Some(Slot(77)),
-        }],
-        next_cursor: Some("cursor-2".to_string()),
+        }),
         stop_reason: Some(StopReason::LimitReached),
+        error: Some(ReadAccountError::RateLimited),
     };
-    let terminal = RpcResultClass::Complete.terminal_state();
-    let task_outcome = RpcTaskOutcome::new(terminal, outcome.clone());
-    assert_eq!(task_outcome.result_class, RpcResultClass::Complete);
-    assert_eq!(task_outcome.outcome, outcome);
+    let terminal = ReadAccountResultClass::Complete.terminal_state();
+    assert_eq!(terminal, read_account_flow::State::Complete);
+    assert_eq!(outcome.result_class, ReadAccountResultClass::Complete);
 
     let transport = RecordingTransport {
         response: Ok(RpcHttpResponse {
