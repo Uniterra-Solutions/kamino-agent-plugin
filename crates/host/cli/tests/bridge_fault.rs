@@ -1482,3 +1482,81 @@ fn resolve_evidence_operation_owns_source_status_evidence_and_removes_duplicate_
         );
     }
 }
+
+#[test]
+fn credit_evidence_judgement_is_owned_once_by_resolve_evidence_and_removes_duplicate_paths() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let status = std::fs::read_to_string(
+        manifest_dir.join("../../components/bridge-transfer/src/status.rs"),
+    )
+    .unwrap();
+    for required in [
+        "enum DestinationCreditEvidence {",
+        "NotConsumed,",
+        "Credited(BridgeTransactionIdentity),",
+        "CreditEvidenceMissingTransaction,",
+        "ConsumedWithoutCreditEvidence,",
+        "fn judge_destination_credit_evidence(",
+    ] {
+        assert!(
+            status.contains(required),
+            "ResolveEvidence must own the single typed destination credit judgement: {required:?}"
+        );
+    }
+    for (needle, expected) in [
+        ("\"destinationConsumed\"", 1usize),
+        ("\"destinationCreditEvidence\"", 1),
+        ("\"destinationThirdPartyTx\"", 1),
+        (
+            "message already consumed on the destination chain by a third party; verified destination credit evidence; do not resend",
+            1,
+        ),
+        (
+            "message already consumed but destination credit evidence is missing; verify manually",
+            1,
+        ),
+        (
+            "verify the destination credit evidence manually; never resend a consumed message",
+            1,
+        ),
+    ] {
+        assert_eq!(
+            status.matches(needle).count(),
+            expected,
+            "ResolveEvidence must derive/emit destination credit evidence once: {needle:?}"
+        );
+    }
+    for duplicate in [
+        "let consumed = fact_value(",
+        "let credit_evidence = fact_value(",
+    ] {
+        assert!(
+            !status.contains(duplicate),
+            "ResolveEvidence must not keep duplicate raw credit fact derivation: {duplicate:?}"
+        );
+    }
+    let read = std::fs::read_to_string(manifest_dir.join("src/host/bridge_read.rs")).unwrap();
+    let store =
+        std::fs::read_to_string(manifest_dir.join("../../plugins/store/src/bridge.rs")).unwrap();
+    let task = std::fs::read_to_string(
+        manifest_dir.join("../../components/bridge-transfer/src/task.rs"),
+    )
+    .unwrap();
+    for (label, source) in [
+        ("Host bridge_read", read.as_str()),
+        ("store bridge", store.as_str()),
+        ("component task", task.as_str()),
+    ] {
+        for forbidden in [
+            "destinationConsumed",
+            "destinationCreditEvidence",
+            "destinationThirdPartyTx",
+            "judge_destination_credit_evidence(",
+        ] {
+            assert!(
+                !source.contains(forbidden),
+                "{label} must not duplicate the ResolveEvidence credit evidence judgement: {forbidden:?}"
+            );
+        }
+    }
+}

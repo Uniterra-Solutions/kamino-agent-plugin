@@ -642,6 +642,36 @@ fn chain_tx_from_last_known(
     None
 }
 
+const DESTINATION_TX_FACT_KEYS: &[&str] = &["destinationThirdPartyTx", "destinationTx"];
+
+/// Single private answer for destination credit evidence recorded on a durable
+/// transfer. ResolveEvidence is the only owner of this judgement; the Host,
+/// store and terminal never re-derive consumed/credit state from raw facts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DestinationCreditEvidence {
+    NotConsumed,
+    Credited(BridgeTransactionIdentity),
+    CreditEvidenceMissingTransaction,
+    ConsumedWithoutCreditEvidence,
+}
+
+fn judge_destination_credit_evidence(record: &BridgeTransferRecord) -> DestinationCreditEvidence {
+    if fact_value(record, "destinationConsumed") != Some("true") {
+        return DestinationCreditEvidence::NotConsumed;
+    }
+    if fact_value(record, "destinationCreditEvidence") != Some("true") {
+        return DestinationCreditEvidence::ConsumedWithoutCreditEvidence;
+    }
+    match chain_tx_from_last_known(
+        record.route().destination(),
+        record,
+        DESTINATION_TX_FACT_KEYS,
+    ) {
+        Some(tx) => DestinationCreditEvidence::Credited(tx),
+        None => DestinationCreditEvidence::CreditEvidenceMissingTransaction,
+    }
+}
+
 fn record_with_attested_message_fact(
     record: &BridgeTransferRecord,
     message_id: MessageId,
@@ -1107,52 +1137,44 @@ fn judge_status(
         }
     }
 
-    let consumed = fact_value(&record, "destinationConsumed") == Some("true");
-    let credit_evidence = fact_value(&record, "destinationCreditEvidence") == Some("true");
-    if consumed {
-        let third_party_tx = chain_tx_from_last_known(
-            record.route().destination(),
-            &record,
-            &["destinationThirdPartyTx", "destinationTx"],
-        );
-        if credit_evidence {
-            if let Some(tx) = third_party_tx {
-                destination_tx = Some(tx.clone());
-                submitted = SubmittedState::True;
-                step_result = BridgeStepResult::Completed;
-                next_step = BridgeNextStep::Complete;
-                if let Ok(next_record) = rebuild_with_confirmed_receive(
-                    &record,
-                    tx,
-                    BridgeTransferStatus::Completed,
-                    BridgeNextStep::Complete,
-                    now,
-                ) {
-                    transitions.push(RecordTransition {
-                        record: next_record.clone(),
-                        observed_at: now,
-                    });
-                    record = next_record;
-                }
-                warnings.push(
-                    "message already consumed on the destination chain by a third party; verified destination credit evidence; do not resend".to_string(),
-                );
-            } else {
-                conflicting = true;
-                report_status = BridgeTransferStatus::ManualIntervention;
-                step_result = BridgeStepResult::Pending;
-                next_step = BridgeNextStep::ManualIntervention;
-                warnings.push(
-                    "message already consumed but destination credit evidence is missing; verify manually".to_string(),
-                );
-                error = Some(bridge_error(
-                    BridgeErrorCode::ManualIntervention,
-                    BridgeStage::Status,
-                    false,
-                    "verify the destination credit evidence manually; never resend a consumed message",
-                ));
+    let credit_evidence = judge_destination_credit_evidence(&record);
+    let consumed = !matches!(credit_evidence, DestinationCreditEvidence::NotConsumed);
+    let credited_tx = match &credit_evidence {
+        DestinationCreditEvidence::Credited(tx) => Some(tx.clone()),
+        _ => None,
+    };
+    match &credit_evidence {
+        DestinationCreditEvidence::NotConsumed => {}
+        DestinationCreditEvidence::Credited(tx) => {
+            destination_tx = Some(tx.clone());
+            submitted = SubmittedState::True;
+            step_result = BridgeStepResult::Completed;
+            next_step = BridgeNextStep::Complete;
+            if let Ok(next_record) = rebuild_with_confirmed_receive(
+                &record,
+                tx.clone(),
+                BridgeTransferStatus::Completed,
+                BridgeNextStep::Complete,
+                now,
+            ) {
+                transitions.push(RecordTransition {
+                    record: next_record.clone(),
+                    observed_at: now,
+                });
+                record = next_record;
             }
-        } else {
+            warnings.push(
+                "message already consumed on the destination chain by a third party; verified destination credit evidence; do not resend".to_string(),
+            );
+        }
+        DestinationCreditEvidence::CreditEvidenceMissingTransaction
+        | DestinationCreditEvidence::ConsumedWithoutCreditEvidence => {
+            if matches!(
+                &credit_evidence,
+                DestinationCreditEvidence::CreditEvidenceMissingTransaction
+            ) {
+                conflicting = true;
+            }
             report_status = BridgeTransferStatus::ManualIntervention;
             step_result = BridgeStepResult::Pending;
             next_step = BridgeNextStep::ManualIntervention;
@@ -1174,11 +1196,13 @@ fn judge_status(
         next_step = BridgeNextStep::Complete;
         destination_tx = record.receive().tx().cloned();
         if destination_tx.is_none() {
-            destination_tx = chain_tx_from_last_known(
-                record.route().destination(),
-                &record,
-                &["destinationThirdPartyTx", "destinationTx"],
-            );
+            destination_tx = credited_tx.or_else(|| {
+                chain_tx_from_last_known(
+                    record.route().destination(),
+                    &record,
+                    DESTINATION_TX_FACT_KEYS,
+                )
+            });
         }
         submitted = SubmittedState::True;
     }
