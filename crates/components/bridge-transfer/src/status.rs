@@ -264,7 +264,6 @@ pub struct StatusResolution {
     pub step_result: BridgeStepResult,
     pub submitted: SubmittedState,
     pub error: Option<BridgeError>,
-    pub fatal_error: Option<BridgeError>,
     pub warnings: Vec<String>,
     pub source_tx: Option<BridgeTransactionIdentity>,
     pub destination_tx: Option<BridgeTransactionIdentity>,
@@ -294,8 +293,6 @@ pub enum ResolveEvidenceInput<'a> {
         expectation: Option<&'a EvidenceExpectation<'a>>,
     },
     Status {
-        command: BridgeCommand,
-        resume: bool,
         record: &'a BridgeTransferRecord,
         source: Option<&'a ObservedSourceEvidence<'a>>,
         proof: Option<&'a ObservedProofEvidence<'a>>,
@@ -350,21 +347,13 @@ impl ResolveEvidenceTask {
                 expectation,
             } => judge_observed_evidence(observed, expectation).map(ResolvedEvidence::Message),
             ResolveEvidenceInput::Status {
-                command,
-                resume,
                 record,
                 source,
                 proof,
                 destination,
                 now,
             } => Ok(ResolvedEvidence::Status(judge_status(
-                command,
-                resume,
-                record,
-                source,
-                proof,
-                destination,
-                now,
+                record, source, proof, destination, now,
             ))),
         };
         let outcome = match judged {
@@ -982,8 +971,6 @@ fn proof_status_from_state(
 
 #[allow(clippy::too_many_arguments)]
 fn judge_status(
-    command: BridgeCommand,
-    resume: bool,
     initial_record: &BridgeTransferRecord,
     source: Option<&ObservedSourceEvidence<'_>>,
     proof: Option<&ObservedProofEvidence<'_>>,
@@ -1246,7 +1233,6 @@ fn judge_status(
                 step_result,
                 submitted,
                 error,
-                fatal_error: None,
                 warnings,
                 source_tx,
                 destination_tx,
@@ -1314,7 +1300,6 @@ fn judge_status(
                 step_result,
                 submitted,
                 error,
-                fatal_error: None,
                 warnings,
                 source_tx,
                 destination_tx,
@@ -1448,43 +1433,6 @@ fn judge_status(
         report_status = BridgeTransferStatus::Completed;
     }
 
-    let mut fatal_error = None;
-    if resume {
-        match BridgeResumePlan::from_record(&record) {
-            Ok(plan) => {
-                next_step = plan.next_step();
-                if !plan.restored_steps().is_empty() {
-                    let restored: Vec<&str> = plan
-                        .restored_steps()
-                        .iter()
-                        .map(|step| step.as_str())
-                        .collect();
-                    warnings.push(format!("restored completed steps: {}", restored.join(",")));
-                }
-                if plan.action() == BridgeResumeAction::RequestReattestationOnly
-                    && command == BridgeCommand::Reattest
-                {
-                    warnings.push(
-                        "reattest only requests a fresh Iris attestation; it never authorizes a chain operation"
-                            .to_string(),
-                    );
-                }
-                if error.is_none() && plan.action() == BridgeResumeAction::Complete {
-                    step_result = BridgeStepResult::Completed;
-                }
-                if error.is_none() && plan.action() == BridgeResumeAction::ManualIntervention {
-                    error = Some(bridge_error(
-                        BridgeErrorCode::ManualIntervention,
-                        BridgeStage::Resume,
-                        false,
-                        "follow the manual intervention guidance; no automatic refund exists",
-                    ));
-                }
-            }
-            Err(resume_error) => fatal_error = Some(resume_error),
-        }
-    }
-
     StatusResolution {
         complete: true,
         proof_request: None,
@@ -1495,7 +1443,6 @@ fn judge_status(
         step_result,
         submitted,
         error,
-        fatal_error,
         warnings,
         source_tx,
         destination_tx,
@@ -1770,6 +1717,29 @@ fn judge_select_message(input: SelectMessageInput) -> SelectMessageOutcome {
     }
 }
 
+uniclaviger_kernel::machine! {
+    /// ResumeTransfer operation: Inspect classifies one durable record into the
+    /// restored completed step set and the next legal operation class. Resume
+    /// never creates a session or preview, never signs and never re-burns.
+    /// Every other cell is an explicit reject returning `None` with no self-loop.
+    pub resume_transfer_flow {
+        initial: Inspect;
+        states { Inspect }
+        terminal { Restored, AwaitProof, ReceivePossible, Complete, ManualIntervention }
+        events { Restored, AwaitProof, ReceivePossible, Complete, ManualIntervention }
+        open {}
+        transitions {
+            Inspect {
+                Restored => Restored,
+                AwaitProof => AwaitProof,
+                ReceivePossible => ReceivePossible,
+                Complete => Complete,
+                ManualIntervention => ManualIntervention,
+            }
+        }
+    }
+}
+
 /// Resume action derived only from durable completed steps and recorded facts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BridgeResumeAction {
@@ -1785,116 +1755,32 @@ pub enum BridgeResumeAction {
     Failed,
 }
 
-/// Resume plan for one durable transfer record. Completed steps are restored as
-/// already done; resume never re-runs an approval, never produces a new burn
-/// for a confirmed or unknown burn and never submits or signs anything.
+/// Declared input for the single ResumeTransfer operation: the durable record
+/// and the command whose resume/reattest projection is requested. Resume never
+/// creates a session or preview, never signs, never broadcasts and never
+/// re-burns.
+#[derive(Debug, Clone)]
+pub struct ResumeTransferInput<'a> {
+    pub command: BridgeCommand,
+    pub record: &'a BridgeTransferRecord,
+}
+
+/// ResumeTransfer answer: the completed step set and the next legal operation.
+/// The answer is produced only by the private ResumeTransfer judgement; Host
+/// and store never re-derive completed steps or next-step state.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BridgeResumePlan {
+pub struct ResumeTransferAnswer {
     transfer_id: BridgeTransferId,
     status: BridgeTransferStatus,
     next_step: BridgeNextStep,
     restored_steps: Vec<BridgeWriteStep>,
     action: BridgeResumeAction,
+    warnings: Vec<String>,
+    manual_intervention_error: Option<BridgeError>,
+    fatal_error: Option<BridgeError>,
 }
 
-impl BridgeResumePlan {
-    pub fn from_record(record: &BridgeTransferRecord) -> Result<Self, BridgeError> {
-        let mut restored_steps = Vec::new();
-        for (step, step_record) in [
-            (BridgeWriteStep::Approve, record.approve()),
-            (BridgeWriteStep::Burn, record.burn()),
-            (BridgeWriteStep::Receive, record.receive()),
-        ] {
-            if matches!(
-                step_record.state(),
-                BridgeStepState::Confirmed | BridgeStepState::Skipped
-            ) {
-                restored_steps.push(step);
-            }
-        }
-        let status = record.status();
-        let has_message_facts = record.message_id().is_some() && record.verified().is_some();
-        let (action, next_step) = match status {
-            BridgeTransferStatus::Precheck | BridgeTransferStatus::Quoted => {
-                (BridgeResumeAction::PrecheckQuote, BridgeNextStep::Precheck)
-            }
-            BridgeTransferStatus::ApproveNeeded | BridgeTransferStatus::ApproveSimulated => {
-                (BridgeResumeAction::SimulateApprove, BridgeNextStep::Approve)
-            }
-            BridgeTransferStatus::ApproveSkipped | BridgeTransferStatus::ApproveConfirmed => {
-                (BridgeResumeAction::SimulateBurn, BridgeNextStep::Burn)
-            }
-            BridgeTransferStatus::BurnSimulated | BridgeTransferStatus::BurnFailed => {
-                // The burn was never confirmed; only an explicit new
-                // simulation and confirmation may follow a definite failure.
-                (BridgeResumeAction::SimulateBurn, BridgeNextStep::Burn)
-            }
-            BridgeTransferStatus::BurnConfirmed => {
-                if has_message_facts {
-                    (
-                        BridgeResumeAction::WaitForAttestation,
-                        BridgeNextStep::WaitForAttestation,
-                    )
-                } else {
-                    (BridgeResumeAction::CheckStatus, BridgeNextStep::CheckStatus)
-                }
-            }
-            BridgeTransferStatus::BurnUnknown | BridgeTransferStatus::SubmitUnknown => {
-                // Unknown broadcast retains the local signature and must be
-                // queried; automatic re-burn is forbidden.
-                (BridgeResumeAction::CheckStatus, BridgeNextStep::CheckStatus)
-            }
-            BridgeTransferStatus::AttestationPending => (
-                BridgeResumeAction::WaitForAttestation,
-                BridgeNextStep::WaitForAttestation,
-            ),
-            BridgeTransferStatus::AttestationExpired => (
-                BridgeResumeAction::RequestReattestationOnly,
-                BridgeNextStep::RequestReattestation,
-            ),
-            BridgeTransferStatus::AttestationReady => {
-                (BridgeResumeAction::SimulateReceive, BridgeNextStep::Receive)
-            }
-            BridgeTransferStatus::ReceiveSimulated | BridgeTransferStatus::ReceiveFailed => {
-                (BridgeResumeAction::SimulateReceive, BridgeNextStep::Receive)
-            }
-            BridgeTransferStatus::ReceiveUnknown => {
-                (BridgeResumeAction::CheckStatus, BridgeNextStep::CheckStatus)
-            }
-            BridgeTransferStatus::ReceiveConfirmed | BridgeTransferStatus::Completed => {
-                (BridgeResumeAction::Complete, BridgeNextStep::Complete)
-            }
-            BridgeTransferStatus::ManualIntervention => (
-                BridgeResumeAction::ManualIntervention,
-                BridgeNextStep::ManualIntervention,
-            ),
-            BridgeTransferStatus::Failed | BridgeTransferStatus::Rejected => {
-                (BridgeResumeAction::Failed, BridgeNextStep::FixInput)
-            }
-        };
-        // A confirmed or unknown burn is never turned into a new burn action,
-        // regardless of status/step disagreement in stored facts.
-        let burn_touched = matches!(
-            record.burn().state(),
-            BridgeStepState::Confirmed | BridgeStepState::SubmitUnknown
-        );
-        if burn_touched && action == BridgeResumeAction::SimulateBurn {
-            return Err(bridge_error(
-                BridgeErrorCode::SubmitUnknown,
-                BridgeStage::Resume,
-                false,
-                "query the existing burn status; never automatically re-burn",
-            ));
-        }
-        Ok(Self {
-            transfer_id: record.transfer_id().clone(),
-            status,
-            next_step,
-            restored_steps,
-            action,
-        })
-    }
-
+impl ResumeTransferAnswer {
     pub fn transfer_id(&self) -> &BridgeTransferId {
         &self.transfer_id
     }
@@ -1917,5 +1803,282 @@ impl BridgeResumePlan {
 
     pub fn restores(&self, step: BridgeWriteStep) -> bool {
         self.restored_steps.contains(&step)
+    }
+
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    pub fn manual_intervention_error(&self) -> Option<&BridgeError> {
+        self.manual_intervention_error.as_ref()
+    }
+
+    pub fn fatal_error(&self) -> Option<&BridgeError> {
+        self.fatal_error.as_ref()
+    }
+}
+
+/// Typed answer of the single ResumeTransfer operation. Every outcome carries
+/// the one answer with the completed step set and next legal operation while
+/// the variant names the inspect->restored/await-proof/receive-possible/
+/// complete/manual-intervention class.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResumeTransferOutcome {
+    Restored(ResumeTransferAnswer),
+    AwaitProof(ResumeTransferAnswer),
+    ReceivePossible(ResumeTransferAnswer),
+    Complete(ResumeTransferAnswer),
+    ManualIntervention(ResumeTransferAnswer),
+}
+
+impl ResumeTransferOutcome {
+    pub fn terminal_state(&self) -> resume_transfer_flow::State {
+        match self {
+            Self::Restored(_) => resume_transfer_flow::State::Restored,
+            Self::AwaitProof(_) => resume_transfer_flow::State::AwaitProof,
+            Self::ReceivePossible(_) => resume_transfer_flow::State::ReceivePossible,
+            Self::Complete(_) => resume_transfer_flow::State::Complete,
+            Self::ManualIntervention(_) => resume_transfer_flow::State::ManualIntervention,
+        }
+    }
+
+    pub fn answer(&self) -> &ResumeTransferAnswer {
+        match self {
+            Self::Restored(answer)
+            | Self::AwaitProof(answer)
+            | Self::ReceivePossible(answer)
+            | Self::Complete(answer)
+            | Self::ManualIntervention(answer) => answer,
+        }
+    }
+
+    pub fn transfer_id(&self) -> &BridgeTransferId {
+        self.answer().transfer_id()
+    }
+
+    pub fn status(&self) -> BridgeTransferStatus {
+        self.answer().status()
+    }
+
+    pub fn next_step(&self) -> BridgeNextStep {
+        self.answer().next_step()
+    }
+
+    pub fn restored_steps(&self) -> &[BridgeWriteStep] {
+        self.answer().restored_steps()
+    }
+
+    pub fn action(&self) -> BridgeResumeAction {
+        self.answer().action()
+    }
+
+    pub fn restores(&self, step: BridgeWriteStep) -> bool {
+        self.answer().restores(step)
+    }
+
+    pub fn warnings(&self) -> &[String] {
+        self.answer().warnings()
+    }
+
+    pub fn manual_intervention_error(&self) -> Option<&BridgeError> {
+        self.answer().manual_intervention_error()
+    }
+
+    pub fn fatal_error(&self) -> Option<&BridgeError> {
+        self.answer().fatal_error()
+    }
+}
+
+/// The single public ResumeTransfer operation handle. Completed steps and the
+/// next legal operation are judged only here; from_record state re-derivation
+/// is withdrawn.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ResumeTransferTask;
+
+impl ResumeTransferTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn run(&self, input: ResumeTransferInput<'_>) -> ResumeTransferOutcome {
+        let outcome = judge_resume_transfer(input);
+        let event = match outcome.terminal_state() {
+            resume_transfer_flow::State::Restored => resume_transfer_flow::Event::Restored,
+            resume_transfer_flow::State::AwaitProof => resume_transfer_flow::Event::AwaitProof,
+            resume_transfer_flow::State::ReceivePossible => {
+                resume_transfer_flow::Event::ReceivePossible
+            }
+            resume_transfer_flow::State::Complete => resume_transfer_flow::Event::Complete,
+            resume_transfer_flow::State::ManualIntervention => {
+                resume_transfer_flow::Event::ManualIntervention
+            }
+            other => panic!("unexpected ResumeTransfer terminal {other:?}"),
+        };
+        let terminal = resume_transfer_flow::State::Inspect
+            .step(event)
+            .expect("resume_transfer_flow declares the judged terminal");
+        debug_assert_eq!(terminal, outcome.terminal_state());
+        outcome
+    }
+}
+
+fn resume_terminal(action: BridgeResumeAction, fatal: bool) -> resume_transfer_flow::State {
+    if fatal {
+        return resume_transfer_flow::State::ManualIntervention;
+    }
+    match action {
+        BridgeResumeAction::PrecheckQuote
+        | BridgeResumeAction::SimulateApprove
+        | BridgeResumeAction::SimulateBurn
+        | BridgeResumeAction::CheckStatus => resume_transfer_flow::State::Restored,
+        BridgeResumeAction::WaitForAttestation
+        | BridgeResumeAction::RequestReattestationOnly => {
+            resume_transfer_flow::State::AwaitProof
+        }
+        BridgeResumeAction::SimulateReceive => {
+            resume_transfer_flow::State::ReceivePossible
+        }
+        BridgeResumeAction::Complete => resume_transfer_flow::State::Complete,
+        BridgeResumeAction::ManualIntervention | BridgeResumeAction::Failed => {
+            resume_transfer_flow::State::ManualIntervention
+        }
+    }
+}
+
+fn judge_resume_transfer(input: ResumeTransferInput<'_>) -> ResumeTransferOutcome {
+    let record = input.record;
+    let mut restored_steps = Vec::new();
+    for (step, step_record) in [
+        (BridgeWriteStep::Approve, record.approve()),
+        (BridgeWriteStep::Burn, record.burn()),
+        (BridgeWriteStep::Receive, record.receive()),
+    ] {
+        if matches!(
+            step_record.state(),
+            BridgeStepState::Confirmed | BridgeStepState::Skipped
+        ) {
+            restored_steps.push(step);
+        }
+    }
+    let status = record.status();
+    let has_message_facts = record.message_id().is_some() && record.verified().is_some();
+    let (action, next_step) = match status {
+        BridgeTransferStatus::Precheck | BridgeTransferStatus::Quoted => {
+            (BridgeResumeAction::PrecheckQuote, BridgeNextStep::Precheck)
+        }
+        BridgeTransferStatus::ApproveNeeded | BridgeTransferStatus::ApproveSimulated => {
+            (BridgeResumeAction::SimulateApprove, BridgeNextStep::Approve)
+        }
+        BridgeTransferStatus::ApproveSkipped | BridgeTransferStatus::ApproveConfirmed => {
+            (BridgeResumeAction::SimulateBurn, BridgeNextStep::Burn)
+        }
+        BridgeTransferStatus::BurnSimulated | BridgeTransferStatus::BurnFailed => {
+            // The burn was never confirmed; only an explicit new
+            // simulation and confirmation may follow a definite failure.
+            (BridgeResumeAction::SimulateBurn, BridgeNextStep::Burn)
+        }
+        BridgeTransferStatus::BurnConfirmed => {
+            if has_message_facts {
+                (
+                    BridgeResumeAction::WaitForAttestation,
+                    BridgeNextStep::WaitForAttestation,
+                )
+            } else {
+                (BridgeResumeAction::CheckStatus, BridgeNextStep::CheckStatus)
+            }
+        }
+        BridgeTransferStatus::BurnUnknown | BridgeTransferStatus::SubmitUnknown => {
+            // Unknown broadcast retains the local signature and must be
+            // queried; automatic re-burn is forbidden.
+            (BridgeResumeAction::CheckStatus, BridgeNextStep::CheckStatus)
+        }
+        BridgeTransferStatus::AttestationPending => (
+            BridgeResumeAction::WaitForAttestation,
+            BridgeNextStep::WaitForAttestation,
+        ),
+        BridgeTransferStatus::AttestationExpired => (
+            BridgeResumeAction::RequestReattestationOnly,
+            BridgeNextStep::RequestReattestation,
+        ),
+        BridgeTransferStatus::AttestationReady => {
+            (BridgeResumeAction::SimulateReceive, BridgeNextStep::Receive)
+        }
+        BridgeTransferStatus::ReceiveSimulated | BridgeTransferStatus::ReceiveFailed => {
+            (BridgeResumeAction::SimulateReceive, BridgeNextStep::Receive)
+        }
+        BridgeTransferStatus::ReceiveUnknown => {
+            (BridgeResumeAction::CheckStatus, BridgeNextStep::CheckStatus)
+        }
+        BridgeTransferStatus::ReceiveConfirmed | BridgeTransferStatus::Completed => {
+            (BridgeResumeAction::Complete, BridgeNextStep::Complete)
+        }
+        BridgeTransferStatus::ManualIntervention => (
+            BridgeResumeAction::ManualIntervention,
+            BridgeNextStep::ManualIntervention,
+        ),
+        BridgeTransferStatus::Failed | BridgeTransferStatus::Rejected => {
+            (BridgeResumeAction::Failed, BridgeNextStep::FixInput)
+        }
+    };
+    // A confirmed or unknown burn is never turned into a new burn action,
+    // regardless of status/step disagreement in stored facts.
+    let burn_touched = matches!(
+        record.burn().state(),
+        BridgeStepState::Confirmed | BridgeStepState::SubmitUnknown
+    );
+    let fatal_error = if burn_touched && action == BridgeResumeAction::SimulateBurn {
+        Some(bridge_error(
+            BridgeErrorCode::SubmitUnknown,
+            BridgeStage::Resume,
+            false,
+            "query the existing burn status; never automatically re-burn",
+        ))
+    } else {
+        None
+    };
+    let mut warnings = Vec::new();
+    if !restored_steps.is_empty() {
+        let restored: Vec<&str> = restored_steps.iter().map(|step| step.as_str()).collect();
+        warnings.push(format!("restored completed steps: {}", restored.join(",")));
+    }
+    if action == BridgeResumeAction::RequestReattestationOnly
+        && input.command == BridgeCommand::Reattest
+    {
+        warnings.push(
+            "reattest only requests a fresh Iris attestation; it never authorizes a chain operation"
+                .to_string(),
+        );
+    }
+    let manual_intervention_error = if action == BridgeResumeAction::ManualIntervention {
+        Some(bridge_error(
+            BridgeErrorCode::ManualIntervention,
+            BridgeStage::Resume,
+            false,
+            "follow the manual intervention guidance; no automatic refund exists",
+        ))
+    } else {
+        None
+    };
+    let answer = ResumeTransferAnswer {
+        transfer_id: record.transfer_id().clone(),
+        status,
+        next_step,
+        restored_steps,
+        action,
+        warnings,
+        manual_intervention_error,
+        fatal_error,
+    };
+    match resume_terminal(action, answer.fatal_error().is_some()) {
+        resume_transfer_flow::State::Restored => ResumeTransferOutcome::Restored(answer),
+        resume_transfer_flow::State::AwaitProof => ResumeTransferOutcome::AwaitProof(answer),
+        resume_transfer_flow::State::ReceivePossible => {
+            ResumeTransferOutcome::ReceivePossible(answer)
+        }
+        resume_transfer_flow::State::Complete => ResumeTransferOutcome::Complete(answer),
+        resume_transfer_flow::State::ManualIntervention => {
+            ResumeTransferOutcome::ManualIntervention(answer)
+        }
+        other => panic!("unexpected ResumeTransfer terminal {other:?}"),
     }
 }

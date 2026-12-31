@@ -57,13 +57,14 @@ pub use policy::{
     quote_transfer_flow,
 };
 pub use status::{
-    BridgeAttestationSession, BridgeResumeAction, BridgeResumePlan, EvidenceExpectation,
+    BridgeAttestationSession, BridgeResumeAction, EvidenceExpectation,
     ObservedDestinationEvidence, ObservedMessageEvidence, ObservedProofEvidence,
     ObservedSourceEvidence, ProofEvidenceState, ProofQueryRequest, RecordTransition,
     ResolveEvidenceInput, ResolveEvidenceOutcome, ResolveEvidenceTask, ResolvedEvidence,
-    ResolvedMessageEvidence, ResolvedRecordEvidence, SelectMessageInput, SelectMessageOutcome,
+    ResolvedMessageEvidence, ResolvedRecordEvidence, ResumeTransferAnswer, ResumeTransferInput,
+    ResumeTransferOutcome, ResumeTransferTask, SelectMessageInput, SelectMessageOutcome,
     SelectMessageTask, SourceEvidenceState, StatusResolution, bridge_attestation_flow,
-    resolve_evidence_flow, select_message_flow,
+    resolve_evidence_flow, resume_transfer_flow, select_message_flow,
 };
 pub use task::{
     ApproveGateTask, ApproveInput, ApproveOutcome, ApproveTask, BridgeTaskRequirement,
