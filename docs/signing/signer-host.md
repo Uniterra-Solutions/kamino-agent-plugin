@@ -1,6 +1,6 @@
 # Signer Host operation (`uniclaviger-signer`)
 
-`uniclaviger-signer` is an independent binary (package `uniclaviger-host-signer`) that does not depend on the CLI Host. It provides only four subcommands:
+`uniclaviger-signer` is an independent binary (package `uniclaviger-host-signer`) that does not depend on the CLI Host. It provides only four subcommands and formally depends on `uniclaviger-signer-client` for the control-free v1/v2 sign frame codec (sign payload decode/encode only through its operations; control protocol framing and slot tags stay local to Signer Host):
 
 - `serve`: start the Signer Host, create the sign socket / control socket, initially `Locked` for every configured slot.
 - `unlock`: read the passphrase from `/dev/tty` (with echo disabled) or an inherited numeric fd, and send one `Unlock` over the control socket for the selected slot (`--slot solana_ed25519|evm_ecdsa`; omitted keeps legacy Solana-only behavior).

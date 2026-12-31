@@ -30,6 +30,17 @@
 //! ```compile_fail
 //! use uniclaviger_signer_client::PrepareSignRequestTask;
 //! ```
+//!
+//! The sign codec carries no control protocol types or control-socket entry;
+//! the Signer Host owns the control channel locally.
+//!
+//! ```compile_fail
+//! use uniclaviger_signer_client::ControlRequest;
+//! ```
+//!
+//! ```compile_fail
+//! use uniclaviger_signer_client::protocol::encode_control_request;
+//! ```
 use base64 as _;
 use sha2 as _;
 use uniclaviger_component_task_contract as _;
@@ -40,8 +51,13 @@ mod protocol;
 
 pub use client::{DEFAULT_IO_TIMEOUT, SignerClient, SignerClientError};
 pub use protocol::{
-    BoundRequest, DecodeRequestOutcome, DecodeRequestTask, EncodeReplyOutcome, EncodeReplyTask,
-    Frame, PrepareRequestInput, PrepareRequestOutcome, PrepareRequestTask, SignReply,
-    ValidateReplyExpectation, ValidateReplyOutcome, ValidateReplyTask, decode_request_flow,
-    encode_reply_flow, prepare_request_flow, validate_reply_flow,
+    BoundRequest, DecodeRequestOutcome, DecodeRequestTask, DecodeRequestV2Outcome,
+    DecodeRequestV2Task, EncodeReplyOutcome, EncodeReplyTask, EncodeReplyV2Outcome,
+    EncodeReplyV2Task, EncodeRequestV2Outcome, EncodeRequestV2Task, Frame, PrepareRequestInput,
+    PrepareRequestOutcome, PrepareRequestTask, SIGN_FRAME_VERSION, SIGN_FRAME_VERSION_V2,
+    SIGN_KIND_GET_IDENTITY, SIGN_KIND_SIGN_MESSAGE, SignReply, ValidateReplyExpectation,
+    ValidateReplyOutcome, ValidateReplyTask, ValidateReplyV2Expectation, ValidateReplyV2Outcome,
+    ValidateReplyV2Task, decode_request_flow, decode_request_v2_flow, encode_reply_flow,
+    encode_reply_v2_flow, encode_request_v2_flow, prepare_request_flow, validate_reply_flow,
+    validate_reply_v2_flow,
 };

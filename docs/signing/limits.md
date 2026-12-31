@@ -58,7 +58,7 @@ Default tests do not run syscall tracing (to avoid platform tool differences and
 
 `crates/host/cli/tests/signer_boundary_audit.rs`, `write_boundaries.rs`, and `position_docs.rs` verify offline in default `cargo test` (the three network tests in `mainnet_smoke.rs` are `#[ignore]`, require manual `UNICLAVIGER_RUN_MAINNET_SMOKE=1`, and are not CI; release checklist requires running the read-only bridge simulation smoke once manually and recording observation):
 
-1. `cargo tree -p uniclaviger-host` and `-p uniclaviger-signer-client` contain no OpenSSL, key parser, Signer Host, or control client; only `plugins/openssl-signer` depends on OpenSSL at runtime, and `host/signer` uses OpenSSL only in dev-dependencies to dynamically generate test keys.
+1. `cargo tree -p uniclaviger-host` and `-p uniclaviger-signer-client` contain no OpenSSL, key parser, Signer Host, or control client; only `plugins/openssl-signer` depends on OpenSSL at runtime, and `host/signer` uses OpenSSL only in dev-dependencies to dynamically generate test keys while formally depending on the control-free `uniclaviger-signer-client` sign codec only (control framing/slot tags remain local to Signer Host and never enter CLI).
 2. `uniclaviger` binary symbols/strings contain no OpenSSL key parsing, control protocol, or Signer Host symbols.
 3. CLI-facing crate sources (data, components, signer-client, terminal, solana-tx, tx-submit, klend, host/cli) contain no passphrase, secret key, key path, key parsing, or control protocol types; `compile_fail` doctests reject importing control types and internal modules.
 4. Repo tracked files contain no `.pem`/`.key`/keypair/`id.json`/passphrase names, no complete PEM secret-key block, and no Solana keypair/secret JSON shape.

@@ -1542,8 +1542,9 @@ fn t30_exclusive_authority_counts_do_not_grow() {
             "{task} must use the shared output shape {output}"
         );
     }
-    // The single CLI Host assembly owns the shared signer-client entry and the
-    // shared frozen-bytes tx-submit boundary.
+    // The CLI Host and the independent Signer Host share the control-free
+    // signer-client sign codec; only the CLI Host owns the frozen-bytes
+    // tx-submit boundary.
     let root = workspace_root();
     let mut manifests = Vec::new();
     for layer in ["kernel", "data", "components", "plugins", "host"] {
@@ -1575,8 +1576,11 @@ fn t30_exclusive_authority_counts_do_not_grow() {
     }
     assert_eq!(
         signer_client_hosts,
-        vec!["crates/host/cli/Cargo.toml"],
-        "only the CLI Host may own the shared signer-client entry"
+        vec![
+            "crates/host/cli/Cargo.toml",
+            "crates/host/signer/Cargo.toml",
+        ],
+        "only the CLI Host and independent Signer Host may depend on the control-free signer-client sign codec"
     );
     assert_eq!(
         tx_submit_hosts,

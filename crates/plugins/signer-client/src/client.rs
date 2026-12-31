@@ -10,25 +10,21 @@ use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
-use sha2::{Digest, Sha256};
 use uniclaviger_data::signer::{
-    MAX_SIGNER_V2_MESSAGE_BYTES, SIGNER_PROTOCOL_VERSION_V2, SignMessageRequest,
-    SignMessageRequestV2, SignedMessage, SignedMessageV2,
-    SignerAllocateEventAccountRequest, SignerConnectionConfig, SignerEventAccountAllocation,
-    SignerEventAccountRetirement, SignerEventAccountSignature, SignerGetIdentityRequestV2,
-    SignerIdentity, SignerKeySlot, SignerProtocolError, SignerResponseV2,
-    SignerRetireEventAccountRequest, SignerSignEventAccountRequest, SignerSlotIdentity,
+    SIGNER_PROTOCOL_VERSION_V2, SignMessageRequest, SignMessageRequestV2, SignedMessage,
+    SignedMessageV2, SignerAllocateEventAccountRequest, SignerConnectionConfig,
+    SignerEventAccountAllocation, SignerEventAccountRetirement, SignerEventAccountSignature,
+    SignerGetIdentityRequestV2, SignerIdentity, SignerKeySlot, SignerProtocolError,
+    SignerRequestV2, SignerResponseV2, SignerRetireEventAccountRequest,
+    SignerSignEventAccountRequest, SignerSlotIdentity,
 };
 use uniclaviger_data::write::{SignerPublicKey, WriteErrorCode};
 
 use crate::protocol::{
-    ClientFailure, FRAME_VERSION, FRAME_VERSION_V2, Frame, KIND_ALLOCATE_EVENT_ACCOUNT,
-    KIND_GET_IDENTITY, KIND_RETIRE_EVENT_ACCOUNT, KIND_SIGN_EVENT_ACCOUNT, KIND_SIGN_MESSAGE,
-    PrepareRequestInput, PrepareRequestOutcome, PrepareRequestTask, ValidateReplyExpectation,
-    ValidateReplyOutcome, ValidateReplyTask, SignReply, decode_response_v2,
-    encode_allocate_event_account_request, encode_get_identity_request_v2,
-    encode_retire_event_account_request, encode_sign_event_account_request, encode_sign_request_v2,
-    read_frame, response_v2_kind, write_frame,
+    ClientFailure, FRAME_VERSION, Frame, KIND_GET_IDENTITY, PrepareRequestInput,
+    PrepareRequestOutcome, PrepareRequestTask, SignReply, ValidateReplyExpectation,
+    ValidateReplyOutcome, ValidateReplyTask, ValidateReplyV2Expectation, ValidateReplyV2Outcome,
+    ValidateReplyV2Task, EncodeRequestV2Outcome, EncodeRequestV2Task, read_frame, write_frame,
 };
 
 /// Default socket read/write timeout when none is supplied.
@@ -214,104 +210,61 @@ impl SignerClient {
         }
     }
 
-    fn exchange_v2(&self, kind: u8, body: &[u8]) -> Result<Frame, SignerClientError> {
+    fn exchange_v2(&self, frame: &Frame) -> Result<Frame, SignerClientError> {
         let mut stream = self.connect().map_err(SignerClientError::Write)?;
         write_frame(
             &mut stream,
             self.config.max_frame_bytes(),
-            FRAME_VERSION_V2,
-            kind,
-            body,
+            frame.version(),
+            frame.kind(),
+            frame.body(),
         )
         .map_err(|failure| SignerClientError::Write(map_failure(failure)))?;
         let _ = stream.flush();
-        let frame = read_frame(&mut stream, self.config.max_frame_bytes())
-            .map_err(|failure| SignerClientError::Write(map_failure(failure)))?;
-        if frame.version != FRAME_VERSION_V2 {
-            // A v1-only signer answers a v2 frame with a v1 frame (or another
-            // unsupported version); return an explicit protocol-version error
-            // and never retry or downgrade to the v1 wire contract.
-            return Err(SignerClientError::Protocol(
-                SignerProtocolError::UnsupportedProtocolVersion,
-            ));
-        }
-        Ok(frame)
+        read_frame(&mut stream, self.config.max_frame_bytes())
+            .map_err(|failure| SignerClientError::Write(map_failure(failure)))
     }
 
-    fn decode_v2_response(frame: &Frame) -> Result<SignerResponseV2, SignerClientError> {
-        let response = decode_response_v2(&frame.body)
-            .map_err(|failure| SignerClientError::Write(map_failure(failure)))?;
-        if frame.kind != response_v2_kind(&response) {
-            return Err(SignerClientError::Write(WriteErrorCode::ContractViolation));
+    fn validate_reply_v2(
+        outcome: ValidateReplyV2Outcome,
+    ) -> Result<SignerResponseV2, SignerClientError> {
+        match outcome {
+            ValidateReplyV2Outcome::Matched(response) => Ok(response),
+            ValidateReplyV2Outcome::BadVersion => {
+                Err(SignerClientError::Protocol(
+                    SignerProtocolError::UnsupportedProtocolVersion,
+                ))
+            }
+            ValidateReplyV2Outcome::BadFrame(code) => Err(SignerClientError::Write(code)),
+            ValidateReplyV2Outcome::Rejected(error) => Err(SignerClientError::Protocol(error)),
         }
-        Ok(response)
     }
 
-    fn validate_get_identity_v2(
-        request: &SignerGetIdentityRequestV2,
-    ) -> Result<(), SignerProtocolError> {
-        if request.protocol_version() != SIGNER_PROTOCOL_VERSION_V2 {
-            return Err(SignerProtocolError::UnsupportedProtocolVersion);
-        }
-        if request.capability().slot() != request.slot() {
-            return Err(SignerProtocolError::UnsupportedCapability);
-        }
-        Ok(())
-    }
-
-    fn validate_slot_identity_v2(
-        request: &SignerGetIdentityRequestV2,
-        identity: &SignerSlotIdentity,
-    ) -> Result<(), SignerProtocolError> {
-        if identity.slot() != request.slot() {
-            return Err(SignerProtocolError::SlotMismatch);
-        }
-        if identity.scheme() != request.slot().scheme() {
-            return Err(SignerProtocolError::SchemeMismatch);
-        }
-        if identity.capability() != request.capability() {
-            return Err(SignerProtocolError::UnsupportedCapability);
-        }
-        if !identity
-            .chains()
-            .iter()
-            .all(|chain| request.capability().supports_chain(*chain))
+    fn exchange_v2_operation(
+        &self,
+        request: &SignerRequestV2,
+        expectation: &ValidateReplyV2Expectation,
+    ) -> Result<SignerResponseV2, SignerClientError> {
+        let frame = match EncodeRequestV2Task::new()
+            .encode_request(request, self.config.max_frame_bytes())
         {
-            return Err(SignerProtocolError::ChainMismatch);
-        }
-        Ok(())
-    }
-
-    fn validate_request_v2(request: &SignMessageRequestV2) -> Result<(), SignerProtocolError> {
-        if request.protocol_version() != SIGNER_PROTOCOL_VERSION_V2 {
-            return Err(SignerProtocolError::UnsupportedProtocolVersion);
-        }
-        if request.request_id().0.is_empty()
-            || request.message_bytes().is_empty()
-            || request.message_bytes().len() > MAX_SIGNER_V2_MESSAGE_BYTES
-            || request.context().is_empty()
-            || request.context().len() > 256
-        {
-            return Err(SignerProtocolError::InvalidRequest);
-        }
-        let slot = request.slot();
-        let scheme = request.scheme();
-        if slot.scheme() != scheme || request.expected_public_identity().scheme() != scheme {
-            return Err(SignerProtocolError::SchemeMismatch);
-        }
-        if request.capability().slot() != slot || request.capability().scheme() != scheme {
-            return Err(SignerProtocolError::UnsupportedCapability);
-        }
-        if request.chain().key_slot() != slot
-            || request.chain().scheme() != scheme
-            || !request.capability().supports_chain(request.chain())
-        {
-            return Err(SignerProtocolError::ChainMismatch);
-        }
-        if request.expected_public_identity().slot() != slot {
-            return Err(SignerProtocolError::ExpectedIdentityMismatch);
-        }
-        Ok(())
+            EncodeRequestV2Outcome::Frame(frame) => frame,
+            EncodeRequestV2Outcome::Rejected(error) => {
+                return Err(SignerClientError::Protocol(error));
+            }
+            EncodeRequestV2Outcome::BadFrame(_) => {
+                let _stream = self.connect().map_err(SignerClientError::Write)?;
+                return Err(SignerClientError::Write(WriteErrorCode::ContractViolation));
+            }
+        };
+        let response = self.exchange_v2(&frame)?;
+        let outcome = ValidateReplyV2Task::new().validate_reply(
+            response.version(),
+            response.kind(),
+            response.body(),
+            expectation,
+        );
+        Self::validate_reply_v2(outcome)
     }
 
     /// Query the explicit v2 slot identity and capability. The request names
@@ -321,17 +274,13 @@ impl SignerClient {
         &self,
         request: &SignerGetIdentityRequestV2,
     ) -> Result<SignerSlotIdentity, SignerClientError> {
-        Self::validate_get_identity_v2(request).map_err(SignerClientError::Protocol)?;
-        let body = encode_get_identity_request_v2(request)
-            .map_err(|failure| SignerClientError::Write(map_failure(failure)))?;
-        let frame = self.exchange_v2(KIND_GET_IDENTITY, &body)?;
-        match Self::decode_v2_response(&frame)? {
-            SignerResponseV2::Identity(identity) => {
-                Self::validate_slot_identity_v2(request, &identity)
-                    .map_err(SignerClientError::Protocol)?;
-                Ok(identity)
-            }
-            SignerResponseV2::Error(error) => Err(SignerClientError::Protocol(error)),
+        let expectation = ValidateReplyV2Expectation::GetIdentity(request.clone());
+        let response = self.exchange_v2_operation(
+            &SignerRequestV2::GetIdentity(request.clone()),
+            &expectation,
+        )?;
+        match response {
+            SignerResponseV2::Identity(identity) => Ok(identity),
             _ => Err(SignerClientError::Write(WriteErrorCode::ContractViolation)),
         }
     }
@@ -356,63 +305,15 @@ impl SignerClient {
         &self,
         request: &SignMessageRequestV2,
     ) -> Result<SignedMessageV2, SignerClientError> {
-        Self::validate_request_v2(request).map_err(SignerClientError::Protocol)?;
-        let body = encode_sign_request_v2(request)
-            .map_err(|failure| SignerClientError::Write(map_failure(failure)))?;
-        let frame = self.exchange_v2(KIND_SIGN_MESSAGE, &body)?;
-        match Self::decode_v2_response(&frame)? {
-            SignerResponseV2::Signed(signed) => {
-                signed
-                    .validate_against_request(request)
-                    .map_err(SignerClientError::Protocol)?;
-                Ok(signed)
-            }
-            SignerResponseV2::Error(error) => Err(SignerClientError::Protocol(error)),
+        let expectation = ValidateReplyV2Expectation::SignMessage(request.clone());
+        let response = self.exchange_v2_operation(
+            &SignerRequestV2::SignMessage(request.clone()),
+            &expectation,
+        )?;
+        match response {
+            SignerResponseV2::Signed(signed) => Ok(signed),
             _ => Err(SignerClientError::Write(WriteErrorCode::ContractViolation)),
         }
-    }
-
-    fn validate_event_allocation(
-        request: &SignerAllocateEventAccountRequest,
-        allocation: &SignerEventAccountAllocation,
-    ) -> Result<(), SignerProtocolError> {
-        if allocation.protocol_version() != SIGNER_PROTOCOL_VERSION_V2
-            || allocation.protocol_version() != request.protocol_version()
-        {
-            return Err(SignerProtocolError::UnsupportedProtocolVersion);
-        }
-        if allocation.transfer_id() != request.transfer_id()
-            || allocation.step() != request.step()
-            || allocation.chain() != request.chain()
-            || allocation.capability() != request.capability()
-        {
-            return Err(SignerProtocolError::EventAccountBindingMismatch);
-        }
-        if allocation
-            .event_public_key()
-            .bytes()
-            .iter()
-            .all(|b| *b == 0)
-            || allocation.capability_expires_at_ms() == 0
-        {
-            return Err(SignerProtocolError::InvalidRequest);
-        }
-        Ok(())
-    }
-
-    fn validate_event_sign_request(
-        request: &SignerSignEventAccountRequest,
-    ) -> Result<(), SignerProtocolError> {
-        if request.protocol_version() != SIGNER_PROTOCOL_VERSION_V2 {
-            return Err(SignerProtocolError::UnsupportedProtocolVersion);
-        }
-        let digest = Sha256::digest(request.message_bytes());
-        let mut expected = [0u8; 32];
-        expected.copy_from_slice(&digest);
-        if request.message_digest().bytes() != expected {
-            return Err(SignerProtocolError::InvalidRequest);
-        }
-        Ok(())
     }
 
     /// Allocate one controlled one-time Solana burn event-account capability.
@@ -422,21 +323,13 @@ impl SignerClient {
         &self,
         request: &SignerAllocateEventAccountRequest,
     ) -> Result<SignerEventAccountAllocation, SignerClientError> {
-        if request.protocol_version() != SIGNER_PROTOCOL_VERSION_V2 {
-            return Err(SignerClientError::Protocol(
-                SignerProtocolError::UnsupportedProtocolVersion,
-            ));
-        }
-        let body = encode_allocate_event_account_request(request)
-            .map_err(|failure| SignerClientError::Write(map_failure(failure)))?;
-        let frame = self.exchange_v2(KIND_ALLOCATE_EVENT_ACCOUNT, &body)?;
-        match Self::decode_v2_response(&frame)? {
-            SignerResponseV2::EventAccountAllocated(allocation) => {
-                Self::validate_event_allocation(request, &allocation)
-                    .map_err(SignerClientError::Protocol)?;
-                Ok(allocation)
-            }
-            SignerResponseV2::Error(error) => Err(SignerClientError::Protocol(error)),
+        let expectation = ValidateReplyV2Expectation::AllocateEventAccount(request.clone());
+        let response = self.exchange_v2_operation(
+            &SignerRequestV2::AllocateEventAccount(request.clone()),
+            &expectation,
+        )?;
+        match response {
+            SignerResponseV2::EventAccountAllocated(allocation) => Ok(allocation),
             _ => Err(SignerClientError::Write(WriteErrorCode::ContractViolation)),
         }
     }
@@ -449,18 +342,13 @@ impl SignerClient {
         &self,
         request: &SignerSignEventAccountRequest,
     ) -> Result<SignerEventAccountSignature, SignerClientError> {
-        Self::validate_event_sign_request(request).map_err(SignerClientError::Protocol)?;
-        let body = encode_sign_event_account_request(request)
-            .map_err(|failure| SignerClientError::Write(map_failure(failure)))?;
-        let frame = self.exchange_v2(KIND_SIGN_EVENT_ACCOUNT, &body)?;
-        match Self::decode_v2_response(&frame)? {
-            SignerResponseV2::EventAccountSigned(signed) => {
-                signed
-                    .validate_against_request(request)
-                    .map_err(SignerClientError::Protocol)?;
-                Ok(signed)
-            }
-            SignerResponseV2::Error(error) => Err(SignerClientError::Protocol(error)),
+        let expectation = ValidateReplyV2Expectation::SignEventAccount(request.clone());
+        let response = self.exchange_v2_operation(
+            &SignerRequestV2::SignEventAccountDigest(request.clone()),
+            &expectation,
+        )?;
+        match response {
+            SignerResponseV2::EventAccountSigned(signed) => Ok(signed),
             _ => Err(SignerClientError::Write(WriteErrorCode::ContractViolation)),
         }
     }
@@ -471,32 +359,13 @@ impl SignerClient {
         &self,
         request: &SignerRetireEventAccountRequest,
     ) -> Result<SignerEventAccountRetirement, SignerClientError> {
-        if request.protocol_version() != SIGNER_PROTOCOL_VERSION_V2 {
-            return Err(SignerClientError::Protocol(
-                SignerProtocolError::UnsupportedProtocolVersion,
-            ));
-        }
-        let body = encode_retire_event_account_request(request)
-            .map_err(|failure| SignerClientError::Write(map_failure(failure)))?;
-        let frame = self.exchange_v2(KIND_RETIRE_EVENT_ACCOUNT, &body)?;
-        match Self::decode_v2_response(&frame)? {
-            SignerResponseV2::EventAccountRetired(retired) => {
-                if retired.protocol_version() != SIGNER_PROTOCOL_VERSION_V2
-                    || retired.handle() != request.handle()
-                    || retired.transfer_id() != request.transfer_id()
-                    || retired.step() != request.step()
-                    || retired.chain() != request.chain()
-                    || retired.capability() != request.capability()
-                    || retired.event_public_key() != request.event_public_key()
-                    || !retired.retired()
-                {
-                    return Err(SignerClientError::Protocol(
-                        SignerProtocolError::EventAccountBindingMismatch,
-                    ));
-                }
-                Ok(retired)
-            }
-            SignerResponseV2::Error(error) => Err(SignerClientError::Protocol(error)),
+        let expectation = ValidateReplyV2Expectation::RetireEventAccount(request.clone());
+        let response = self.exchange_v2_operation(
+            &SignerRequestV2::RetireEventAccount(request.clone()),
+            &expectation,
+        )?;
+        match response {
+            SignerResponseV2::EventAccountRetired(retired) => Ok(retired),
             _ => Err(SignerClientError::Write(WriteErrorCode::ContractViolation)),
         }
     }

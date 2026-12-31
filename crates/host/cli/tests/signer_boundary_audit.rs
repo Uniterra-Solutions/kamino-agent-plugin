@@ -277,13 +277,9 @@ fn cli_and_signer_client_dependency_trees_exclude_openssl_key_parsers_and_contro
     }
     let signer_host_manifest =
         fs::read_to_string(root.join("crates/host/signer/Cargo.toml")).unwrap();
-    let (_, dev_section) = signer_host_manifest
+    let (runtime_section, dev_section) = signer_host_manifest
         .split_once("[dev-dependencies]")
         .expect("Signer Host has dev-dependencies section");
-    let runtime_section = signer_host_manifest
-        .split("[dev-dependencies]")
-        .next()
-        .expect("runtime section before dev-dependencies");
     assert!(
         !runtime_section
             .lines()
@@ -291,6 +287,14 @@ fn cli_and_signer_client_dependency_trees_exclude_openssl_key_parsers_and_contro
         "Signer Host must only link OpenSSL through the openssl-signer plugin crate"
     );
     assert!(dev_section.contains("openssl.workspace = true"));
+    assert!(
+        runtime_section.contains("uniclaviger-signer-client.workspace = true"),
+        "Signer Host must formally depend on the control-free signer-client sign codec"
+    );
+    assert!(
+        !dev_section.contains("uniclaviger-signer-client"),
+        "signer-client must not remain a dev-only Signer Host dependency"
+    );
 }
 
 #[test]
@@ -385,14 +389,22 @@ fn cli_facing_sources_have_no_secret_fields_or_control_protocol_types() {
         "DecodeRequestTask",
         "EncodeReplyTask",
         "ValidateReplyTask",
+        "EncodeRequestV2Task",
+        "DecodeRequestV2Task",
+        "EncodeReplyV2Task",
+        "ValidateReplyV2Task",
         "prepare_request_flow",
         "decode_request_flow",
         "encode_reply_flow",
         "validate_reply_flow",
+        "encode_request_v2_flow",
+        "decode_request_v2_flow",
+        "encode_reply_v2_flow",
+        "validate_reply_v2_flow",
     ] {
         assert!(
             signer_client_lib.contains(required),
-            "signer-client must export the single v1 codec/binding operation {required}"
+            "signer-client must export the single v1/v2 codec/binding operation {required}"
         );
     }
     let signer_client_client =
@@ -409,6 +421,10 @@ fn cli_facing_sources_have_no_secret_fields_or_control_protocol_types() {
         "pub decode_request_flow {",
         "pub encode_reply_flow {",
         "pub validate_reply_flow {",
+        "pub encode_request_v2_flow {",
+        "pub decode_request_v2_flow {",
+        "pub encode_reply_v2_flow {",
+        "pub validate_reply_v2_flow {",
     ] {
         assert!(
             signer_client_protocol.contains(required),
@@ -417,9 +433,43 @@ fn cli_facing_sources_have_no_secret_fields_or_control_protocol_types() {
     }
     assert_eq!(
         signer_client_protocol.matches("open {}").count(),
-        4,
-        "all four v1 codec/binding operation machines must close open explicitly"
+        8,
+        "all eight v1/v2 codec/binding operation machines must close open explicitly"
     );
+    assert!(
+        !signer_client_protocol.contains("pub mod control")
+            && !signer_client_lib_code.contains("pub mod control"),
+        "signer-client must keep no control protocol module"
+    );
+    let signer_server =
+        fs::read_to_string(root.join("crates/host/signer/src/server.rs")).unwrap();
+    for required in [
+        "DecodeRequestTask::new()",
+        "EncodeReplyTask::new()",
+        "DecodeRequestV2Task::new()",
+        "EncodeReplyV2Task::new()",
+    ] {
+        assert!(
+            signer_server.contains(required),
+            "Signer Host sign path must use the signer-client sign codec only: missing {required}"
+        );
+    }
+    for removed in [
+        "SignerRequestV2Wire",
+        "SignerGetIdentityRequestV2Wire",
+        "SignMessageRequestV2Wire",
+        "fn decode_request_v2(",
+        "fn decode_sign_request(",
+        "SIGN_KIND_ALLOCATE_EVENT_ACCOUNT",
+        "SIGN_KIND_SIGN_EVENT_ACCOUNT",
+        "SIGN_KIND_RETIRE_EVENT_ACCOUNT",
+        "SIGN_KIND_EVENT_ACCOUNT_ALLOCATED",
+    ] {
+        assert!(
+            !signer_server.contains(removed),
+            "Signer Host must not duplicate the sign codec frame/kind mapping: {removed}"
+        );
+    }
     let host_bridge =
         fs::read_to_string(root.join("crates/host/cli/src/host/bridge.rs")).unwrap();
     assert!(

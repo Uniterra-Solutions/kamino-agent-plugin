@@ -224,6 +224,25 @@ fn bridge_cli_consumes_runtime_resource_ids_and_signer_handles_without_minting()
     assert!(write.contains("allocation.handle().clone()"));
     assert!(!write.contains("Handle::parse"));
     assert!(!write.contains("event-fake-"));
+    // v2 request slot/scheme/capability come from the mapped signer chain's
+    // key slot, and identity reply slot/scheme/capability/chains binding is
+    // answered only by signer-client; Host keeps only unlock/address checks.
+    for removed in [
+        "SignerKeySlot::EvmEcdsa",
+        "SignerCapability::EvmEcdsa",
+        "SignatureScheme::EvmEcdsa",
+        "SignerKeySlot::SolanaEd25519",
+        "SignerCapability::SolanaEd25519",
+        "SignatureScheme::Ed25519",
+        "identity.slot() != slot",
+        "identity.scheme() != scheme",
+        "identity.capability() != slot.capability()",
+    ] {
+        assert!(
+            !write.contains(removed),
+            "Host bridge write must not duplicate signer-client identity/slot mapping: {removed}"
+        );
+    }
 
     // The forwarding-only SignerClientPort wrapper is withdrawn; the signer
     // port is implemented directly on the signer client and execute/simulate

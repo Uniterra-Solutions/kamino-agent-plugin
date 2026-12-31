@@ -141,6 +141,26 @@ fn cli_dependency_tree_and_manifest_exclude_openssl_and_signer_host() {
             "CLI manifest must not name {forbidden}"
         );
     }
+    let host_signer = fs::read_to_string(root.join("crates/host/signer/Cargo.toml")).unwrap();
+    let (signer_runtime, signer_dev) = host_signer
+        .split_once("[dev-dependencies]")
+        .expect("Signer Host has dev-dependencies section");
+    assert!(
+        signer_runtime.contains("uniclaviger-signer-client.workspace = true"),
+        "Signer Host must formally depend on the control-free signer-client sign codec"
+    );
+    assert!(
+        !signer_dev.contains("uniclaviger-signer-client"),
+        "signer-client must not remain a dev-only Signer Host dependency"
+    );
+    let signer_client_manifest =
+        fs::read_to_string(root.join("crates/plugins/signer-client/Cargo.toml")).unwrap();
+    for forbidden in ["openssl", "host-signer", "openssl-signer"] {
+        assert!(
+            !signer_client_manifest.contains(forbidden),
+            "signer-client manifest must not name {forbidden}"
+        );
+    }
     let output = Command::new(env!("CARGO"))
         .args([
             "tree",

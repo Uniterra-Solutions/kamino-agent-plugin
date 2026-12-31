@@ -573,6 +573,17 @@ fn signer_host_manifest_does_not_depend_on_cli_host() {
     assert!(!manifest.contains("uniclaviger-host "));
     assert!(!manifest.contains("uniclaviger-host.workspace"));
     assert!(manifest.contains("uniclaviger-openssl-signer.workspace = true"));
+    let (runtime, dev) = manifest
+        .split_once("[dev-dependencies]")
+        .expect("Signer Host has dev-dependencies section");
+    assert!(
+        runtime.contains("uniclaviger-signer-client.workspace = true"),
+        "Signer Host must formally depend on the control-free signer-client sign codec"
+    );
+    assert!(
+        !dev.contains("uniclaviger-signer-client"),
+        "signer-client must not remain a dev-only Signer Host dependency"
+    );
     let cli_manifest = fs::read_to_string(
         manifest_dir
             .parent()
