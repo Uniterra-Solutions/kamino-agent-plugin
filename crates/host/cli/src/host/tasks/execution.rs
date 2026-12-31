@@ -28,7 +28,10 @@ use uniclaviger_signer_client::{
     PrepareSignRequestTask as SignerPrepareSignRequestTask, SignerClient,
 };
 use uniclaviger_solana_tx::{TransactionError, VerifyFrozenInput, VerifyFrozenTask};
-use uniclaviger_store::{LocalStore, PreviewOutcome, PreviewSignatureStage, PreviewStoreTask};
+use uniclaviger_store::{
+    LoadPositionPreviewOutcome, LoadPositionPreviewReason, LoadPositionPreviewTask, LocalStore,
+    PreviewOutcome, PreviewSignatureStage, PreviewStoreTask,
+};
 use uniclaviger_tx_submit::{
     Commitment, SendOutcome, SignatureStatus, SolanaRpcTransport, TxSubmitConfig, TxSubmitError,
     TxSubmitTask,
@@ -115,14 +118,14 @@ fn map_safe_error(error: SafeError, default: PositionError) -> PositionError {
     }
 }
 
-fn map_load_record_error(error: SafeError) -> PositionError {
-    let text = error.message.to_ascii_lowercase();
-    if text.contains("expired") || text.contains("backwards") || text.contains("clock") {
-        return raw(WriteErrorCode::ConfirmationExpired);
-    }
-    match error.code {
-        SafeErrorCode::ContractViolation => contract(),
-        _ => PositionError::PreviewUnavailable,
+fn map_load_record_error(reason: LoadPositionPreviewReason) -> PositionError {
+    match reason {
+        LoadPositionPreviewReason::Expired | LoadPositionPreviewReason::BackwardsClock => {
+            raw(WriteErrorCode::ConfirmationExpired)
+        }
+        LoadPositionPreviewReason::Corrupt
+        | LoadPositionPreviewReason::Insecure
+        | LoadPositionPreviewReason::Unreadable => PositionError::PreviewUnavailable,
     }
 }
 
@@ -247,14 +250,16 @@ pub(super) fn load_preview(
     if task != PreviewStoreContract::descriptor() {
         return Err(contract());
     }
-    match PreviewStoreTask::new(store).load(digest, now) {
-        ProcessResult::Completed(record) => {
+    match LoadPositionPreviewTask::new(store).load(digest, now) {
+        LoadPositionPreviewOutcome::Loaded(record) => {
             state.adopt_record(record.clone(), now);
             Ok(record)
         }
-        ProcessResult::Refused(error) => Err(map_load_record_error(error)),
-        ProcessResult::Unavailable(error) | ProcessResult::Failed(error) => {
-            Err(map_load_record_error(error))
+        LoadPositionPreviewOutcome::Missing(_) | LoadPositionPreviewOutcome::BadVersion(_) => {
+            Err(PositionError::PreviewUnavailable)
+        }
+        LoadPositionPreviewOutcome::IllegalTransition { reason, .. } => {
+            Err(map_load_record_error(reason))
         }
     }
 }

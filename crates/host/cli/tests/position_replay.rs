@@ -70,7 +70,8 @@ use uniclaviger_rpc::{
 };
 use uniclaviger_scope::DecodeScopePricesTask as ScopeDecodePricesTask;
 use uniclaviger_store::{
-    CreatePositionPreviewTask, LocalStore, PreviewStoreTask as StorePreviewTask, StoreTaskOutcome,
+    CreatePositionPreviewTask, LoadPositionPreviewTask, LocalStore,
+    PreviewStoreTask as StorePreviewTask, StoreTaskOutcome,
 };
 use uniclaviger_tx_submit::SendOutcome;
 
@@ -1068,8 +1069,9 @@ fn two_processes_on_same_temp_root_both_revalidate_and_only_one_claims_signs_sen
     assert_eq!(signer.identity_calls(), 1, "only winner reads identity");
     assert_eq!(signer.sign_calls(), 1, "only winner signs once");
 
-    let stored = match StorePreviewTask::new(&root.store())
+    let stored = match LoadPositionPreviewTask::new(&root.store())
         .load(digest, Timestamp::from_millis(FIXED_NOW_MILLIS + 1))
+        .process_result()
     {
         ProcessResult::Completed(record) => record,
         other => panic!("winner record must persist: {other:?}"),
