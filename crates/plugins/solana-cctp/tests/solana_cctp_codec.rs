@@ -18,8 +18,9 @@ use uniclaviger_solana_cctp::{
     AssessFeesOutcome, AssessFeesTask, BurnPlan, BurnPlanRequest, CctpPlan, CctpSignerSignature,
     CompileInput, CompileOutcome, CompileTask, CompiledCctpTransaction, ObservedSolanaAccount,
     PlanBurnInput, PlanBurnOutcome, PlanBurnTask, PlanReceiveInput, PlanReceiveOutcome,
-    PlanReceiveTask, ReceivePlan, ReceivePlanRequest, SolanaCctpTask, SolanaFeeAccount,
-    SolanaFeeQuote,
+    PlanReceiveTask, ReceivePlan, ReceivePlanRequest, SolanaFeeAccount, SolanaFeeQuote,
+    VerifiedSolanaTransaction, VerifyFrozenInput, VerifyFrozenOutcome, VerifyFrozenTask,
+    VerifySignatureInput, VerifySignatureOutcome, VerifySignatureTask,
 };
 
 const USDC_MINT: &str = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
@@ -90,6 +91,34 @@ fn assemble_receive(
 
 fn wallet(text: &str) -> WalletAddress {
     WalletAddress::parse(text).expect("wallet")
+}
+
+fn verify_signature(
+    unsigned_message: &UnsignedMessage,
+    expected_signer: &WalletAddress,
+    signature: &SignatureBytes,
+) -> Result<(), BridgeError> {
+    match VerifySignatureTask::new().run(VerifySignatureInput {
+        unsigned_message,
+        expected_signer,
+        signature,
+    }) {
+        VerifySignatureOutcome::Verified => Ok(()),
+        VerifySignatureOutcome::Rejected(error) => Err(error),
+    }
+}
+
+fn verify_frozen(
+    envelope: &FrozenSignedBytes,
+    expected_signers: &[WalletAddress],
+) -> Result<VerifiedSolanaTransaction, BridgeError> {
+    match VerifyFrozenTask::new().run(VerifyFrozenInput {
+        envelope,
+        expected_signers,
+    }) {
+        VerifyFrozenOutcome::Verified(verified) => Ok(verified),
+        VerifyFrozenOutcome::Rejected(error) => Err(error),
+    }
 }
 
 fn key(seed: u8) -> (SigningKey, WalletAddress) {
@@ -229,7 +258,6 @@ fn receive_message(mint_recipient: [u8; 32]) -> Vec<u8> {
 
 #[test]
 fn burn_message_encoding_signature_verification_and_frozen_envelope() {
-    let task = SolanaCctpTask::new();
     let (owner_signing, owner) = key(1);
     let (event_signing, event) = key(2);
     let ata = derive_ata(&owner, &wallet(USDC_MINT));
@@ -245,13 +273,13 @@ fn burn_message_encoding_signature_verification_and_frozen_envelope() {
 
     let owner_signature = sign(message_bytes, &owner_signing, &owner);
     let event_signature = sign(message_bytes, &event_signing, &event);
-    task.verify_signature(
+    verify_signature(
         compiled.unsigned_message(),
         &owner,
         &owner_signature.signature,
     )
     .expect("owner signature verifies");
-    task.verify_signature(
+    verify_signature(
         compiled.unsigned_message(),
         &event,
         &event_signature.signature,
@@ -274,8 +302,7 @@ fn burn_message_encoding_signature_verification_and_frozen_envelope() {
     assert_eq!(&signed[65..129], &event_signature.signature.bytes());
     assert_eq!(&signed[129..], message_bytes);
 
-    let verified = task
-        .verify_frozen_signed_bytes(&envelope, compiled.required_signers())
+    let verified = verify_frozen(&envelope, compiled.required_signers())
         .expect("frozen envelope verifies");
     assert_eq!(verified.message_digest(), compiled.message_digest());
     assert_eq!(verified.unsigned_message().bytes(), message_bytes);
@@ -284,8 +311,7 @@ fn burn_message_encoding_signature_verification_and_frozen_envelope() {
     // Wrong expected identity, wrong signature bytes and tampered message bytes
     // all reject locally.
     let (_other_signing, other) = key(9);
-    let error = task
-        .verify_signature(
+    let error = verify_signature(
             compiled.unsigned_message(),
             &other,
             &owner_signature.signature,
@@ -293,16 +319,14 @@ fn burn_message_encoding_signature_verification_and_frozen_envelope() {
         .expect_err("wrong identity");
     assert_eq!(error.code().as_str(), "SignerIdentityMismatch");
     let wrong_signed = sign(b"other bytes", &owner_signing, &owner);
-    let error = task
-        .verify_signature(compiled.unsigned_message(), &owner, &wrong_signed.signature)
+    let error = verify_signature(compiled.unsigned_message(), &owner, &wrong_signed.signature)
         .expect_err("wrong message signature");
     assert_eq!(error.code().as_str(), "InvalidSignature");
     let mut tampered = message_bytes.to_vec();
     let last = tampered.len() - 1;
     tampered[last] ^= 0x01;
     let tampered_message = UnsignedMessage::new(tampered).unwrap();
-    let error = task
-        .verify_signature(&tampered_message, &owner, &owner_signature.signature)
+    let error = verify_signature(&tampered_message, &owner, &owner_signature.signature)
         .expect_err("tampered bytes");
     assert_eq!(error.code().as_str(), "InvalidSignature");
 
@@ -329,8 +353,7 @@ fn burn_message_encoding_signature_verification_and_frozen_envelope() {
     .expect_err("wrong digest");
     assert_eq!(error.code().as_str(), "InvalidSignature");
 
-    let error = task
-        .verify_frozen_signed_bytes(&envelope, &[owner.clone(), other.clone()])
+    let error = verify_frozen(&envelope, &[owner.clone(), other.clone()])
         .expect_err("wrong expected signer set");
     assert_eq!(error.code().as_str(), "SignerIdentityMismatch");
 
@@ -342,8 +365,7 @@ fn burn_message_encoding_signature_verification_and_frozen_envelope() {
         compiled.message_digest(),
     )
     .unwrap();
-    let error = task
-        .verify_frozen_signed_bytes(&tampered_envelope, compiled.required_signers())
+    let error = verify_frozen(&tampered_envelope, compiled.required_signers())
         .expect_err("tampered signature byte");
     assert_eq!(error.code().as_str(), "InvalidSignature");
 
@@ -353,15 +375,13 @@ fn burn_message_encoding_signature_verification_and_frozen_envelope() {
         compiled.message_digest(),
     )
     .unwrap();
-    let error = task
-        .verify_frozen_signed_bytes(&wrong_chain, compiled.required_signers())
+    let error = verify_frozen(&wrong_chain, compiled.required_signers())
         .expect_err("wrong chain envelope");
     assert_eq!(error.code().as_str(), "WrongChain");
 }
 
 #[test]
 fn receive_message_compiles_single_signer_and_rejects_bad_blockhash() {
-    let task = SolanaCctpTask::new();
     let (payer_signing, payer) = key(7);
     let mint = wallet(USDC_MINT);
     let ata = derive_ata(&payer, &mint);
@@ -399,7 +419,7 @@ fn receive_message_compiles_single_signer_and_rejects_bad_blockhash() {
     .expect("assemble receive envelope");
     assert_eq!(envelope.bytes()[0], 1);
     assert_eq!(envelope.bytes().len(), 1 + 64 + message_bytes.len());
-    task.verify_frozen_signed_bytes(&envelope, &[payer])
+    verify_frozen(&envelope, &[payer])
         .expect("verify receive envelope");
 
     let error = compile(

@@ -35,10 +35,10 @@ use uniclaviger_rpc::{
 };
 use uniclaviger_solana_cctp::{
     AssessFeesInput, AssessFeesOutcome, AssessFeesTask, ExtractSentInput, ExtractSentOutcome,
-    ExtractSentTask, MatchEventTemplateInput, MatchEventTemplateOutcome, MatchEventTemplateTask,
-    ObservedSolanaAccount, ObservedSolanaInstruction, ObservedSolanaTransaction,
-    ResolveRecipientInput, ResolveRecipientOutcome, ResolveRecipientTask, SolanaCctpTask,
-    SolanaFeeAccount,
+    ExtractSentTask, ExtractedCctpMessage, MatchEventTemplateInput, MatchEventTemplateOutcome,
+    MatchEventTemplateTask, ObservedSolanaAccount, ObservedSolanaInstruction,
+    ObservedSolanaTransaction, ParseMessageInput, ParseMessageOutcome, ParseMessageTask,
+    ResolveRecipientInput, ResolveRecipientOutcome, ResolveRecipientTask, SolanaFeeAccount,
 };
 use uniclaviger_store::{BridgePreviewTask, BridgeRecordTask};
 use uniclaviger_terminal::{BridgeCommandInput, BridgeTransferLookup, ParsedBridgeCommand};
@@ -1539,13 +1539,29 @@ fn record_verified_expected(record: &BridgeTransferRecord) -> Option<VerifiedTra
     .ok()
 }
 
+fn parse_solana_message(raw: &[u8]) -> Result<ExtractedCctpMessage, BridgeError> {
+    match ParseMessageTask::new().run(ParseMessageInput { message: raw }) {
+        ParseMessageOutcome::Message(parsed) => Ok(parsed),
+        ParseMessageOutcome::Rejected(error) => Err(error),
+    }
+}
+
 fn source_verified_from_raw(
     deps: &BridgeDependencies<'_>,
     route: BridgeRoute,
     raw: &[u8],
     expected: Option<&VerifiedTransferFacts>,
 ) -> Option<VerifiedTransferFacts> {
-    let parsed = SolanaCctpTask::new().parse_message(raw).ok()?;
+    let parsed = parse_solana_message(raw).ok()?;
+    source_verified_from_parsed(deps, route, &parsed, expected)
+}
+
+fn source_verified_from_parsed(
+    deps: &BridgeDependencies<'_>,
+    route: BridgeRoute,
+    parsed: &ExtractedCctpMessage,
+    expected: Option<&VerifiedTransferFacts>,
+) -> Option<VerifiedTransferFacts> {
     if parsed.source_domain != route.source_domain()
         || parsed.destination_domain != route.destination_domain()
     {
@@ -1601,13 +1617,13 @@ fn source_verified_from_raw(
     Some(verified)
 }
 
-fn source_facts_from_raw(
+fn source_facts_from_parsed(
     deps: &BridgeDependencies<'_>,
     route: BridgeRoute,
     raw: &[u8],
+    parsed: &ExtractedCctpMessage,
     tx: &BridgeTransactionIdentity,
 ) -> Option<BridgeTransferRecord> {
-    let parsed = SolanaCctpTask::new().parse_message(raw).ok()?;
     if parsed.source_domain != route.source_domain()
         || parsed.destination_domain != route.destination_domain()
     {
@@ -1630,7 +1646,7 @@ fn source_facts_from_raw(
     {
         return None;
     }
-    let verified = source_verified_from_raw(deps, route, raw, None)?;
+    let verified = source_verified_from_parsed(deps, route, parsed, None)?;
     let payer = match route.source() {
         BridgeChain::EthereumMainnet | BridgeChain::ArbitrumOne => {
             let mut address = [0u8; 20];
@@ -1810,7 +1826,7 @@ fn resolve_lookup(
                         "selected message candidate is unavailable",
                     )
                 })?;
-            let parsed = SolanaCctpTask::new().parse_message(&raw).map_err(|_| {
+            let parsed = parse_solana_message(&raw).map_err(|_| {
                 bridge_error(
                     BridgeErrorCode::NoMatchingTransfer,
                     BridgeStage::Status,
@@ -1842,7 +1858,9 @@ fn resolve_lookup(
                     "use one of the four approved bidirectional routes",
                 ));
             }
-            if let Some(record) = source_facts_from_raw(deps, route, &raw, transaction) {
+            if let Some(record) =
+                source_facts_from_parsed(deps, route, &raw, &parsed, transaction)
+            {
                 if let Ok((revision, persisted)) =
                     load_record_by_id(deps, record.transfer_id(), now)
                 {

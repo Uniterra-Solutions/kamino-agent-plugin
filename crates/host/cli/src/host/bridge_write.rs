@@ -1860,10 +1860,16 @@ fn local_verify_and_artifact(
                     )));
                 }
             };
-            if SolanaCctpTask::new()
-                .verify_signature(compiled.unsigned_message(), &owner, &owner_signature)
-                .is_err()
-            {
+            if !matches!(
+                uniclaviger_solana_cctp::VerifySignatureTask::new().run(
+                    uniclaviger_solana_cctp::VerifySignatureInput {
+                        unsigned_message: compiled.unsigned_message(),
+                        expected_signer: &owner,
+                        signature: &owner_signature,
+                    }
+                ),
+                uniclaviger_solana_cctp::VerifySignatureOutcome::Verified
+            ) {
                 return Ok(Err(bridge_error(
                     BridgeErrorCode::InvalidSignature,
                     BridgeStage::Sign,
@@ -1914,14 +1920,16 @@ fn local_verify_and_artifact(
                     Err(error) => return Ok(Err(error)),
                 };
                 let event_signature = event_signed.signature();
-                if SolanaCctpTask::new()
-                    .verify_signature(
-                        compiled.unsigned_message(),
-                        &event_account,
-                        &event_signature,
-                    )
-                    .is_err()
-                {
+                if !matches!(
+                    uniclaviger_solana_cctp::VerifySignatureTask::new().run(
+                        uniclaviger_solana_cctp::VerifySignatureInput {
+                            unsigned_message: compiled.unsigned_message(),
+                            expected_signer: &event_account,
+                            signature: &event_signature,
+                        }
+                    ),
+                    uniclaviger_solana_cctp::VerifySignatureOutcome::Verified
+                ) {
                     return Ok(Err(bridge_error(
                         BridgeErrorCode::InvalidSignature,
                         BridgeStage::Sign,
@@ -2282,8 +2290,7 @@ fn solana_confirmed_burn_facts(
     };
     let raw = event.message;
     let message_id = MessageId::from_bytes(uniclaviger_evm::keccak256(&raw)).ok()?;
-    let parsed = SolanaCctpTask::new().parse_message(&raw).ok()?;
-    let amount = UsdcAmount::new(parsed.amount_base_units).ok()?;
+    let amount = UsdcAmount::new(event.parsed.amount_base_units).ok()?;
     let verified = VerifiedTransferFacts::new(
         record.route().source_domain(),
         record.route().destination_domain(),

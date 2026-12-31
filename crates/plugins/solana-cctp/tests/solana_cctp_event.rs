@@ -8,9 +8,10 @@ use uniclaviger_data::bridge::{BridgeChain, BridgeError, CctpDomain};
 use uniclaviger_data::shapes::WalletAddress;
 use uniclaviger_solana_cctp::{
     ExtractReceivedInput, ExtractReceivedOutcome, ExtractReceivedTask, ExtractSentInput,
-    ExtractSentOutcome, ExtractSentTask, MatchEventTemplateInput, MatchEventTemplateOutcome,
-    MatchEventTemplateTask, MessageReceivedEvent, MessageSentEvent, ObservedSolanaAccount,
-    ObservedSolanaInstruction, ObservedSolanaTransaction, SolanaCctpTask,
+    ExtractSentOutcome, ExtractSentTask, ExtractedCctpMessage, MatchEventTemplateInput,
+    MatchEventTemplateOutcome, MatchEventTemplateTask, MessageReceivedEvent, MessageSentEvent,
+    ObservedSolanaAccount, ObservedSolanaInstruction, ObservedSolanaTransaction, ParseMessageInput,
+    ParseMessageOutcome, ParseMessageTask,
 };
 
 const MT_PROGRAM: &str = "CCTPV2Sm4AdWt5296sk4P66VBZ7bEhcARwFaaS9YPbeC";
@@ -36,6 +37,13 @@ fn fixture_vector(id: &str) -> Value {
 
 fn wallet(text: &str) -> WalletAddress {
     WalletAddress::parse(text).expect("wallet")
+}
+
+fn parse_message(raw: &[u8]) -> Result<ExtractedCctpMessage, BridgeError> {
+    match ParseMessageTask::new().run(ParseMessageInput { message: raw }) {
+        ParseMessageOutcome::Message(parsed) => Ok(parsed),
+        ParseMessageOutcome::Rejected(error) => Err(error),
+    }
 }
 
 fn hex_bytes(text: &str) -> Vec<u8> {
@@ -81,7 +89,6 @@ fn extract_received_event(event_data: &[u8]) -> Result<MessageReceivedEvent, Bri
 
 #[test]
 fn fixture_messages_parse_into_exact_header_and_burn_body_fields() {
-    let task = SolanaCctpTask::new();
     for (id, source_domain, destination_domain) in [
         (
             "message.valid.ethereum-mainnet->solana-mainnet-beta.standard",
@@ -96,9 +103,7 @@ fn fixture_messages_parse_into_exact_header_and_burn_body_fields() {
     ] {
         let value = fixture_vector(id);
         let raw = hex_bytes(value["rawHex"].as_str().expect("rawHex"));
-        let extracted = task
-            .parse_message(&raw)
-            .expect("valid fixture message parses");
+        let extracted = parse_message(&raw).expect("valid fixture message parses");
         let header = &value["header"];
         let body = &value["body"];
         assert_eq!(extracted.version, 1, "{id}");
@@ -287,20 +292,15 @@ fn message_received_event_extracts_exact_body_and_rejects_malformed() {
 
 #[test]
 fn fixture_negative_message_mutations_reject_or_carry_hook_for_receive_rejection() {
-    let task = SolanaCctpTask::new();
     let wrong_version = raw_message("message.reject.wrong-version");
-    let error = task
-        .parse_message(&wrong_version)
-        .expect_err("unsupported message version");
+    let error = parse_message(&wrong_version).expect_err("unsupported message version");
     assert_eq!(error.code().as_str(), "ProtocolVersionUnsupported");
 
     let fee_exceeds = raw_message("message.reject.fee-exceeds-max-fee");
-    assert!(task.parse_message(&fee_exceeds).is_err());
+    assert!(parse_message(&fee_exceeds).is_err());
 
     let hook = raw_message("message.reject.hook-data-not-empty");
-    let extracted = task
-        .parse_message(&hook)
-        .expect("hook message parses with hook data");
+    let extracted = parse_message(&hook).expect("hook message parses with hook data");
     assert_eq!(extracted.hook_data, vec![0xde, 0xad, 0xbe, 0xef]);
 }
 

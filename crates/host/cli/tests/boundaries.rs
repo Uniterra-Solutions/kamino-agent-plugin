@@ -1804,7 +1804,7 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
     assert!(host_bridge.contains("ReadFeeQuoteTask::new("));
     assert!(host_bridge.contains("EstimateGasTask::new("));
     assert!(host_bridge.contains("EncodeTransactionTask::new("));
-    assert!(host_bridge.contains("VerifySignatureTask::new("));
+    assert!(host_bridge.contains("uniclaviger_solana_cctp::VerifySignatureTask::new("));
     assert!(host_bridge.contains("VerifyAndFreezeTask::new("));
     assert!(host_bridge.contains("ReadReceiptTask::new("));
     assert!(host_bridge.contains("ExtractBurnTask::new("));
@@ -1819,6 +1819,8 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
     assert!(host_bridge.contains("CompileTask::new("));
     assert!(host_bridge.contains("AssembleBurnTask::new("));
     assert!(host_bridge.contains("AssembleReceiveTask::new("));
+    assert!(host_bridge.contains("ParseMessageTask::new("));
+    assert!(host_bridge.contains("VerifySignatureTask::new("));
     for forbidden in [
         "StoreWriteTask::new(",
         "StoreReadTask::new(",
@@ -1872,10 +1874,24 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
         ".compile(&CctpPlan",
         "assemble_frozen_burn_signed_bytes",
         "assemble_frozen_signed_bytes",
+        ".parse_message(",
+        ".verify_signature(",
+        ".verify_frozen_signed_bytes(",
+        "SolanaCctpTask::new().parse_message",
+        "SolanaCctpTask::new()\n                .verify_signature",
     ] {
         assert!(
             !host_bridge.contains(forbidden),
             "Host bridge wiring must use bridge store tasks, not {forbidden}"
+        );
+    }
+    let rpc_exchange =
+        fs::read_to_string(root.join("crates/plugins/rpc/src/exchange.rs")).unwrap();
+    assert!(rpc_exchange.contains("\"getTransaction\""));
+    for forbidden in ["\"getTransaction\"", "\"accountKeys\"", "programIdIndex"] {
+        assert!(
+            !host_bridge.contains(forbidden),
+            "getTransaction envelope parsing belongs to rpc, not Host {forbidden}"
         );
     }
     // Plugins never import store authority or write records/previews.

@@ -15,7 +15,8 @@ use uniclaviger_solana_cctp::{
     AssembleBurnInput, AssembleBurnOutcome, AssembleBurnTask, BurnPlan, BurnPlanRequest, CctpPlan,
     CctpSignerSignature, CheckEventAccountInput, CheckEventAccountOutcome, CheckEventAccountTask,
     CompileInput, CompileOutcome, CompileTask, CompiledCctpTransaction, ObservedSolanaAccount,
-    PlanBurnInput, PlanBurnOutcome, PlanBurnTask, SolanaCctpTask, SolanaFeeQuote,
+    PlanBurnInput, PlanBurnOutcome, PlanBurnTask, SolanaFeeQuote, VerifyFrozenInput,
+    VerifyFrozenOutcome, VerifyFrozenTask,
 };
 
 const USDC_MINT: &str = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
@@ -169,7 +170,6 @@ fn sign(message: &[u8], signing: &SigningKey, signer: &WalletAddress) -> CctpSig
 
 #[test]
 fn burn_frozen_bytes_bind_both_identities_event_account_and_message_account() {
-    let task = SolanaCctpTask::new();
     let (owner_key, owner) = key(21);
     let (event_key, event) = key(22);
     let (other_key, other) = key(23);
@@ -198,9 +198,13 @@ fn burn_frozen_bytes_bind_both_identities_event_account_and_message_account() {
         &event_signature.signature.bytes()
     );
     assert_eq!(envelope.unsigned_digest(), compiled.message_digest());
-    let verified = task
-        .verify_frozen_signed_bytes(&envelope, &[owner.clone(), event.clone()])
-        .unwrap();
+    let verified = match VerifyFrozenTask::new().run(VerifyFrozenInput {
+        envelope: &envelope,
+        expected_signers: &[owner.clone(), event.clone()],
+    }) {
+        VerifyFrozenOutcome::Verified(verified) => verified,
+        VerifyFrozenOutcome::Rejected(error) => panic!("frozen envelope rejected: {error:?}"),
+    };
     assert_eq!(verified.signatures().len(), 2);
 
     // Missing/extra signature, wrong identity order, wrong event key and

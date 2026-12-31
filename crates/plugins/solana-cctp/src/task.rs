@@ -465,6 +465,96 @@ machine! {
     }
 }
 
+machine! {
+    /// ParseMessage operation: parse the exact outer CCTP V2 message and its
+    /// native-USDC burn body, preserving the original version, length and
+    /// field malformed refusals. Every other cell is an explicit reject
+    /// returning None with no self-loop.
+    pub parse_message_flow {
+        initial: Requested;
+        states { Requested, Parsing, Finalizing }
+        terminal { Message, Rejected }
+        events { Begin, Parsed, Failed, ReachMessage, ReachRejected }
+        open {}
+        transitions {
+            Requested { Begin => Parsing }
+            Parsing {
+                Parsed => Finalizing,
+                Failed => Finalizing,
+            }
+            Finalizing {
+                ReachMessage => Message,
+                ReachRejected => Rejected,
+            }
+        }
+        reject {
+            Requested { Parsed, Failed, ReachMessage, ReachRejected }
+            Parsing { Begin, ReachMessage, ReachRejected }
+            Finalizing { Begin, Parsed, Failed }
+        }
+    }
+}
+
+machine! {
+    /// VerifySignature operation: parse the legacy Solana message, require the
+    /// expected identity to be one of its required signers and strictly verify
+    /// one Ed25519 signature over the exact message bytes. Every other cell is
+    /// an explicit reject returning None with no self-loop.
+    pub verify_signature_flow {
+        initial: Requested;
+        states { Requested, Verifying, Finalizing }
+        terminal { Verified, Rejected }
+        events { Begin, Valid, Failed, ReachVerified, ReachRejected }
+        open {}
+        transitions {
+            Requested { Begin => Verifying }
+            Verifying {
+                Valid => Finalizing,
+                Failed => Finalizing,
+            }
+            Finalizing {
+                ReachVerified => Verified,
+                ReachRejected => Rejected,
+            }
+        }
+        reject {
+            Requested { Valid, Failed, ReachVerified, ReachRejected }
+            Verifying { Begin, ReachVerified, ReachRejected }
+            Finalizing { Begin, Valid, Failed }
+        }
+    }
+}
+
+machine! {
+    /// VerifyFrozen operation: re-decode a chain-neutral frozen signed bytes
+    /// envelope, check the Solana mainnet-beta chain, embedded message digest,
+    /// required signer set and every strict Ed25519 signature. Every other cell
+    /// is an explicit reject returning None with no self-loop.
+    pub verify_frozen_flow {
+        initial: Requested;
+        states { Requested, Verifying, Finalizing }
+        terminal { Verified, Rejected }
+        events { Begin, Valid, Failed, ReachVerified, ReachRejected }
+        open {}
+        transitions {
+            Requested { Begin => Verifying }
+            Verifying {
+                Valid => Finalizing,
+                Failed => Finalizing,
+            }
+            Finalizing {
+                ReachVerified => Verified,
+                ReachRejected => Rejected,
+            }
+        }
+        reject {
+            Requested { Valid, Failed, ReachVerified, ReachRejected }
+            Verifying { Begin, ReachVerified, ReachRejected }
+            Finalizing { Begin, Valid, Failed }
+        }
+    }
+}
+
 /// Solana fee/rent account purpose. `BurnEvent` derives the MessageSent
 /// event-account size from the burn message layout, `UsedNonce` is the
 /// destination used-nonce account, `RecipientAta` is the SPL token account
@@ -835,21 +925,6 @@ impl MatchEventTemplateTask {
             MatchEventTemplateOutcome::Mismatch
         }
     }
-}
-
-use solana_cctp_flow::{Event, State};
-
-fn step(state: State, event: Event) -> State {
-    state
-        .step(event)
-        .unwrap_or_else(|| panic!("solana_cctp_flow has no cell from {state:?} on {event:?}"))
-}
-
-fn drive(mut state: State, events: &[Event]) -> State {
-    for event in events {
-        state = step(state, *event);
-    }
-    state
 }
 
 /// Declared input for the ResolveRecipient operation. `Address` derives the
@@ -1604,6 +1679,209 @@ impl AssembleReceiveTask {
     }
 }
 
+/// Declared input for the ParseMessage operation.
+#[derive(Debug, Clone, Copy)]
+pub struct ParseMessageInput<'a> {
+    pub message: &'a [u8],
+}
+
+/// ParseMessage answer: the extracted message header/burn body or the
+/// original bridge error refusal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParseMessageOutcome {
+    Message(ExtractedCctpMessage),
+    Rejected(BridgeError),
+}
+
+impl ParseMessageOutcome {
+    pub fn terminal_state(&self) -> parse_message_flow::State {
+        match self {
+            Self::Message(_) => parse_message_flow::State::Message,
+            Self::Rejected(_) => parse_message_flow::State::Rejected,
+        }
+    }
+}
+
+/// The single public ParseMessage operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ParseMessageTask;
+
+impl ParseMessageTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn run(&self, input: ParseMessageInput<'_>) -> ParseMessageOutcome {
+        let mut state = parse_message_flow::State::Requested
+            .step(parse_message_flow::Event::Begin)
+            .expect("parse_message_flow accepts Begin from Requested");
+        match message::parse_message(input.message).map(extracted) {
+            Ok(message) => {
+                state = state
+                    .step(parse_message_flow::Event::Parsed)
+                    .expect("parse_message_flow declares parsed message");
+                let terminal = state
+                    .step(parse_message_flow::Event::ReachMessage)
+                    .expect("parse_message_flow reaches Message");
+                debug_assert_eq!(terminal, parse_message_flow::State::Message);
+                ParseMessageOutcome::Message(message)
+            }
+            Err(error) => {
+                state = state
+                    .step(parse_message_flow::Event::Failed)
+                    .expect("parse_message_flow declares refused message");
+                let terminal = state
+                    .step(parse_message_flow::Event::ReachRejected)
+                    .expect("parse_message_flow reaches Rejected");
+                debug_assert_eq!(terminal, parse_message_flow::State::Rejected);
+                ParseMessageOutcome::Rejected(error)
+            }
+        }
+    }
+}
+
+/// Declared input for the VerifySignature operation.
+#[derive(Debug, Clone, Copy)]
+pub struct VerifySignatureInput<'a> {
+    pub unsigned_message: &'a UnsignedMessage,
+    pub expected_signer: &'a WalletAddress,
+    pub signature: &'a SignatureBytes,
+}
+
+/// VerifySignature answer: one exact local Ed25519 verification or the
+/// original signer/signature refusal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VerifySignatureOutcome {
+    Verified,
+    Rejected(BridgeError),
+}
+
+impl VerifySignatureOutcome {
+    pub fn terminal_state(&self) -> verify_signature_flow::State {
+        match self {
+            Self::Verified => verify_signature_flow::State::Verified,
+            Self::Rejected(_) => verify_signature_flow::State::Rejected,
+        }
+    }
+}
+
+/// The single public VerifySignature operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct VerifySignatureTask;
+
+impl VerifySignatureTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn run(&self, input: VerifySignatureInput<'_>) -> VerifySignatureOutcome {
+        let mut state = verify_signature_flow::State::Requested
+            .step(verify_signature_flow::Event::Begin)
+            .expect("verify_signature_flow accepts Begin from Requested");
+        let result = (|| -> Result<(), BridgeError> {
+            let parsed = instruction::parse_legacy_message(input.unsigned_message.bytes())?;
+            let signers = required_signers(&parsed);
+            if !signers.iter().any(|signer| signer == input.expected_signer) {
+                return Err(bridge_error(
+                    BridgeErrorCode::SignerIdentityMismatch,
+                    BridgeStage::Sign,
+                    false,
+                    "signer identity does not match the Solana message signer",
+                ));
+            }
+            verify_ed25519(
+                input.unsigned_message.bytes(),
+                input.expected_signer,
+                input.signature,
+            )
+        })();
+        match result {
+            Ok(()) => {
+                state = state
+                    .step(verify_signature_flow::Event::Valid)
+                    .expect("verify_signature_flow declares valid signature");
+                let terminal = state
+                    .step(verify_signature_flow::Event::ReachVerified)
+                    .expect("verify_signature_flow reaches Verified");
+                debug_assert_eq!(terminal, verify_signature_flow::State::Verified);
+                VerifySignatureOutcome::Verified
+            }
+            Err(error) => {
+                state = state
+                    .step(verify_signature_flow::Event::Failed)
+                    .expect("verify_signature_flow declares refused signature");
+                let terminal = state
+                    .step(verify_signature_flow::Event::ReachRejected)
+                    .expect("verify_signature_flow reaches Rejected");
+                debug_assert_eq!(terminal, verify_signature_flow::State::Rejected);
+                VerifySignatureOutcome::Rejected(error)
+            }
+        }
+    }
+}
+
+/// Declared input for the VerifyFrozen operation.
+#[derive(Debug, Clone, Copy)]
+pub struct VerifyFrozenInput<'a> {
+    pub envelope: &'a FrozenSignedBytes,
+    pub expected_signers: &'a [WalletAddress],
+}
+
+/// VerifyFrozen answer: the verified transaction facts or the original
+/// envelope/chain/digest/signer/signature refusal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VerifyFrozenOutcome {
+    Verified(VerifiedSolanaTransaction),
+    Rejected(BridgeError),
+}
+
+impl VerifyFrozenOutcome {
+    pub fn terminal_state(&self) -> verify_frozen_flow::State {
+        match self {
+            Self::Verified(_) => verify_frozen_flow::State::Verified,
+            Self::Rejected(_) => verify_frozen_flow::State::Rejected,
+        }
+    }
+}
+
+/// The single public VerifyFrozen operation handle.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct VerifyFrozenTask;
+
+impl VerifyFrozenTask {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn run(&self, input: VerifyFrozenInput<'_>) -> VerifyFrozenOutcome {
+        let mut state = verify_frozen_flow::State::Requested
+            .step(verify_frozen_flow::Event::Begin)
+            .expect("verify_frozen_flow accepts Begin from Requested");
+        match verify_frozen_signed_bytes_impl(input.envelope, input.expected_signers) {
+            Ok(verified) => {
+                state = state
+                    .step(verify_frozen_flow::Event::Valid)
+                    .expect("verify_frozen_flow declares valid envelope");
+                let terminal = state
+                    .step(verify_frozen_flow::Event::ReachVerified)
+                    .expect("verify_frozen_flow reaches Verified");
+                debug_assert_eq!(terminal, verify_frozen_flow::State::Verified);
+                VerifyFrozenOutcome::Verified(verified)
+            }
+            Err(error) => {
+                state = state
+                    .step(verify_frozen_flow::Event::Failed)
+                    .expect("verify_frozen_flow declares refused envelope");
+                let terminal = state
+                    .step(verify_frozen_flow::Event::ReachRejected)
+                    .expect("verify_frozen_flow reaches Rejected");
+                debug_assert_eq!(terminal, verify_frozen_flow::State::Rejected);
+                VerifyFrozenOutcome::Rejected(error)
+            }
+        }
+    }
+}
+
 /// Stateless Solana CCTP V2 task handle.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SolanaCctpTask;
@@ -1618,76 +1896,6 @@ impl SolanaCctpTask {
     /// because the on-chain handler enforces this owner even when fees are zero.
     pub fn fee_recipient(&self) -> WalletAddress {
         program::pubkey_to_wallet(program::token_messenger_fee_recipient())
-    }
-
-    /// Verify one Ed25519 signature over the exact frozen message bytes and
-    /// require the expected identity to be one of the message's required
-    /// signers.
-    pub fn verify_signature(
-        &self,
-        unsigned_message: &UnsignedMessage,
-        expected_signer: &WalletAddress,
-        signature: &SignatureBytes,
-    ) -> Result<(), BridgeError> {
-        let state = drive(State::Accepted, &[Event::Begin]);
-        let result = (|| -> Result<(), BridgeError> {
-            let parsed = instruction::parse_legacy_message(unsigned_message.bytes())?;
-            let signers = required_signers(&parsed);
-            if !signers.iter().any(|signer| signer == expected_signer) {
-                return Err(bridge_error(
-                    BridgeErrorCode::SignerIdentityMismatch,
-                    BridgeStage::Sign,
-                    false,
-                    "signer identity does not match the Solana message signer",
-                ));
-            }
-            verify_ed25519(unsigned_message.bytes(), expected_signer, signature)
-        })();
-        match result {
-            Ok(()) => {
-                let terminal = drive(
-                    state,
-                    &[
-                        Event::ValidateOk,
-                        Event::PlanOk,
-                        Event::CompileOk,
-                        Event::VerifyFinal,
-                        Event::ReachVerified,
-                    ],
-                );
-                debug_assert_eq!(terminal, State::Verified);
-                Ok(())
-            }
-            Err(error) => {
-                let terminal = drive(
-                    State::Accepted,
-                    &[
-                        Event::Begin,
-                        Event::ValidateOk,
-                        Event::PlanOk,
-                        Event::CompileOk,
-                        Event::VerifyFail,
-                        Event::ReachRejected,
-                    ],
-                );
-                debug_assert_eq!(terminal, State::Rejected);
-                Err(error)
-            }
-        }
-    }
-
-    /// Re-verify a chain-neutral frozen signed bytes envelope over its exact
-    /// embedded message bytes and expected Ed25519 identities.
-    pub fn verify_frozen_signed_bytes(
-        &self,
-        envelope: &FrozenSignedBytes,
-        expected_signers: &[WalletAddress],
-    ) -> Result<VerifiedSolanaTransaction, BridgeError> {
-        verify_frozen_signed_bytes_impl(envelope, expected_signers)
-    }
-
-    pub fn parse_message(&self, message: &[u8]) -> Result<ExtractedCctpMessage, BridgeError> {
-        message::parse_message(message).map(extracted)
     }
 }
 
@@ -1805,7 +2013,13 @@ fn assemble_burn_signed_bytes(
     let envelope = assemble_receive_signed_bytes(unsigned_message, expected_digest, signatures)?;
     // Re-decode and verify the final frozen bytes and both identities
     // before the envelope can be delivered to submission.
-    let _ = verify_frozen_signed_bytes_impl(&envelope, &[owner.clone(), event_account.clone()])?;
+    match VerifyFrozenTask::new().run(VerifyFrozenInput {
+        envelope: &envelope,
+        expected_signers: &[owner.clone(), event_account.clone()],
+    }) {
+        VerifyFrozenOutcome::Verified(_) => {}
+        VerifyFrozenOutcome::Rejected(error) => return Err(error),
+    }
     Ok(envelope)
 }
 
