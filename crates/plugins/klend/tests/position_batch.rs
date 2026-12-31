@@ -45,7 +45,7 @@ use base64::Engine as _;
 use position_support::{
     Json, common_fixture, fixture_accounts_by_role, load_json, write_pubkey_text, write_u64,
 };
-use rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, KlendBatchSource, ScanPage};
+use rpc::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
 use solana_pubkey::Pubkey;
 use uniclaviger_data::contracts::StopReason;
 use uniclaviger_data::oracle::{
@@ -63,8 +63,9 @@ use uniclaviger_data::shapes::{
 };
 
 use collateral::snapshot::{
-    ObservedSelection, ObservedSelectionRequest, ObservedSnapshotReadRequest,
-    read_observed_snapshot, verify_observed_selection, verify_observed_selection_with_side,
+    ObservedSelection, ObservedSelectionRequest, ObservedSnapshotReadRequest, SnapshotReadSession,
+    SnapshotReadStep, snapshot_read_request, verify_observed_selection,
+    verify_observed_selection_with_side,
 };
 
 const PROGRAM_BYTES: [u8; 32] = [
@@ -1130,6 +1131,44 @@ fn t23_plans_all_four_actions_from_one_complete_same_batch() {
 
 // --------------------------- source reader / rescan ---------------------------
 
+fn run_snapshot_request(
+    source: &mut dyn KlendAccountSource,
+    request: &ObservedSnapshotReadRequest,
+    action_side: Option<layout::farm_layout::FarmSide>,
+    mut batch_handler: impl FnMut(PositionBatchInput) -> PositionTaskResult<ObservedBatch>,
+) -> PositionTaskResult<PositionSnapshot> {
+    let mut session = SnapshotReadSession::new(request.clone(), action_side);
+    let mut step = session.start(source);
+    loop {
+        match step {
+            SnapshotReadStep::Batch(batch_input) => {
+                let answer = batch_handler(batch_input);
+                step = session.accept_batch(source, answer);
+            }
+            SnapshotReadStep::Done(result) => return result,
+        }
+    }
+}
+
+fn run_snapshot_input(
+    source: &mut dyn KlendAccountSource,
+    input: &PositionReadInput,
+    genesis_hash: AccountId,
+    observed_at: Timestamp,
+    mut batch_handler: impl FnMut(PositionBatchInput) -> PositionTaskResult<ObservedBatch>,
+) -> PositionTaskResult<PositionSnapshot> {
+    let request = match snapshot_read_request(input, genesis_hash, observed_at) {
+        Ok(request) => request,
+        Err(failure) => return PositionTaskResult::Failed(failure),
+    };
+    let action_side = Some(layout::farm_layout::FarmSide::for_action(
+        input.request().action(),
+    ));
+    run_snapshot_request(source, &request, action_side, |batch_input| {
+        batch_handler(batch_input)
+    })
+}
+
 struct ScriptedObservedSource {
     accounts: BTreeMap<String, ChainAccount>,
     scans: VecDeque<ScanPage>,
@@ -1198,8 +1237,49 @@ fn source_read_request(
         allow_create_new: allow_create,
         target_requires_referrer_state: false,
         caller_floor: None,
-        block_time: Some(Timestamp::from_millis((timestamp * 1000) as i64)),
         observed_at: Timestamp::from_millis(((timestamp + 10) * 1000) as i64),
+    }
+}
+
+fn prepare_t23_accounts(accounts: &mut BTreeMap<String, ChainAccount>, common: &Json) {
+    let slot = fixture_slot(common);
+    let timestamp = fixture_timestamp(common) as i64;
+    let clock_address = "SysvarC1ock11111111111111111111111111111111";
+    let mut clock_data = vec![0u8; 40];
+    clock_data[..8].copy_from_slice(&slot.0.to_le_bytes());
+    clock_data[32..40].copy_from_slice(&timestamp.to_le_bytes());
+    accounts.insert(
+        clock_address.to_string(),
+        chain_account(
+            clock_address,
+            "Sysvar1111111111111111111111111111111111111",
+            clock_data,
+            slot,
+        ),
+    );
+    let token = token_program_text();
+    accounts.entry(token.clone()).or_insert_with(|| {
+        chain_account(
+            &token,
+            "BPFLoaderUpgradeab1e11111111111111111111111",
+            Vec::new(),
+            slot,
+        )
+    });
+}
+
+fn run_t23(
+    source: &mut ScriptedObservedSource,
+    request: &ObservedSnapshotReadRequest,
+    batch_slot: Slot,
+) -> Result<PositionSnapshot, PositionFailure> {
+    let executable = BTreeSet::from([token_program_text()]);
+    let snapshots = snapshot_accounts_from_chain(&source.accounts, &executable);
+    match run_snapshot_request(source, request, None, |batch_input| {
+        batch_from_snapshot_accounts(&snapshots, batch_slot, &batch_input)
+    }) {
+        PositionTaskResult::Completed(snapshot) => Ok(snapshot),
+        PositionTaskResult::Failed(failure) => Err(failure),
     }
 }
 
@@ -1211,6 +1291,7 @@ fn t23_auto_selection_rescans_at_t_at_least_b_and_accepts_existing() {
     let obligation_addr = role_addr(&common, "obligation");
     let mut accounts = base_accounts(&common);
     target_reserve_for(&common, &target, &mut accounts);
+    prepare_t23_accounts(&mut accounts, &common);
     let b = fixture_slot(&common);
     let s = Slot(b.0 - 2);
     let t = Slot(b.0 + 1);
@@ -1223,7 +1304,7 @@ fn t23_auto_selection_rescans_at_t_at_least_b_and_accepts_existing() {
         b,
     );
     let request = source_read_request(&common, &target, true);
-    let snapshot = read_observed_snapshot(&mut source, &request).unwrap();
+    let snapshot = run_t23(&mut source, &request, b).unwrap();
     assert_eq!(source.scan_calls, 2);
     let selection = verify_observed_selection(&ObservedSelectionRequest {
         snapshot: &snapshot,
@@ -1262,6 +1343,7 @@ fn t23_selection_change_or_out_of_window_rescan_refetches_exactly_once() {
     );
     let mut accounts = base_accounts(&common);
     target_reserve_for(&common, &target, &mut accounts);
+    prepare_t23_accounts(&mut accounts, &common);
     let b = fixture_slot(&common);
     let s = Slot(b.0 - 2);
     let t = Slot(b.0 + 1);
@@ -1279,7 +1361,7 @@ fn t23_selection_change_or_out_of_window_rescan_refetches_exactly_once() {
         b,
     );
     let request = source_read_request(&common, &target, true);
-    let snapshot = read_observed_snapshot(&mut source, &request).unwrap();
+    let snapshot = run_t23(&mut source, &request, b).unwrap();
     assert_eq!(source.scan_calls, 4);
     let selection = verify_observed_selection(&ObservedSelectionRequest {
         snapshot: &snapshot,
@@ -1304,7 +1386,7 @@ fn t23_selection_change_or_out_of_window_rescan_refetches_exactly_once() {
         ],
         b,
     );
-    let error = read_observed_snapshot(&mut persistent, &request).unwrap_err();
+    let error = run_t23(&mut persistent, &request, b).unwrap_err();
     assert_eq!(persistent.scan_calls, 4);
     assert_eq!(error.code(), "MultipleObligationsInMarket");
     let _ = obligation_addr;
@@ -1321,7 +1403,7 @@ fn t23_selection_change_or_out_of_window_rescan_refetches_exactly_once() {
         ],
         b,
     );
-    let error = read_observed_snapshot(&mut out_of_window, &request).unwrap_err();
+    let error = run_t23(&mut out_of_window, &request, b).unwrap_err();
     assert_eq!(out_of_window.scan_calls, 4);
     assert_eq!(error.code(), "SnapshotIncomplete");
 }
@@ -1333,6 +1415,7 @@ fn t23_create_new_is_rescanned_at_t_at_least_b() {
     let mut accounts = base_accounts(&common);
     target_reserve_for(&common, &target, &mut accounts);
     accounts.remove(&role_addr(&common, "obligation"));
+    prepare_t23_accounts(&mut accounts, &common);
     let b = fixture_slot(&common);
     let s = Slot(b.0 - 2);
     let t = Slot(b.0 + 2);
@@ -1342,7 +1425,7 @@ fn t23_create_new_is_rescanned_at_t_at_least_b() {
         b,
     );
     let request = source_read_request(&common, &target, true);
-    let snapshot = read_observed_snapshot(&mut source, &request).unwrap();
+    let snapshot = run_t23(&mut source, &request, b).unwrap();
     assert_eq!(source.scan_calls, 2);
     let selection = verify_observed_selection(&ObservedSelectionRequest {
         snapshot: &snapshot,
@@ -1648,12 +1731,7 @@ where
             handler,
         }
     }
-}
 
-impl<F> KlendBatchSource for ScriptedBatchSource<F>
-where
-    F: FnMut(&PositionBatchInput, usize) -> PositionTaskResult<ObservedBatch>,
-{
     fn read_batch(&mut self, input: PositionBatchInput) -> PositionTaskResult<ObservedBatch> {
         let index = self.calls.len();
         self.calls.push(input.clone());
@@ -1825,12 +1903,12 @@ fn t33_explicit_read_describe_and_plan_scope_round_is_simulation_only() {
     let mut batch_source = ScriptedBatchSource::new(move |batch_input, _| {
         batch_from_snapshot_accounts(&snapshots, slot, batch_input)
     });
-    let observed = collateral::snapshot::read_observed_snapshot_batch(
+    let observed = run_snapshot_input(
         &mut source,
-        &mut batch_source,
         &input,
         genesis_id(),
         Timestamp::from_millis((fixture_clock_unix(&common) + 10) as i64 * 1000),
+        |batch_input| batch_source.read_batch(batch_input),
     );
     let snapshot = match observed {
         PositionTaskResult::Completed(snapshot) => snapshot,
@@ -1972,12 +2050,12 @@ fn t33_auto_selection_t_equals_or_greater_than_b_and_scope_plan() {
         let mut batch_source = ScriptedBatchSource::new(move |batch_input, _| {
             batch_from_snapshot_accounts(&snapshots, slot, batch_input)
         });
-        let snapshot = match collateral::snapshot::read_observed_snapshot_batch(
+        let snapshot = match run_snapshot_input(
             &mut source,
-            &mut batch_source,
             &input,
             genesis_id(),
             Timestamp::from_millis((fixture_clock_unix(&common) + 10) as i64 * 1000),
+            |batch_input| batch_source.read_batch(batch_input),
         ) {
             PositionTaskResult::Completed(snapshot) => snapshot,
             PositionTaskResult::Failed(failure) => {
@@ -2040,12 +2118,12 @@ fn t33_create_new_scope_batch_rescan_plan_is_simulation_only() {
     let mut batch_source = ScriptedBatchSource::new(move |batch_input, _| {
         batch_from_snapshot_accounts(&snapshots, slot, batch_input)
     });
-    let snapshot = match collateral::snapshot::read_observed_snapshot_batch(
+    let snapshot = match run_snapshot_input(
         &mut source,
-        &mut batch_source,
         &input,
         genesis_id(),
         Timestamp::from_millis((fixture_clock_unix(&common) + 10) as i64 * 1000),
+        |batch_input| batch_source.read_batch(batch_input),
     ) {
         PositionTaskResult::Completed(snapshot) => snapshot,
         PositionTaskResult::Failed(failure) => {
@@ -2214,12 +2292,12 @@ fn t33_retry_once_uses_fresh_round_values_and_window_boundaries() {
             batch_from_snapshot_accounts(&fresh_for_handler, fresh_slot, batch_input)
         }
     });
-    let snapshot = match collateral::snapshot::read_observed_snapshot_batch(
+    let snapshot = match run_snapshot_input(
         &mut source,
-        &mut batch_source,
         &input,
         genesis_id(),
         Timestamp::from_millis((fixture_clock_unix(&common) + 10) as i64 * 1000),
+        |batch_input| batch_source.read_batch(batch_input),
     ) {
         PositionTaskResult::Completed(snapshot) => snapshot,
         PositionTaskResult::Failed(failure) => {
@@ -2273,12 +2351,12 @@ fn t33_retry_once_uses_fresh_round_values_and_window_boundaries() {
     let mut persistent_batch = ScriptedBatchSource::new(move |batch_input, _| {
         batch_from_snapshot_accounts(&persistent_snapshots, slot, batch_input)
     });
-    let failed = collateral::snapshot::read_observed_snapshot_batch(
+    let failed = run_snapshot_input(
         &mut persistent,
-        &mut persistent_batch,
         &input,
         genesis_id(),
         Timestamp::from_millis((fixture_clock_unix(&common) + 10) as i64 * 1000),
+        |batch_input| persistent_batch.read_batch(batch_input),
     );
     assert!(matches!(failed, PositionTaskResult::Failed(_)));
     assert_eq!(persistent_batch.calls.len(), 2);
@@ -2302,12 +2380,12 @@ fn t33_retry_once_uses_fresh_round_values_and_window_boundaries() {
         let mut batch_window = ScriptedBatchSource::new(move |batch_input, _| {
             batch_from_snapshot_accounts(&snapshots, slot, batch_input)
         });
-        let outcome = collateral::snapshot::read_observed_snapshot_batch(
+        let outcome = run_snapshot_input(
             &mut source_window,
-            &mut batch_window,
             &input,
             genesis_id(),
             Timestamp::from_millis((fixture_clock_unix(&common) + 10) as i64 * 1000),
+            |batch_input| batch_window.read_batch(batch_input),
         );
         if expect_ok {
             let snapshot = match outcome {
@@ -3356,12 +3434,12 @@ fn t40_run_read_split(
     let mut batch_source = ScriptedBatchSource::new(move |batch_input, _| {
         batch_from_snapshot_accounts(&snapshots, batch_slot, batch_input)
     });
-    let outcome = collateral::snapshot::read_observed_snapshot_batch(
+    let outcome = run_snapshot_input(
         &mut source,
-        &mut batch_source,
         &input,
         genesis_id(),
         Timestamp::from_millis((t40_slot(manifest, "B").0 as i64) * 1000),
+        |batch_input| batch_source.read_batch(batch_input),
     );
     let calls = batch_source.calls.clone();
     (outcome, calls)
@@ -3890,12 +3968,12 @@ fn t42_stale_farm_account_contract_and_t40_vector() {
     let mut failed_batch = ScriptedBatchSource::new(move |_input, _| {
         PositionTaskResult::Failed(PositionFailure::new(PositionError::SnapshotIncomplete))
     });
-    let outcome = collateral::snapshot::read_observed_snapshot_batch(
+    let outcome = run_snapshot_input(
         &mut source,
-        &mut failed_batch,
         &input,
         genesis_id(),
         Timestamp::from_millis((b.0 as i64) * 1000),
+        |batch_input| failed_batch.read_batch(batch_input),
     );
     assert_eq!(
         require_snapshot_failure(outcome, "batch read failure").code(),

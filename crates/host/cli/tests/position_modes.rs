@@ -208,20 +208,22 @@ impl PositionPlannerPort for ScriptedPlanner {
         ))
     }
 
-    fn read_observed(
+    fn read_position_snapshot(
         &mut self,
         _task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
         _source: &mut dyn uniclaviger_klend::KlendAccountSource,
-        _request: PositionRequest,
+        _batch: &mut dyn FnMut(
+            uniclaviger_data::position::PositionBatchInput,
+        )
+            -> PositionTaskResult<uniclaviger_data::position::ObservedBatch>,
+        _input: uniclaviger_data::position::PositionReadInput,
         genesis_hash: AccountId,
-        block_time: Option<Timestamp>,
         observed_at: Timestamp,
-        _caller_floor: Option<uniclaviger_data::shapes::Slot>,
     ) -> PositionTaskResult<PositionSnapshot> {
         PositionTaskResult::Completed(scripted_observed_snapshot(
             &self.plan,
             genesis_hash,
-            block_time,
+            None,
             observed_at,
         ))
     }

@@ -100,7 +100,8 @@ data! {
         ProjectWriteOutput,
         /// Full v2 position scan and consistent account batch through one endpoint.
         ReadPositionSnapshot,
-        /// Single final getMultipleAccounts batch over retained scan evidence.
+        /// Host task-order kind for the forwarded single final-batch read
+        /// event inside the KLend ReadSnapshot operation; no shared descriptor.
         ReadPositionBatch,
         /// Describes whether a snapshot needs external oracle decoding.
         DescribePositionOracles,
@@ -324,16 +325,6 @@ impl TaskContract for ReadPositionSnapshotTask {
     type Input = PositionReadInput;
     type Output = PositionTaskResult<PositionSnapshot>;
     const KIND: TaskKind = TaskKind::ReadPositionSnapshot;
-    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
-}
-
-/// Performs only the single final getMultipleAccounts batch, retaining the
-/// original scan evidence S and computed floor F.
-pub struct ReadPositionBatchTask;
-impl TaskContract for ReadPositionBatchTask {
-    type Input = PositionBatchInput;
-    type Output = PositionTaskResult<ObservedBatch>;
-    const KIND: TaskKind = TaskKind::ReadPositionBatch;
     const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
 }
 

@@ -27,8 +27,8 @@ use position_support::*;
 use serde_json::{Value, json};
 use uniclaviger_component_task_contract::contracts::{
     DecodeScopePricesTask as DecodeScopeContract, DescribePositionOraclesTask, PositionPlannerTask,
-    PreviewStoreTask, ReadPositionBatchTask, ReadPositionSnapshotTask,
-    SimulatePositionTransactionTask, TaskContract, TaskKind,
+    PreviewStoreTask, ReadPositionSnapshotTask, SimulatePositionTransactionTask, TaskContract,
+    TaskKind,
 };
 use uniclaviger_data::contracts::OutputMode;
 use uniclaviger_data::oracle::{OracleDecodeAnswer, OraclePlanEvidence, OracleWork};
@@ -47,7 +47,7 @@ use uniclaviger_host::{
     PositionNonceSource, PositionPlannerPort, RealTaskRunner,
 };
 use uniclaviger_klend::{
-    KlendBatchSource, PositionPlannerTask as KlendPlannerTask, SimulationEvidence,
+    PositionPlannerTask as KlendPlannerTask, ReadSnapshotStep, ReadSnapshotTask, SimulationEvidence,
 };
 use uniclaviger_rpc::{
     PositionReadEndpoint, RpcHttpRequest as ReadHttpRequest, RpcHttpResponse as ReadHttpResponse,
@@ -86,7 +86,7 @@ struct InMemoryBatchSource {
     slot: u64,
 }
 
-impl KlendBatchSource for InMemoryBatchSource {
+impl InMemoryBatchSource {
     fn read_batch(&mut self, input: PositionBatchInput) -> PositionTaskResult<ObservedBatch> {
         let mut entries = Vec::with_capacity(input.demand().addresses().len());
         for address in input.demand().addresses() {
@@ -124,6 +124,26 @@ impl KlendBatchSource for InMemoryBatchSource {
         )
         .unwrap();
         PositionTaskResult::Completed(batch)
+    }
+}
+
+fn read_snapshot(
+    source: &mut dyn uniclaviger_klend::KlendAccountSource,
+    batch: &mut impl FnMut(PositionBatchInput) -> PositionTaskResult<ObservedBatch>,
+    input: PositionReadInput,
+    genesis_hash: AccountId,
+    observed_at: Timestamp,
+) -> PositionTaskResult<PositionSnapshot> {
+    let mut task = ReadSnapshotTask::new();
+    let mut step = task.start(source, input, genesis_hash, observed_at);
+    loop {
+        match step {
+            ReadSnapshotStep::Batch(batch_input) => {
+                let answer = batch(batch_input);
+                step = task.accept_batch(source, answer);
+            }
+            ReadSnapshotStep::Done(result) => return result,
+        }
     }
 }
 
@@ -199,9 +219,9 @@ fn compute_bundle(
         lamports: lamports.clone(),
         slot: FIXED_SLOT,
     };
-    let snapshot = match KlendPlannerTask.read_position_snapshot(
+    let snapshot = match read_snapshot(
         &mut source,
-        &mut batch,
+        &mut |batch_input| batch.read_batch(batch_input),
         input,
         AccountId::new(FIXED_GENESIS_HASH),
         Timestamp::from_millis(FIXED_NOW_MILLIS),
@@ -529,7 +549,7 @@ struct T40BatchSource {
     material: T40Material,
 }
 
-impl KlendBatchSource for T40BatchSource {
+impl T40BatchSource {
     fn read_batch(&mut self, input: PositionBatchInput) -> PositionTaskResult<ObservedBatch> {
         let mut entries = Vec::with_capacity(input.demand().addresses().len());
         for address in input.demand().addresses() {
@@ -609,9 +629,9 @@ fn t40_snapshot(
     let mut batch = T40BatchSource {
         material: material.clone(),
     };
-    let snapshot = match KlendPlannerTask.read_position_snapshot(
+    let snapshot = match read_snapshot(
         &mut source,
-        &mut batch,
+        &mut |batch_input| batch.read_batch(batch_input),
         input,
         AccountId::new(material.genesis.clone()),
         Timestamp::from_millis(material.batch_slot as i64 * 1000),
@@ -1666,27 +1686,27 @@ fn each_formal_adapter_boundary_checks_its_exact_task_descriptor() {
     assert_contract_failure(
         adapter.read_position_snapshot(
             wrong,
-            ReadPositionBatchTask::descriptor(),
             &mut source,
-            &mut batch_source,
+            &mut |batch_input| batch_source.read_batch(batch_input),
             read_input.clone(),
             AccountId::new(FIXED_GENESIS_HASH),
             Timestamp::from_millis(FIXED_NOW_MILLIS),
         ),
         "read descriptor",
     );
-    assert_contract_failure(
-        adapter.read_position_snapshot(
-            ReadPositionSnapshotTask::descriptor(),
-            wrong,
-            &mut source,
-            &mut batch_source,
-            read_input.clone(),
-            AccountId::new(FIXED_GENESIS_HASH),
-            Timestamp::from_millis(FIXED_NOW_MILLIS),
-        ),
-        "batch descriptor",
-    );
+    match adapter.read_position_snapshot(
+        ReadPositionSnapshotTask::descriptor(),
+        &mut source,
+        &mut |batch_input| batch_source.read_batch(batch_input),
+        read_input.clone(),
+        AccountId::new(FIXED_GENESIS_HASH),
+        Timestamp::from_millis(FIXED_NOW_MILLIS),
+    ) {
+        PositionTaskResult::Completed(snapshot) => {
+            assert_eq!(snapshot.batch().slot(), Slot(FIXED_SLOT));
+        }
+        PositionTaskResult::Failed(failure) => panic!("read descriptor failed: {failure:?}"),
+    }
     assert_contract_failure(
         adapter.simulation_post_accounts(
             wrong,

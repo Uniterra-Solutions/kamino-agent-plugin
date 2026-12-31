@@ -22,7 +22,7 @@ uniclaviger_kernel::machine! {
             MoreEntries, FeedFinished, AllFinished, BadIndex, EntryAbsent, BadValue,
             ExactCoverage, CoverageMismatch
         }
-        open { Accepted, CheckingFeed, DecodingEntry, Sealing }
+        open {}
         transitions {
             Accepted {
                 RequestValid => CheckingFeed,
@@ -46,6 +46,27 @@ uniclaviger_kernel::machine! {
             Sealing {
                 ExactCoverage => Decoded,
                 CoverageMismatch => Incomplete,
+            }
+        }
+        reject {
+            Accepted {
+                HeaderValid, MissingBytes, IdentityMismatch, UnsupportedLayout,
+                MalformedHeader, MoreEntries, FeedFinished, AllFinished, BadIndex,
+                EntryAbsent, BadValue, ExactCoverage, CoverageMismatch
+            }
+            CheckingFeed {
+                RequestValid, RequestInvalid, MoreEntries, FeedFinished, AllFinished,
+                BadIndex, EntryAbsent, BadValue, ExactCoverage, CoverageMismatch
+            }
+            DecodingEntry {
+                RequestValid, RequestInvalid, HeaderValid, MissingBytes,
+                IdentityMismatch, UnsupportedLayout, MalformedHeader, ExactCoverage,
+                CoverageMismatch
+            }
+            Sealing {
+                RequestValid, RequestInvalid, HeaderValid, MissingBytes,
+                IdentityMismatch, UnsupportedLayout, MalformedHeader, MoreEntries,
+                FeedFinished, AllFinished, BadIndex, EntryAbsent, BadValue
             }
         }
     }

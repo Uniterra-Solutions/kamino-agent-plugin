@@ -21,9 +21,7 @@ use uniclaviger_data::position::{
     ObservedBatch, PositionBatchInput, PositionError, PositionTaskResult,
 };
 use uniclaviger_data::shapes::{AccountId, ChainAccount, Network, Slot, WalletAddress};
-use uniclaviger_klend::{
-    AccountResponse, AccountScanQuery, KlendAccountSource, KlendBatchSource, ScanPage,
-};
+use uniclaviger_klend::{AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
 use uniclaviger_rpc::{
     CheckNetworkError, CheckNetworkOutcome, CheckNetworkRequest, CheckNetworkResultClass,
     CheckNetworkTask, PositionReadEndpoint, PositionReadError, PositionReadOutcome,
@@ -775,8 +773,11 @@ pub(super) struct HostPositionBatchSource<'a> {
     reader: &'a HostPositionReader,
 }
 
-impl KlendBatchSource for HostPositionBatchSource<'_> {
-    fn read_batch(&mut self, input: PositionBatchInput) -> PositionTaskResult<ObservedBatch> {
+impl HostPositionBatchSource<'_> {
+    pub(super) fn read_batch(
+        &mut self,
+        input: PositionBatchInput,
+    ) -> PositionTaskResult<ObservedBatch> {
         let request = ReadBatchRequest {
             url: self.reader.endpoint.as_str().to_string(),
             input,

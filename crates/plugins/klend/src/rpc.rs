@@ -8,7 +8,6 @@
 //! scope. The account payload uses the shared [`ChainAccount`] boundary shape.
 
 use uniclaviger_data::contracts::StopReason;
-use uniclaviger_data::position::{ObservedBatch, PositionBatchInput, PositionTaskResult};
 use uniclaviger_data::shapes::{AccountFilter, AccountId, ChainAccount, Slot};
 
 /// Query for one page of program-owned accounts.
@@ -71,13 +70,4 @@ pub trait KlendAccountSource {
 
     /// Fetch one reserve account by address.
     fn get_account(&mut self, address: &AccountId) -> AccountResponse;
-}
-
-/// Injected final single-batch port for one consistent observation at slot B.
-/// K supplies the retained scan S evidence, exploration high slot, caller
-/// floor and unique ordered demand; the Host/Q implementation performs one
-/// confirmed getMultipleAccounts and preserves order, null, owner, executable,
-/// lamports and bytes.
-pub trait KlendBatchSource {
-    fn read_batch(&mut self, input: PositionBatchInput) -> PositionTaskResult<ObservedBatch>;
 }

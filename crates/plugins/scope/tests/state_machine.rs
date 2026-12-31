@@ -1,5 +1,6 @@
 //! Exhaustive finite table checks for the T32 Scope decode task machine.
 
+use uniclaviger_kernel::{IGNORE_TARGET, REJECT_TARGET};
 use uniclaviger_scope::scope_decode_flow::{Event, State};
 
 fn state_by_name(name: &str) -> State {
@@ -36,10 +37,7 @@ fn every_state_event_cell_matches_the_declared_transition_table() {
             "InvalidData",
         ]
     );
-    assert_eq!(
-        spec.open,
-        &["Accepted", "CheckingFeed", "DecodingEntry", "Sealing"]
-    );
+    assert_eq!(spec.open, &[] as &[&str]);
     assert_eq!(
         spec.terminal,
         &[
@@ -63,10 +61,25 @@ fn every_state_event_cell_matches_the_declared_transition_table() {
                     transition.from == state.name() && transition.event == event.name()
                 })
                 .map(|transition| transition.target);
+            if !spec.terminal.contains(&state.name()) {
+                assert!(
+                    declared.is_some(),
+                    "missing explicit cell ({}, {})",
+                    state.name(),
+                    event.name()
+                );
+            }
+            let expected = declared.and_then(|target| {
+                if target == REJECT_TARGET || target == IGNORE_TARGET {
+                    None
+                } else {
+                    Some(target)
+                }
+            });
             let actual = state.step(*event).map(State::name);
             assert_eq!(
                 actual,
-                declared,
+                expected,
                 "cell ({}, {}) disagrees with declaration",
                 state.name(),
                 event.name()
@@ -76,18 +89,29 @@ fn every_state_event_cell_matches_the_declared_transition_table() {
 }
 
 #[test]
-fn terminals_are_closed_and_only_declared_open_events_advance() {
+fn terminals_are_closed_and_every_undeclared_event_is_explicitly_rejected() {
     let spec = &uniclaviger_scope::scope_decode_flow::SPEC;
+    assert!(spec.open.is_empty());
     for state in State::ALL {
         let is_terminal = spec.terminal.contains(&state.name());
-        let declared_open = spec.open.contains(&state.name());
-        assert_ne!(is_terminal, declared_open, "{}", state.name());
-        for event in Event::ALL {
-            if is_terminal {
+        if is_terminal {
+            for event in Event::ALL {
                 assert_eq!(
                     state.step(*event),
                     None,
                     "terminal state {} must reject {}",
+                    state.name(),
+                    event.name()
+                );
+            }
+        } else {
+            for event in Event::ALL {
+                let declared = spec.transitions.iter().any(|transition| {
+                    transition.from == state.name() && transition.event == event.name()
+                });
+                assert!(
+                    declared,
+                    "state {} event {} must be a declared transition or explicit reject",
                     state.name(),
                     event.name()
                 );

@@ -97,15 +97,12 @@ mod tests;
 
 pub use position::PositionPlannerTask;
 pub use read::KlendTask;
-pub use rpc::{
-    AccountReadQuery, AccountResponse, AccountScanQuery, KlendAccountSource, KlendBatchSource,
-    ScanPage,
-};
+pub use rpc::{AccountReadQuery, AccountResponse, AccountScanQuery, KlendAccountSource, ScanPage};
 
 use uniclaviger_data::oracle::OracleWork;
 use uniclaviger_data::position::{
-    PlannedPosition, PositionAccountSnapshot, PositionAction, PositionError, PositionFailure,
-    PositionPlan, PositionPlanningInput, PositionReadInput, PositionRequest, PositionSnapshot,
+    ObservedBatch, PlannedPosition, PositionAccountSnapshot, PositionBatchInput, PositionPlan,
+    PositionPlanningInput, PositionReadInput, PositionRequest, PositionSnapshot,
     PositionTaskResult, SimulationReceipt,
 };
 use uniclaviger_data::shapes::{AccountId, Slot, Timestamp};
@@ -131,27 +128,91 @@ impl SimulationEvidence {
     }
 }
 
-impl PositionPlannerTask {
-    /// Read one complete position snapshot through the injected exploration
-    /// source and the injected single final-batch port (B values only, same
-    /// batch Clock, real S/F/B/T evidence).
-    pub fn read_position_snapshot(
-        &self,
+/// One typed step of the KLend ReadSnapshot operation: ask the Host for one
+/// final single-batch read, or return the single terminal snapshot/failure.
+pub enum ReadSnapshotStep {
+    Batch(PositionBatchInput),
+    Done(PositionTaskResult<PositionSnapshot>),
+}
+
+/// Host-driven KLend ReadSnapshot task: it owns the final B batch demand,
+/// same-batch Clock, slot floor, absence evidence, bounded one-round refetch
+/// and all selection verification. Exploration reads use the injected account
+/// source; the single final batch is a Host-forwarded typed read event, never
+/// a plugin callback.
+pub struct ReadSnapshotTask {
+    session: Option<crate::collateral::snapshot::SnapshotReadSession>,
+}
+
+impl ReadSnapshotTask {
+    pub fn new() -> Self {
+        Self { session: None }
+    }
+
+    /// Begin one snapshot read and return the first typed batch request or a
+    /// terminal failure.
+    pub fn start(
+        &mut self,
         source: &mut dyn rpc::KlendAccountSource,
-        batch_source: &mut dyn rpc::KlendBatchSource,
         input: PositionReadInput,
         genesis_hash: AccountId,
         observed_at: Timestamp,
-    ) -> PositionTaskResult<PositionSnapshot> {
-        crate::collateral::snapshot::read_observed_snapshot_batch(
-            source,
-            batch_source,
+    ) -> ReadSnapshotStep {
+        let request = match crate::collateral::snapshot::snapshot_read_request(
             &input,
             genesis_hash,
             observed_at,
-        )
+        ) {
+            Ok(request) => request,
+            Err(failure) => return ReadSnapshotStep::Done(PositionTaskResult::Failed(failure)),
+        };
+        let action_side = Some(crate::layout::farm_layout::FarmSide::for_action(
+            input.request().action(),
+        ));
+        let mut session =
+            crate::collateral::snapshot::SnapshotReadSession::new(request, action_side);
+        let step = session.start(source);
+        self.session = Some(session);
+        map_snapshot_step(step)
     }
 
+    /// Accept one Host-forwarded final-batch answer and return the next typed
+    /// batch request, completed snapshot or terminal failure.
+    pub fn accept_batch(
+        &mut self,
+        source: &mut dyn rpc::KlendAccountSource,
+        result: PositionTaskResult<ObservedBatch>,
+    ) -> ReadSnapshotStep {
+        let session = self
+            .session
+            .as_mut()
+            .expect("ReadSnapshotTask::start must precede accept_batch");
+        let step = session.accept_batch(source, result);
+        if matches!(step, crate::collateral::snapshot::SnapshotReadStep::Done(_)) {
+            self.session = None;
+        }
+        map_snapshot_step(step)
+    }
+}
+
+impl Default for ReadSnapshotTask {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn map_snapshot_step(step: crate::collateral::snapshot::SnapshotReadStep) -> ReadSnapshotStep {
+    match step {
+        crate::collateral::snapshot::SnapshotReadStep::Batch(input) => {
+            ReadSnapshotStep::Batch(input)
+        }
+        crate::collateral::snapshot::SnapshotReadStep::Done(result) => {
+            ReadSnapshotStep::Done(result)
+        }
+    }
+}
+
+impl PositionPlannerTask {
     /// Describe whether the bound request and B snapshot need an external
     /// Scope decode round, returning `NoExternalDecode` or one complete
     /// `DecodeScopePrices(OracleDecodeInput)`.
@@ -171,46 +232,6 @@ impl PositionPlannerTask {
         input: PositionPlanningInput,
     ) -> PositionTaskResult<PlannedPosition> {
         PositionTaskResult::from_result(crate::position::plan_with_input(input))
-    }
-
-    /// Run one complete T23 observed read through the injected single-endpoint
-    /// account source and return the frozen typed snapshot answer.
-    pub fn read_observed(
-        &self,
-        source: &mut dyn rpc::KlendAccountSource,
-        request: &PositionRequest,
-        genesis_hash: AccountId,
-        block_time: Option<Timestamp>,
-        observed_at: Timestamp,
-        caller_floor: Option<Slot>,
-    ) -> PositionTaskResult<PositionSnapshot> {
-        let wallet = match request.wallet() {
-            Some(wallet) => wallet.clone(),
-            None => {
-                return PositionTaskResult::Failed(PositionFailure::new(
-                    PositionError::UnsupportedConfiguration,
-                ));
-            }
-        };
-        let target_requires_referrer_state = matches!(request.action(), PositionAction::Borrow(_));
-        let allow_create_new = matches!(request.action(), PositionAction::Deposit(_));
-        let read_request = crate::collateral::snapshot::ObservedSnapshotReadRequest {
-            scope: request.scope().clone(),
-            genesis_hash,
-            wallet,
-            market: request.market().clone(),
-            requested_obligation: request.obligation().cloned(),
-            target_reserve: request.reserve().clone(),
-            allow_create_new,
-            target_requires_referrer_state,
-            caller_floor,
-            block_time,
-            observed_at,
-        };
-        PositionTaskResult::from_result(crate::collateral::snapshot::read_observed_snapshot(
-            source,
-            &read_request,
-        ))
     }
 
     /// Plan one observed position request preserving the typed failure answer.

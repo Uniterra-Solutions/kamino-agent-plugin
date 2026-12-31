@@ -11,9 +11,7 @@
 //! transport. All protocol validation stays with the KLend plugin; this module
 //! never decodes KLend data, reads secrets, or opens a second endpoint.
 
-use uniclaviger_component_task_contract::contracts::{
-    ReadPositionBatchTask, TaskContract, TaskDescriptor, TaskKind,
-};
+use uniclaviger_component_task_contract::contracts::{TaskDescriptor, TaskKind};
 use uniclaviger_component_wallet_binding::{
     ResolveWalletInput, ResolveWalletOutcome, ResolveWalletSession, ResolveWalletStart,
 };
@@ -23,7 +21,6 @@ use uniclaviger_data::position::{
     PositionRequest, PositionSnapshot, PositionTaskResult,
 };
 use uniclaviger_data::shapes::{Binding, Scope, Timestamp, WalletAddress};
-use uniclaviger_klend::KlendBatchSource;
 
 use super::position::PositionPlannerPort;
 use super::rpc::HostPositionTransports;
@@ -72,17 +69,16 @@ pub(super) fn with_wallet(
     .map_err(|_| PositionError::UnsupportedConfiguration)
 }
 
-/// Run one complete observed position read through K's single-batch reader:
-/// exploration via the injected single-endpoint source, final values via Q's
-/// one confirmed getMultipleAccounts batch, then describe/decode/plan through
-/// the injected checked planner port. The Host only forwards typed answers and
-/// records the declared task descriptors; it never decodes accounts, fills
-/// batch values from exploration, reads block time, or redoes policy.
-pub(super) fn read_observed(
+/// Run one complete observed position read through K's ReadSnapshot task:
+/// exploration via the injected single-endpoint source, then the final single
+/// confirmed getMultipleAccounts batch forwarded as one typed Host read event.
+/// The Host only forwards typed answers and records the declared task kinds;
+/// it never decodes accounts, fills batch values from exploration, reads
+/// block time, or redoes policy.
+pub(super) fn read_position_snapshot(
     transports: &HostPositionTransports,
     planner: &mut dyn PositionPlannerPort,
     descriptor: TaskDescriptor,
-    batch_descriptor: TaskDescriptor,
     request: &PositionRequest,
     observed_at: Timestamp,
     on_batch: &mut dyn FnMut(TaskKind),
@@ -100,31 +96,19 @@ pub(super) fn read_observed(
         }
     };
     let mut source = transports.account_source();
-    let mut batch = RecordingBatchSource {
-        inner: transports.batch_source(),
-        on_batch,
+    let mut batch_reader = transports.batch_source();
+    let mut batch = |input: PositionBatchInput| {
+        on_batch(TaskKind::ReadPositionBatch);
+        batch_reader.read_batch(input)
     };
     planner.read_position_snapshot(
         descriptor,
-        batch_descriptor,
         &mut source,
         &mut batch,
         input,
         genesis,
         observed_at,
     )
-}
-
-struct RecordingBatchSource<'a, 'b> {
-    inner: super::rpc::HostPositionBatchSource<'a>,
-    on_batch: &'b mut dyn FnMut(TaskKind),
-}
-
-impl KlendBatchSource for RecordingBatchSource<'_, '_> {
-    fn read_batch(&mut self, input: PositionBatchInput) -> PositionTaskResult<ObservedBatch> {
-        (self.on_batch)(ReadPositionBatchTask::descriptor().kind);
-        self.inner.read_batch(input)
-    }
 }
 
 /// Confirms both transports share the same immutable endpoint.
