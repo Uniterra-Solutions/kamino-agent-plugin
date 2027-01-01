@@ -12,11 +12,6 @@
 use std::process::ExitCode;
 use std::time::Duration;
 
-use uniclaviger_component_task_contract::contracts::{
-    DecodeScopePricesTask as DecodeDescriptor, DescribePricesTask as DescribeDescriptor,
-    PositionPlannerTask as PlannerDescriptor, ReadPositionSnapshotTask as ReadDescriptor,
-    TaskContract,
-};
 use uniclaviger_component_write_transaction::{
     AssessPlanFacts, AssessPlanInput, AssessPlanOutcome, AssessPlanSession, AssessPlanStart,
 };
@@ -29,8 +24,11 @@ use uniclaviger_data::position::{
 use uniclaviger_data::shapes::{AccountId, RequestId, Slot, Timestamp};
 use uniclaviger_host::{
     HostClock, HostIo, HostPositionSession, HostRetryPolicy, HostSleeper, HostStatus, HostTasks,
-    PositionHostOutcome, PositionHostRequest, PositionNonceSource, PositionPlannerPort,
-    RealTaskRunner, RuntimeNow, TerminalHostIo,
+    PLANNER_OPERATION_DECODE_SCOPE, PLANNER_OPERATION_DESCRIBE_POST,
+    PLANNER_OPERATION_DESCRIBE_PRICES, PLANNER_OPERATION_PLAN, PLANNER_OPERATION_READ_SNAPSHOT,
+    PLANNER_OPERATION_VALIDATE_SIMULATION, PositionHostOutcome, PositionHostRequest,
+    PositionNonceSource, PositionPlannerOperation, PositionPlannerPort, RealTaskRunner, RuntimeNow,
+    TerminalHostIo,
 };
 use uniclaviger_klend::{
     DescribePostAccountsTask, DescribePricesTask, KlendAccountSource,
@@ -255,10 +253,10 @@ pub(super) struct KlendPlannerAdapter;
 impl PositionPlannerPort for KlendPlannerAdapter {
     fn plan_position_input(
         &mut self,
-        task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
+        operation: PositionPlannerOperation,
         input: PositionPlanningInput,
     ) -> PositionTaskResult<PlannedPosition> {
-        if task != PlannerDescriptor::descriptor() {
+        if operation != PLANNER_OPERATION_PLAN {
             return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
                 code: uniclaviger_data::write::WriteErrorCode::ContractViolation,
             }));
@@ -336,7 +334,7 @@ impl PositionPlannerPort for KlendPlannerAdapter {
 
     fn read_position_snapshot(
         &mut self,
-        task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
+        operation: PositionPlannerOperation,
         source: &mut dyn KlendAccountSource,
         batch: &mut dyn FnMut(
             uniclaviger_data::position::PositionBatchInput,
@@ -345,7 +343,7 @@ impl PositionPlannerPort for KlendPlannerAdapter {
         genesis_hash: AccountId,
         observed_at: Timestamp,
     ) -> PositionTaskResult<PositionSnapshot> {
-        if task != ReadDescriptor::descriptor() {
+        if operation != PLANNER_OPERATION_READ_SNAPSHOT {
             return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
                 code: uniclaviger_data::write::WriteErrorCode::ContractViolation,
             }));
@@ -365,11 +363,11 @@ impl PositionPlannerPort for KlendPlannerAdapter {
 
     fn describe_prices(
         &mut self,
-        task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
+        operation: PositionPlannerOperation,
         request: &PositionRequest,
         snapshot: &PositionSnapshot,
     ) -> PositionTaskResult<PriceDemand> {
-        if task != DescribeDescriptor::descriptor() {
+        if operation != PLANNER_OPERATION_DESCRIBE_PRICES {
             return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
                 code: uniclaviger_data::write::WriteErrorCode::ContractViolation,
             }));
@@ -379,10 +377,10 @@ impl PositionPlannerPort for KlendPlannerAdapter {
 
     fn decode_scope_prices(
         &mut self,
-        task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
+        operation: PositionPlannerOperation,
         input: OracleDecodeInput,
     ) -> PositionTaskResult<OracleDecodeAnswer> {
-        if task != DecodeDescriptor::descriptor() {
+        if operation != PLANNER_OPERATION_DECODE_SCOPE {
             return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
                 code: uniclaviger_data::write::WriteErrorCode::ContractViolation,
             }));
@@ -392,7 +390,7 @@ impl PositionPlannerPort for KlendPlannerAdapter {
 
     fn describe_post_accounts(
         &mut self,
-        task: uniclaviger_component_task_contract::contracts::TaskKind,
+        operation: PositionPlannerOperation,
         plan: &PositionPlan,
         snapshot: &PositionSnapshot,
         selection_review_slot: Option<Slot>,
@@ -401,9 +399,7 @@ impl PositionPlannerPort for KlendPlannerAdapter {
         Slot,
         Vec<uniclaviger_data::position::PositionAccountSnapshot>,
     )> {
-        if task
-            != uniclaviger_component_task_contract::contracts::TaskKind::SimulatePositionTransaction
-        {
+        if operation != PLANNER_OPERATION_DESCRIBE_POST {
             return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
                 code: uniclaviger_data::write::WriteErrorCode::ContractViolation,
             }));
@@ -427,16 +423,14 @@ impl PositionPlannerPort for KlendPlannerAdapter {
 
     fn validate_simulation(
         &mut self,
-        task: uniclaviger_component_task_contract::contracts::TaskKind,
+        operation: PositionPlannerOperation,
         plan: &PositionPlan,
         snapshot: &PositionSnapshot,
         selection_review_slot: Option<Slot>,
         blockhash_context_slot: Slot,
         receipt: &uniclaviger_data::position::SimulationReceipt,
     ) -> PositionTaskResult<uniclaviger_data::position::SimulationReceipt> {
-        if task
-            != uniclaviger_component_task_contract::contracts::TaskKind::SimulatePositionTransaction
-        {
+        if operation != PLANNER_OPERATION_VALIDATE_SIMULATION {
             return PositionTaskResult::Failed(PositionFailure::new(PositionError::Write {
                 code: uniclaviger_data::write::WriteErrorCode::ContractViolation,
             }));

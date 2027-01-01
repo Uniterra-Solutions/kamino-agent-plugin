@@ -17,9 +17,6 @@ use std::rc::Rc;
 
 use base64::Engine as _;
 use serde_json::{Value, json};
-use uniclaviger_component_task_contract::contracts::{
-    PositionPlannerTask as PlannerDescriptor, TaskContract, TaskKind,
-};
 use uniclaviger_data::contracts::OutputMode;
 use uniclaviger_data::position::{
     PlannedPosition, PositionAction, PositionError, PositionMode, PositionPlan, PositionPlanUsage,
@@ -28,8 +25,9 @@ use uniclaviger_data::position::{
 use uniclaviger_data::shapes::{AccountId, RequestId, Timestamp};
 use uniclaviger_data::write::ConfirmationDigest;
 use uniclaviger_host::{
-    HostConfig, HostRetryPolicy, HostStatus, HostTasks, PositionHostOutcome, PositionHostRequest,
-    PositionNonceSource, PositionPlannerPort, RealTaskRunner,
+    HostConfig, HostRetryPolicy, HostStatus, HostTasks, PLANNER_OPERATION_PLAN,
+    PositionHostOutcome, PositionHostRequest, PositionNonceSource, PositionPlannerOperation,
+    PositionPlannerPort, RealTaskRunner,
 };
 use uniclaviger_rpc::PositionReadEndpoint;
 use uniclaviger_terminal::{RootHelpTopic, RootParseOutcome, parse_root_argv};
@@ -183,7 +181,7 @@ fn push_script(rpc: &ScriptedRpc, plan: &PositionPlan, fee: u64, rent: u64) {
 
 struct ScriptedPlanner {
     plan: PositionPlan,
-    descriptors: Rc<RefCell<Vec<uniclaviger_component_task_contract::contracts::TaskDescriptor>>>,
+    descriptors: Rc<RefCell<Vec<PositionPlannerOperation>>>,
 }
 
 impl ScriptedPlanner {
@@ -198,26 +196,26 @@ impl ScriptedPlanner {
 impl PositionPlannerPort for ScriptedPlanner {
     fn describe_prices(
         &mut self,
-        task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
+        operation: PositionPlannerOperation,
         request: &PositionRequest,
         snapshot: &PositionSnapshot,
     ) -> PositionTaskResult<uniclaviger_data::oracle::PriceDemand> {
-        scripted_describe_prices(task, request, snapshot)
+        scripted_describe_prices(operation, request, snapshot)
     }
 
     fn decode_scope_prices(
         &mut self,
-        task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
+        operation: PositionPlannerOperation,
         input: uniclaviger_data::oracle::OracleDecodeInput,
     ) -> PositionTaskResult<uniclaviger_data::oracle::OracleDecodeAnswer> {
-        scripted_decode_scope_prices(task, input)
+        scripted_decode_scope_prices(operation, input)
     }
     fn plan_position_input(
         &mut self,
-        task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
+        operation: PositionPlannerOperation,
         _input: PositionPlanningInput,
     ) -> PositionTaskResult<PlannedPosition> {
-        self.descriptors.borrow_mut().push(task);
+        self.descriptors.borrow_mut().push(operation);
         PositionTaskResult::Completed(planned_repay(
             self.plan.clone(),
             PositionPlanUsage::ExecuteAllowed,
@@ -226,7 +224,7 @@ impl PositionPlannerPort for ScriptedPlanner {
 
     fn read_position_snapshot(
         &mut self,
-        _task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
+        _operation: PositionPlannerOperation,
         _source: &mut dyn uniclaviger_klend::KlendAccountSource,
         _batch: &mut dyn FnMut(
             uniclaviger_data::position::PositionBatchInput,
@@ -246,7 +244,7 @@ impl PositionPlannerPort for ScriptedPlanner {
 
     fn describe_post_accounts(
         &mut self,
-        _task: TaskKind,
+        _operation: PositionPlannerOperation,
         _plan: &PositionPlan,
         snapshot: &PositionSnapshot,
         _selection_review_slot: Option<uniclaviger_data::shapes::Slot>,
@@ -260,7 +258,7 @@ impl PositionPlannerPort for ScriptedPlanner {
 
     fn validate_simulation(
         &mut self,
-        _task: TaskKind,
+        _operation: PositionPlannerOperation,
         _plan: &PositionPlan,
         _snapshot: &PositionSnapshot,
         _selection_review_slot: Option<uniclaviger_data::shapes::Slot>,
@@ -364,7 +362,7 @@ fn simulate_and_simulate_only_are_identical_across_text_json_tty_pipe_and_missin
             assert_eq!(nonce.calls, 1);
             assert_eq!(
                 planner.descriptors.borrow().as_slice(),
-                &[PlannerDescriptor::descriptor()]
+                &[PLANNER_OPERATION_PLAN]
             );
             rpc.assert_single_endpoint(ENDPOINT);
             assert_eq!(

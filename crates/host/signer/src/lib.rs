@@ -1,8 +1,8 @@
 //! Independent Signer Host library: unlock cache state machine, `uniclaviger-signer`
 //! binary contract, sign/control socket servers and control clients.
 //!
-//! The Signer Host depends on data, task-contract, kernel and the
-//! openssl-signer plugin; it never depends on the CLI host:
+//! The Signer Host depends on data, kernel and the openssl-signer plugin; it
+//! never depends on the CLI host:
 //!
 //! ```compile_fail
 //! use uniclaviger_host_signer::host_internal::unlock_key;
@@ -11,7 +11,6 @@
 //! ```compile_fail
 //! use uniclaviger_host::host::Host;
 //! ```
-use uniclaviger_component_task_contract as _;
 use uniclaviger_openssl_signer as _;
 
 mod engine;
@@ -19,16 +18,15 @@ mod host_internal;
 mod server;
 
 pub use engine::{
-    AllocateEventInput, AllocateEventOutcome, AllocateEventTask, AuditEvent,
-    DEFAULT_COOLDOWN_SECS, DEFAULT_IDLE_TIMEOUT_SECS, DEFAULT_MAX_FRAME_BYTES,
-    DEFAULT_MAX_UNLOCK_ATTEMPTS, DEFAULT_SOCKET_TIMEOUT_SECS, GetIdentityV1Input,
-    GetIdentityV1Outcome, GetIdentityV1Task, GetIdentityV2Input, GetIdentityV2Outcome,
-    GetIdentityV2Task, LockInput, LockOutcome, LockReason, LockTarget, LockTask,
-    MAX_COOLDOWN_SECS, MAX_IDLE_TIMEOUT_SECS, MAX_MAX_FRAME_BYTES, MAX_MAX_UNLOCK_ATTEMPTS,
-    MAX_SOCKET_TIMEOUT_SECS, MIN_COOLDOWN_SECS, MIN_IDLE_TIMEOUT_SECS, MIN_MAX_FRAME_BYTES,
-    MIN_MAX_UNLOCK_ATTEMPTS, MIN_SOCKET_TIMEOUT_SECS, RetireEventInput, RetireEventOutcome,
-    RetireEventTask, SignChannel, SignEventInput, SignEventOutcome, SignEventTask,
-    SignMessageV1Input, SignMessageV1Outcome, SignMessageV1Task,
+    AllocateEventInput, AllocateEventOutcome, AllocateEventTask, AuditEvent, DEFAULT_COOLDOWN_SECS,
+    DEFAULT_IDLE_TIMEOUT_SECS, DEFAULT_MAX_FRAME_BYTES, DEFAULT_MAX_UNLOCK_ATTEMPTS,
+    DEFAULT_SOCKET_TIMEOUT_SECS, GetIdentityV1Input, GetIdentityV1Outcome, GetIdentityV1Task,
+    GetIdentityV2Input, GetIdentityV2Outcome, GetIdentityV2Task, LockInput, LockOutcome,
+    LockReason, LockTarget, LockTask, MAX_COOLDOWN_SECS, MAX_IDLE_TIMEOUT_SECS,
+    MAX_MAX_FRAME_BYTES, MAX_MAX_UNLOCK_ATTEMPTS, MAX_SOCKET_TIMEOUT_SECS, MIN_COOLDOWN_SECS,
+    MIN_IDLE_TIMEOUT_SECS, MIN_MAX_FRAME_BYTES, MIN_MAX_UNLOCK_ATTEMPTS, MIN_SOCKET_TIMEOUT_SECS,
+    RetireEventInput, RetireEventOutcome, RetireEventTask, SignChannel, SignEventInput,
+    SignEventOutcome, SignEventTask, SignMessageV1Input, SignMessageV1Outcome, SignMessageV1Task,
     SignMessageV2Input, SignMessageV2Outcome, SignMessageV2Task, SignerEngine, SignerHostConfig,
     StatusInput, StatusOutcome, StatusTarget, StatusTask, UnlockInput, UnlockOutcome, UnlockTask,
     allocate_event_flow, get_identity_v1_flow, get_identity_v2_flow, lock_flow, retire_event_flow,

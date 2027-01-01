@@ -1,8 +1,7 @@
 //! Cross-chain bridge transfer component: step digests, policy gates, write
 //! step machines, attestation status/resume planning and durable step sessions.
 //!
-//! The component reads only frozen bridge shapes and task declarations from
-//! `uniclaviger-data` and `uniclaviger-component-task-contract`. It never
+//! The component reads only frozen bridge shapes from `uniclaviger-data`. It never
 //! names a chain adapter or plugin implementation, performs no I/O, reads no
 //! clock, keeps no sleep/retry/attestation waiting inside a state machine, and
 //! never holds key material. Time, slots, receipts and attestation answers are
@@ -32,8 +31,6 @@
 //! };
 //! ```
 
-use uniclaviger_component_task_contract as _;
-
 mod digest;
 mod policy;
 mod status;
@@ -58,16 +55,15 @@ pub use policy::{
 };
 pub use status::{
     BridgeAttestationSession, BridgeResumeAction, EvidenceExpectation, InspectTransferAnswer,
-    InspectTransferInput, InspectTransferOutcome, InspectTransferTask,
-    ObservedDestinationEvidence, ObservedMessageEvidence, ObservedProofEvidence,
-    ObservedSourceEvidence, ProofEvidenceState, ProofQueryRequest, RecordTransition,
-    RefreshProofAnswer, RefreshProofInput, RefreshProofOutcome, RefreshProofTask,
-    ResolveEvidenceInput, ResolveEvidenceOutcome, ResolveEvidenceTask, ResolvedEvidence,
-    ResolvedMessageEvidence, ResolvedRecordEvidence, ResumeTransferAnswer, ResumeTransferInput,
-    ResumeTransferOutcome, ResumeTransferTask, SelectMessageInput, SelectMessageOutcome,
-    SelectMessageTask, SourceEvidenceState, StatusResolution, bridge_attestation_flow,
-    inspect_transfer_flow, refresh_proof_flow, resolve_evidence_flow, resume_transfer_flow,
-    select_message_flow,
+    InspectTransferInput, InspectTransferOutcome, InspectTransferTask, ObservedDestinationEvidence,
+    ObservedMessageEvidence, ObservedProofEvidence, ObservedSourceEvidence, ProofEvidenceState,
+    ProofQueryRequest, RecordTransition, RefreshProofAnswer, RefreshProofInput,
+    RefreshProofOutcome, RefreshProofTask, ResolveEvidenceInput, ResolveEvidenceOutcome,
+    ResolveEvidenceTask, ResolvedEvidence, ResolvedMessageEvidence, ResolvedRecordEvidence,
+    ResumeTransferAnswer, ResumeTransferInput, ResumeTransferOutcome, ResumeTransferTask,
+    SelectMessageInput, SelectMessageOutcome, SelectMessageTask, SourceEvidenceState,
+    StatusResolution, bridge_attestation_flow, inspect_transfer_flow, refresh_proof_flow,
+    resolve_evidence_flow, resume_transfer_flow, select_message_flow,
 };
 pub use task::{
     ApproveGateTask, ApproveInput, ApproveOutcome, ApproveTask, BridgeTaskRequirement,

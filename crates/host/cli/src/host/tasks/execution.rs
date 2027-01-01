@@ -8,19 +8,29 @@
 
 #![allow(dead_code)]
 
-use uniclaviger_component_task_contract::contracts::{
-    CheckPositionSignatureStatusTask, PreviewStoreTask as PreviewStoreContract,
-    ReadPositionBlockHeightTask, SignMessageTask, SubmitTransactionTask, TaskContract,
-    TaskDescriptor, TaskKind,
-};
+/// Host-local effect tag for the position execution port boundaries. Every
+/// effectful entry checks the exact tag so wrong wiring is refused before any
+/// effect; these tags stay local to the Host runtime, not shared declarations.
+type PositionEffect = &'static str;
+
+pub(super) const EFFECT_LOAD_PREVIEW: PositionEffect = "position_load_preview";
+pub(super) const EFFECT_CLAIM_PREVIEW: PositionEffect = "position_claim_preview";
+pub(super) const EFFECT_SIGNER_IDENTITY: PositionEffect = "position_signer_identity";
+pub(super) const EFFECT_PREPARE_SIGN_REQUEST: PositionEffect = "position_prepare_sign_request";
+pub(super) const EFFECT_SIGN_MESSAGE: PositionEffect = "position_sign_message";
+pub(super) const EFFECT_ASSEMBLE_SIGNED: PositionEffect = "position_assemble_signed";
+pub(super) const EFFECT_RECORD_SIGNATURE: PositionEffect = "position_record_signature";
+pub(super) const EFFECT_BROADCAST: PositionEffect = "position_broadcast";
+pub(super) const EFFECT_DELIVERY: PositionEffect = "position_delivery";
+pub(super) const EFFECT_BLOCK_HEIGHT: PositionEffect = "position_block_height";
 use uniclaviger_data::position::{PositionError, PositionStatus, PreviewRecord, PreviewState};
 use uniclaviger_data::shapes::{Network, Revision, SafeError, SafeErrorCode, Slot, Timestamp};
 use uniclaviger_data::signer::{
     SignMessageRequest, SignedMessage, SignerConnectionConfig, SignerProvider, SignerState,
 };
 use uniclaviger_data::write::{
-    ConfirmationDigest, MAX_SIGNER_FRAME_BYTES, SignatureBytes, SignedTransaction,
-    SignerPublicKey, SignerSocketPath, UnsignedMessage, WriteErrorCode,
+    ConfirmationDigest, MAX_SIGNER_FRAME_BYTES, SignatureBytes, SignedTransaction, SignerPublicKey,
+    SignerSocketPath, UnsignedMessage, WriteErrorCode,
 };
 use uniclaviger_signer_client::{
     PrepareRequestInput, PrepareRequestOutcome, PrepareRequestTask, SignerClient,
@@ -150,8 +160,7 @@ impl PositionDelivery {
 
     fn decide(&mut self, status: SignatureStatus) -> PositionDeliveryDecision {
         match status {
-            SignatureStatus::Confirmed { slot, .. }
-            | SignatureStatus::Finalized { slot, .. } => {
+            SignatureStatus::Confirmed { slot, .. } | SignatureStatus::Finalized { slot, .. } => {
                 PositionDeliveryDecision::Confirmed { slot }
             }
             SignatureStatus::Failed { .. } => PositionDeliveryDecision::Failed,
@@ -233,12 +242,12 @@ impl PositionExecutionState {
     /// with zero transport requests.
     pub(super) fn resend_authorized(
         &mut self,
-        task: TaskDescriptor,
+        effect: PositionEffect,
         signed: &SignedTransaction,
         transport: &dyn SolanaRpcTransport,
         write_rpc_url: Option<&str>,
     ) -> Result<SendOutcome, PositionError> {
-        if task != SubmitTransactionTask::descriptor() {
+        if effect != EFFECT_BROADCAST {
             return Err(contract());
         }
         if !self.broadcast_started
@@ -379,12 +388,12 @@ fn signature_of_record(record: &PreviewRecord) -> Option<uniclaviger_data::write
 /// Load the original preview record through the Host-exclusive preview store.
 pub(super) fn load_preview(
     store: &LocalStore,
-    task: TaskDescriptor,
+    effect: PositionEffect,
     digest: ConfirmationDigest,
     now: Timestamp,
     state: &mut PositionExecutionState,
 ) -> Result<PreviewRecord, PositionError> {
-    if task != PreviewStoreContract::descriptor() {
+    if effect != EFFECT_LOAD_PREVIEW {
         return Err(contract());
     }
     match LoadPositionPreviewTask::new(store).load(digest, now) {
@@ -405,13 +414,13 @@ pub(super) fn load_preview(
 /// refused without any signer, broadcast or status effect.
 pub(super) fn claim_preview(
     store: &LocalStore,
-    task: TaskDescriptor,
+    effect: PositionEffect,
     digest: ConfirmationDigest,
     expected_revision: Revision,
     now: Timestamp,
     state: &mut PositionExecutionState,
 ) -> Result<PreviewRecord, PositionError> {
-    if task != PreviewStoreContract::descriptor() {
+    if effect != EFFECT_CLAIM_PREVIEW {
         return Err(contract());
     }
     match ClaimPositionPreviewTask::new(store).claim(digest, expected_revision, now) {
@@ -430,10 +439,10 @@ pub(super) fn claim_preview(
 /// Read the public signer identity and require the v1 sign protocol, Ed25519
 /// scheme, OpenSSL provider, mainnet-beta support and unlocked/ready state.
 pub(super) fn signer_identity(
-    task: TaskDescriptor,
+    effect: PositionEffect,
     socket: Option<&SignerSocketPath>,
 ) -> Result<SignerPublicKey, PositionError> {
-    if task != SignMessageTask::descriptor() {
+    if effect != EFFECT_SIGNER_IDENTITY {
         return Err(contract());
     }
     let socket = require_socket(socket)?;
@@ -454,10 +463,10 @@ pub(super) fn signer_identity(
 /// Prepare one exact signer request through the J task encapsulation without
 /// touching the signer socket.
 pub(super) fn prepare_signer_request(
-    task: TaskKind,
+    effect: PositionEffect,
     input: (UnsignedMessage, uniclaviger_data::shapes::RequestId, String),
 ) -> Result<SignMessageRequest, PositionError> {
-    if task != TaskKind::PrepareSignRequest {
+    if effect != EFFECT_PREPARE_SIGN_REQUEST {
         return Err(contract());
     }
     let (message, request_id, context) = input;
@@ -484,12 +493,12 @@ fn map_prepare_request_error(code: WriteErrorCode) -> PositionError {
 /// Sign the exact prepared request once and require the returned signer key to
 /// equal the expected wallet signer.
 pub(super) fn sign_message(
-    task: TaskDescriptor,
+    effect: PositionEffect,
     socket: Option<&SignerSocketPath>,
     request: SignMessageRequest,
     expected_signer: &SignerPublicKey,
 ) -> Result<SignedMessage, PositionError> {
-    if task != SignMessageTask::descriptor() {
+    if effect != EFFECT_SIGN_MESSAGE {
         return Err(contract());
     }
     let socket = require_socket(socket)?;
@@ -515,12 +524,12 @@ fn map_transaction_error(error: TransactionError) -> PositionError {
 /// Locally verify the signature over the exact v0 message bytes and build the
 /// single frozen signed transaction handle.
 pub(super) fn assemble_signed(
-    task: TaskDescriptor,
+    effect: PositionEffect,
     message: &UnsignedMessage,
     signed: &SignedMessage,
     state: &mut PositionExecutionState,
 ) -> Result<SignedTransaction, PositionError> {
-    if task != SignMessageTask::descriptor() {
+    if effect != EFFECT_ASSEMBLE_SIGNED {
         return Err(contract());
     }
     let assembled = VerifyFrozenTask::new().verify(&VerifyFrozenInput::Position(
@@ -543,7 +552,7 @@ pub(super) fn assemble_signed(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn record_signature(
     store: &LocalStore,
-    task: TaskDescriptor,
+    effect: PositionEffect,
     digest: ConfirmationDigest,
     expected_revision: Revision,
     signature: uniclaviger_data::write::SignatureBytes,
@@ -551,7 +560,7 @@ pub(super) fn record_signature(
     now: Timestamp,
     state: &mut PositionExecutionState,
 ) -> Result<PreviewRecord, PositionError> {
-    if task != PreviewStoreContract::descriptor() {
+    if effect != EFFECT_RECORD_SIGNATURE {
         return Err(contract());
     }
     if stage == PreviewSignatureStage::SignedVerified
@@ -587,12 +596,12 @@ pub(super) fn record_signature(
 pub(super) fn broadcast(
     state: &mut PositionExecutionState,
     store: &LocalStore,
-    task: TaskDescriptor,
+    effect: PositionEffect,
     signed: &SignedTransaction,
     transport: &dyn SolanaRpcTransport,
     write_rpc_url: Option<&str>,
 ) -> Result<SendOutcome, PositionError> {
-    if task != SubmitTransactionTask::descriptor() {
+    if effect != EFFECT_BROADCAST {
         return Ok(SendOutcome::Rejected {
             code: WriteErrorCode::ContractViolation,
         });
@@ -677,12 +686,12 @@ fn record_outcome_for_status(
 pub(super) fn position_delivery(
     state: &mut PositionExecutionState,
     store: &LocalStore,
-    task: TaskDescriptor,
+    effect: PositionEffect,
     signature: &SignatureBytes,
     transport: &dyn SolanaRpcTransport,
     write_rpc_url: Option<&str>,
 ) -> Result<PositionStatus, PositionError> {
-    if task != CheckPositionSignatureStatusTask::descriptor() {
+    if effect != EFFECT_DELIVERY {
         return Err(contract());
     }
     if let Some(status) = state.delivery.final_status {
@@ -720,12 +729,8 @@ pub(super) fn position_delivery(
                 // A resend response is never treated as the first-broadcast
                 // rejection; its outcome is intentionally ignored and the
                 // same local signature is queried again.
-                let _ = state.resend_authorized(
-                    SubmitTransactionTask::descriptor(),
-                    &frozen,
-                    transport,
-                    write_rpc_url,
-                );
+                let _ =
+                    state.resend_authorized(EFFECT_BROADCAST, &frozen, transport, write_rpc_url);
                 continue;
             }
             PositionDeliveryDecision::Confirmed { slot } => {
@@ -743,11 +748,11 @@ pub(super) fn position_delivery(
 
 /// Read the current block height through the single configured endpoint.
 pub(super) fn block_height(
-    task: TaskDescriptor,
+    effect: PositionEffect,
     transport: &dyn SolanaRpcTransport,
     write_rpc_url: Option<&str>,
 ) -> Result<u64, PositionError> {
-    if task != ReadPositionBlockHeightTask::descriptor() {
+    if effect != EFFECT_BLOCK_HEIGHT {
         return Err(contract());
     }
     let config = map_tx_config(write_rpc_url)?;

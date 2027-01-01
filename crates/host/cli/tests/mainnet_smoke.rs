@@ -25,6 +25,19 @@ use solana_pubkey::Pubkey;
 use uniclaviger_cctp::{IrisHttpRequest, IrisHttpResponse, IrisHttpTransport, IrisTransportError};
 use uniclaviger_data::contracts::*;
 use uniclaviger_data::position::PositionStatus;
+
+fn smoke_status_label(status: PositionStatus) -> &'static str {
+    match status {
+        PositionStatus::Simulated => "simulated",
+        PositionStatus::Confirmed => "confirmed",
+        PositionStatus::Refused => "refused",
+        PositionStatus::SimulationFailed => "simulation_failed",
+        PositionStatus::NeedsPreview => "needs_preview",
+        PositionStatus::Failed => "failed",
+        PositionStatus::Rejected => "rejected",
+        PositionStatus::Unknown => "unknown",
+    }
+}
 use uniclaviger_data::shapes::*;
 use uniclaviger_data::write::SimulationOutcome;
 use uniclaviger_evm::{EvmHttpRequest, EvmHttpResponse, EvmRpcTransport, EvmTransportError};
@@ -749,7 +762,7 @@ fn mainnet_collateral_simulation_smoke_builds_unsigned_tx_without_signing() {
                                 "host_decision",
                                 &format!(
                                     "status={} error={}",
-                                    other.as_str(),
+                                    smoke_status_label(other),
                                     report.error().map(|error| error.code()).unwrap_or("none")
                                 ),
                             );
@@ -757,7 +770,7 @@ fn mainnet_collateral_simulation_smoke_builds_unsigned_tx_without_signing() {
                                 "mainnet simulation smoke checks: operation={} simulated=false exit_code={} status=incomplete_simulation host_status={} error={} preview_files={} signer_contacts=0 send_calls={} status_calls={} simulate_calls={} checks_passed=false",
                                 operation,
                                 exit_code,
-                                other.as_str(),
+                                smoke_status_label(other),
                                 report.error().map(|error| error.code()).unwrap_or("none"),
                                 preview_files,
                                 send_calls,
@@ -1146,11 +1159,9 @@ fn mainnet_iris_attestation_read_only_smoke_uses_required_headers() {
     let methods = Rc::new(RefCell::new(Vec::<String>::new()));
     let shared = Rc::new(BridgeSmokeTransportInner::new(timeout, Rc::clone(&methods)));
     let transport = BridgeSmokeTransport(Rc::clone(&shared));
-    let config = match uniclaviger_cctp::ResolveEndpointTask::new().run(
-        uniclaviger_cctp::ResolveEndpointInput {
-            base_url: iris_url,
-        },
-    ) {
+    let config = match uniclaviger_cctp::ResolveEndpointTask::new()
+        .run(uniclaviger_cctp::ResolveEndpointInput { base_url: iris_url })
+    {
         uniclaviger_cctp::ResolveEndpointOutcome::Endpoint(config) => config,
         uniclaviger_cctp::ResolveEndpointOutcome::Rejected(error) => {
             panic!("valid Iris URL rejected: {error}");

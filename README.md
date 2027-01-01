@@ -65,7 +65,7 @@ Start at the [documentation index](docs/README.md).
 | [docs/bridge.md](docs/bridge.md) | Cross-chain CCTP V2 bridge: routes, commands, endpoint policy, `bridge-output/v1`, previews/records, dual-slot signer, limits |
 | [docs/security.md](docs/security.md) | Public security model, confirmation flow, signer boundary, honest limitations |
 | [docs/signing/README.md](docs/signing/README.md) | Signing boundary and Signer Host operations, key generation, limits |
-| [docs/architecture.md](docs/architecture.md) | Five-layer architecture, 24 crates, contracts, task state machine model |
+| [docs/architecture.md](docs/architecture.md) | Five-layer architecture, 23 crates, contracts, task state machine model |
 | [docs/development.md](docs/development.md) | Toolchain, checks, tests, plugin validation, documentation and knowledge-base workflow |
 | [docs/position-scope.md](docs/position-scope.md) | Scope pricing support, `SimulationOnly`, synthetic replay boundary |
 | [docs/position-stale-farm.md](docs/position-stale-farm.md) | Stale refresh and KLend V2 Farm automatic sync (`SimulationOnly`) |
@@ -75,13 +75,13 @@ Start at the [documentation index](docs/README.md).
 
 ## Repository layout
 
-The Rust workspace is split into **24 crates** across five layers in `crates/<layer>/<crate>`: `kernel`, `data`, `components`, `plugins`, and `host`; it expanded from the original 20 crates with the cross-chain bridge component/plugins. Dependencies point inward; plugins do not depend on each other or on host, and host is the only assembly layer. `host` provides two independent binaries: `uniclaviger` (CLI Host) and `uniclaviger-signer` (Signer Host).
+The Rust workspace is split into **23 crates** across five layers in `crates/<layer>/<crate>`: `kernel`, `data`, `components`, `plugins`, and `host`; it expanded from the original 20 crates with the cross-chain bridge component/plugins. Dependencies point inward; plugins do not depend on each other or on host, and host is the only assembly layer. `host` provides two independent binaries: `uniclaviger` (CLI Host) and `uniclaviger-signer` (Signer Host).
 
 ```text
 crates/
   kernel/form              form macros and validation (uniclaviger-kernel)
   data/shared              pure boundary data and contracts (uniclaviger-data)
-  components/              task-contract, wallet-binding, positions-query,
+  components/              wallet-binding, positions-query,
                            position-reconcile, write-transaction, bridge-transfer
   plugins/                 portfolio, klend, metrics, scope, rpc, solana-tx,
                            tx-submit, cctp, evm, solana-cctp, signer-client,

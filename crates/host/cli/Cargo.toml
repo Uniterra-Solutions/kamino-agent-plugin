@@ -13,7 +13,6 @@ base64.workspace = true
 uniclaviger-component-bridge-transfer.workspace = true
 uniclaviger-component-position-reconcile.workspace = true
 uniclaviger-component-positions-query.workspace = true
-uniclaviger-component-task-contract.workspace = true
 uniclaviger-component-wallet-binding.workspace = true
 uniclaviger-component-write-transaction.workspace = true
 uniclaviger-cctp.workspace = true

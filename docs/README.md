@@ -31,7 +31,7 @@ Start here for Uniclaviger documentation. All public guides are in English.
 
 ## Architecture
 
-- [Architecture](architecture.md): five-layer 24-crate map, dependency and visibility rules, contract boundary, task state machine model, knowledge-base links, and plugin/skills layout.
+- [Architecture](architecture.md): five-layer 23-crate map, dependency and visibility rules, contract boundary, task state machine model, knowledge-base links, and plugin/skills layout.
 
 ## Development
 
@@ -53,5 +53,5 @@ Start here for Uniclaviger documentation. All public guides are in English.
 ## Knowledge base
 
 - [Knowledge-base guide](knowledge-base-index.md): shortest guide to the repository knowledge base.
-- [Root AGENTS.md](../AGENTS.md): project overview, 24-crate index, contracts, bridge/position limits, and evidence paths.
+- [Root AGENTS.md](../AGENTS.md): project overview, 23-crate index, contracts, bridge/position limits, and evidence paths.
 - Per-crate `AGENTS.md` files under `crates/<layer>/<crate>/AGENTS.md`: branch tables, citations, and selection diagrams.

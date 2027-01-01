@@ -24,10 +24,6 @@ use position_support::rpc::{
 };
 use position_support::*;
 use serde_json::{Value, json};
-use uniclaviger_component_task_contract::contracts::{
-    DecodeScopePricesTask as DecodeScopeContract, DescribePricesTask as DescribeContract,
-    PositionPlannerTask, PreviewStoreTask, ReadPositionSnapshotTask, TaskContract, TaskKind,
-};
 use uniclaviger_data::contracts::OutputMode;
 use uniclaviger_data::oracle::{OracleDecodeAnswer, OraclePlanEvidence, PriceDemand};
 use uniclaviger_data::position::{
@@ -41,8 +37,11 @@ use uniclaviger_data::shapes::{
 };
 use uniclaviger_data::write::{ConfirmationDigest, WriteErrorCode};
 use uniclaviger_host::{
-    HostPositionSession, HostRetryPolicy, HostStatus, PositionHostOutcome, PositionHostRequest,
-    PositionNonceSource, PositionPlannerPort, RealTaskRunner,
+    HostPositionSession, HostRetryPolicy, HostStatus, PLANNER_OPERATION_DECODE_SCOPE,
+    PLANNER_OPERATION_DESCRIBE_POST, PLANNER_OPERATION_DESCRIBE_PRICES, PLANNER_OPERATION_PLAN,
+    PLANNER_OPERATION_READ_SNAPSHOT, PLANNER_OPERATION_VALIDATE_SIMULATION, PositionHostOutcome,
+    PositionHostRequest, PositionNonceSource, PositionPlannerOperation, PositionPlannerPort,
+    RealTaskRunner,
 };
 use uniclaviger_klend::{
     DescribePostAccountsTask, DescribePricesTask as KlendDescribePricesTask,
@@ -245,11 +244,10 @@ fn compute_bundle(
     };
     let planning = PositionPlanningInput::new(request.clone(), snapshot.clone(), evidence).unwrap();
     let mut adapter = KlendPlannerAdapter;
-    let planned =
-        match adapter.plan_position_input(PositionPlannerTask::descriptor(), planning.clone()) {
-            PositionTaskResult::Completed(planned) => planned,
-            PositionTaskResult::Failed(failure) => panic!("scope fixture plan failed: {failure:?}"),
-        };
+    let planned = match adapter.plan_position_input(PLANNER_OPERATION_PLAN, planning.clone()) {
+        PositionTaskResult::Completed(planned) => planned,
+        PositionTaskResult::Failed(failure) => panic!("scope fixture plan failed: {failure:?}"),
+    };
     let evidence = match DescribePostAccountsTask.describe_post_accounts(
         planned.plan(),
         &snapshot,
@@ -659,7 +657,7 @@ fn t40_bundle(material: &T40Material, action: PositionAction) -> T40Bundle {
     };
     let planning = PositionPlanningInput::new(request.clone(), snapshot.clone(), evidence).unwrap();
     let mut adapter = KlendPlannerAdapter;
-    let planned = match adapter.plan_position_input(PositionPlannerTask::descriptor(), planning) {
+    let planned = match adapter.plan_position_input(PLANNER_OPERATION_PLAN, planning) {
         PositionTaskResult::Completed(planned) => planned,
         PositionTaskResult::Failed(failure) => {
             panic!("T40 plan failed for {action:?}: {failure:?}")
@@ -1022,7 +1020,7 @@ fn assert_simulation_only_report_has_no_effects(
         outcome
             .task_order
             .iter()
-            .filter(|kind| **kind == TaskKind::ReadPositionSnapshot)
+            .filter(|kind| **kind == "read_position_snapshot")
             .count()
             == 1
     );
@@ -1030,7 +1028,7 @@ fn assert_simulation_only_report_has_no_effects(
         outcome
             .task_order
             .iter()
-            .filter(|kind| **kind == TaskKind::ReadPositionBatch)
+            .filter(|kind| **kind == "read_position_batch")
             .count()
             == 1
     );
@@ -1038,7 +1036,7 @@ fn assert_simulation_only_report_has_no_effects(
         outcome
             .task_order
             .iter()
-            .filter(|kind| **kind == TaskKind::DecodeScopePrices)
+            .filter(|kind| **kind == "decode_scope_prices")
             .count()
             == 1
     );
@@ -1046,11 +1044,11 @@ fn assert_simulation_only_report_has_no_effects(
         outcome
             .task_order
             .iter()
-            .filter(|kind| **kind == TaskKind::PlanPosition)
+            .filter(|kind| **kind == "plan_position")
             .count()
             == 1
     );
-    assert!(!outcome.task_order.contains(&TaskKind::PreviewStore));
+    assert!(!outcome.task_order.contains(&"preview_store"));
 }
 
 fn assert_refusal_or_failure_has_no_effects(
@@ -1080,7 +1078,7 @@ fn assert_refusal_or_failure_has_no_effects(
             .iter()
             .any(|method| matches!(method.as_str(), "sendTransaction" | "getSignatureStatuses"))
     );
-    assert!(!outcome.task_order.contains(&TaskKind::PreviewStore));
+    assert!(!outcome.task_order.contains(&"preview_store"));
 }
 
 #[test]
@@ -1328,7 +1326,7 @@ fn scope_wiring_uses_one_batch_b_values_shared_feed_decode_and_simulation_only()
         outcome
             .task_order
             .iter()
-            .filter(|kind| **kind == TaskKind::ReadPositionSnapshot)
+            .filter(|kind| **kind == "read_position_snapshot")
             .count(),
         1
     );
@@ -1336,7 +1334,7 @@ fn scope_wiring_uses_one_batch_b_values_shared_feed_decode_and_simulation_only()
         outcome
             .task_order
             .iter()
-            .filter(|kind| **kind == TaskKind::ReadPositionBatch)
+            .filter(|kind| **kind == "read_position_batch")
             .count(),
         1
     );
@@ -1344,7 +1342,7 @@ fn scope_wiring_uses_one_batch_b_values_shared_feed_decode_and_simulation_only()
         outcome
             .task_order
             .iter()
-            .filter(|kind| **kind == TaskKind::DescribePrices)
+            .filter(|kind| **kind == "describe_prices")
             .count(),
         1
     );
@@ -1352,7 +1350,7 @@ fn scope_wiring_uses_one_batch_b_values_shared_feed_decode_and_simulation_only()
         outcome
             .task_order
             .iter()
-            .filter(|kind| **kind == TaskKind::DecodeScopePrices)
+            .filter(|kind| **kind == "decode_scope_prices")
             .count(),
         1
     );
@@ -1360,14 +1358,14 @@ fn scope_wiring_uses_one_batch_b_values_shared_feed_decode_and_simulation_only()
         outcome
             .task_order
             .iter()
-            .filter(|kind| **kind == TaskKind::PlanPosition)
+            .filter(|kind| **kind == "plan_position")
             .count(),
         1
     );
     assert!(
         outcome
             .task_order
-            .contains(&TaskKind::SimulatePositionTransaction)
+            .contains(&"simulate_position_transaction")
     );
     let methods = rpc.methods();
     assert!(
@@ -1460,7 +1458,7 @@ fn pyth_path_records_describe_but_never_decodes_scope() {
         outcome
             .task_order
             .iter()
-            .filter(|kind| **kind == TaskKind::DescribePrices)
+            .filter(|kind| **kind == "describe_prices")
             .count(),
         1
     );
@@ -1468,7 +1466,7 @@ fn pyth_path_records_describe_but_never_decodes_scope() {
         !outcome
             .task_order
             .iter()
-            .any(|kind| *kind == TaskKind::DecodeScopePrices),
+            .any(|kind| *kind == "decode_scope_prices"),
         "Pyth-only position must not call the Scope decode task"
     );
     let methods = rpc.methods();
@@ -1664,7 +1662,7 @@ fn each_formal_adapter_boundary_checks_its_exact_task_descriptor() {
         scope_lookup_pair(10_000_000_000, 10_000_000_000);
     let lamports = BTreeMap::new();
     let bundle = compute_bundle(&batch_lookup, &program_accounts, &request, &lamports);
-    let wrong = PreviewStoreTask::descriptor();
+    let wrong: PositionPlannerOperation = "wrong_planner_operation";
     let mut adapter = KlendPlannerAdapter;
     let mut source =
         FixtureKlendSource::new(batch_lookup.clone(), program_accounts.clone(), FIXED_SLOT);
@@ -1698,7 +1696,7 @@ fn each_formal_adapter_boundary_checks_its_exact_task_descriptor() {
         "read descriptor",
     );
     match adapter.read_position_snapshot(
-        ReadPositionSnapshotTask::descriptor(),
+        PLANNER_OPERATION_READ_SNAPSHOT,
         &mut source,
         &mut |batch_input| batch_source.read_batch(batch_input),
         read_input.clone(),
@@ -1712,7 +1710,7 @@ fn each_formal_adapter_boundary_checks_its_exact_task_descriptor() {
     }
     assert_contract_failure(
         adapter.describe_post_accounts(
-            TaskKind::PreviewStore,
+            wrong,
             bundle.planned.plan(),
             &bundle.snapshot,
             bundle.snapshot.selection_review_slot(),
@@ -1723,7 +1721,7 @@ fn each_formal_adapter_boundary_checks_its_exact_task_descriptor() {
 
     // Correct descriptors succeed through the same formal adapter boundary.
     let work = match adapter.describe_prices(
-        DescribeContract::descriptor(),
+        PLANNER_OPERATION_DESCRIBE_PRICES,
         &bundle.request,
         &bundle.snapshot,
     ) {
@@ -1734,21 +1732,19 @@ fn each_formal_adapter_boundary_checks_its_exact_task_descriptor() {
         PriceDemand::DecodeScopePrices(input) => input,
         PriceDemand::NoExternalDecode => panic!("expected Scope work"),
     };
-    let answer = match adapter.decode_scope_prices(DecodeScopeContract::descriptor(), decode_input)
-    {
+    let answer = match adapter.decode_scope_prices(PLANNER_OPERATION_DECODE_SCOPE, decode_input) {
         PositionTaskResult::Completed(answer) => answer,
         PositionTaskResult::Failed(failure) => panic!("decode failed: {failure:?}"),
     };
     assert!(matches!(answer, OracleDecodeAnswer::Decoded(_)));
-    let planned = match adapter
-        .plan_position_input(PositionPlannerTask::descriptor(), bundle.planning.clone())
+    let planned = match adapter.plan_position_input(PLANNER_OPERATION_PLAN, bundle.planning.clone())
     {
         PositionTaskResult::Completed(planned) => planned,
         PositionTaskResult::Failed(failure) => panic!("plan failed: {failure:?}"),
     };
     assert_eq!(planned.usage(), PositionPlanUsage::SimulationOnly);
     match adapter.describe_post_accounts(
-        TaskKind::SimulatePositionTransaction,
+        PLANNER_OPERATION_DESCRIBE_POST,
         bundle.planned.plan(),
         &bundle.snapshot,
         bundle.snapshot.selection_review_slot(),
@@ -1783,7 +1779,7 @@ fn each_formal_adapter_boundary_checks_its_exact_task_descriptor() {
         .expect("simulation receipt");
     assert_contract_failure(
         adapter.validate_simulation(
-            TaskKind::PreviewStore,
+            wrong,
             bundle.planned.plan(),
             &bundle.snapshot,
             bundle.snapshot.selection_review_slot(),
@@ -1824,7 +1820,7 @@ fn scope_decode_failure_converges_to_one_refused_report_with_zero_effects() {
         outcome
             .task_order
             .iter()
-            .filter(|kind| **kind == TaskKind::DecodeScopePrices)
+            .filter(|kind| **kind == "decode_scope_prices")
             .count(),
         1
     );
@@ -1832,7 +1828,7 @@ fn scope_decode_failure_converges_to_one_refused_report_with_zero_effects() {
         outcome
             .task_order
             .iter()
-            .filter(|kind| **kind == TaskKind::PlanPosition)
+            .filter(|kind| **kind == "plan_position")
             .count(),
         1
     );
@@ -2107,7 +2103,7 @@ fn t46_no_external_decode_and_bare_plan_reject_extension_without_usage_drop() {
     )
     .unwrap();
     let mut adapter = KlendPlannerAdapter;
-    let planned = match adapter.plan_position_input(PositionPlannerTask::descriptor(), planning) {
+    let planned = match adapter.plan_position_input(PLANNER_OPERATION_PLAN, planning) {
         PositionTaskResult::Completed(planned) => planned,
         PositionTaskResult::Failed(failure) => panic!("T46 checked plan failed: {failure:?}"),
     };
@@ -2121,7 +2117,7 @@ fn t46_no_external_decode_and_bare_plan_reject_extension_without_usage_drop() {
         OraclePlanEvidence::NoExternalDecode,
     )
     .unwrap();
-    match adapter.plan_position_input(PositionPlannerTask::descriptor(), no_external) {
+    match adapter.plan_position_input(PLANNER_OPERATION_PLAN, no_external) {
         PositionTaskResult::Failed(failure) => {
             assert_eq!(failure.error(), PositionError::UnsupportedConfiguration)
         }

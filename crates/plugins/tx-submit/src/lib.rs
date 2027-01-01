@@ -139,9 +139,6 @@
 //! }
 //! ```
 //!
-use uniclaviger_component_task_contract::contracts::{
-    CheckSignatureStatusTask, SubmitTransactionTask, TaskContract, TaskKind,
-};
 use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::shapes::{Network, SafeError, SafeErrorCode, Slot, WalletAddress};
 use uniclaviger_data::write::{SignatureBytes, SignedTransaction, WriteErrorCode};
@@ -165,12 +162,6 @@ pub use task::{
     quote_fee_flow, quote_rent_flow, read_blockhash_flow, send_frozen_flow, simulate_flow,
     tx_submit_flow,
 };
-
-/// T1 task-contract kind bindings for Host wiring.
-pub const SUBMIT_TRANSACTION_TASK_KIND: TaskKind = <SubmitTransactionTask as TaskContract>::KIND;
-/// T1 task-contract kind bindings for Host wiring.
-pub const CHECK_SIGNATURE_STATUS_TASK_KIND: TaskKind =
-    <CheckSignatureStatusTask as TaskContract>::KIND;
 
 /// Commitment level sent explicitly on every RPC request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

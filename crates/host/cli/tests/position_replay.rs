@@ -27,10 +27,6 @@ use std::thread;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use uniclaviger_component_task_contract::contracts::{
-    CheckPositionSignatureStatusTask, PreviewStoreTask, SignMessageTask,
-    SubmitTransactionTask, TaskContract, TaskDescriptor, TaskKind,
-};
 use uniclaviger_component_wallet_binding::binding_task::{
     BindingTaskInput, BindingTaskOutcome, UnbindBindingInput, UnbindBindingOutcome,
     ViewBindingInput, ViewBindingOutcome,
@@ -60,8 +56,9 @@ use uniclaviger_data::write::{
     UnsignedMessage,
 };
 use uniclaviger_host::{
-    HostPositionSession, HostRetryPolicy, HostStatus, HostTasks, PositionHostOutcome,
-    PositionHostRequest, PositionNonceSource, PositionPlannerPort, RealTaskRunner,
+    HostPositionSession, HostRetryPolicy, HostStatus, HostTasks, PLANNER_OPERATION_DECODE_SCOPE,
+    PLANNER_OPERATION_DESCRIBE_PRICES, PositionHostOutcome, PositionHostRequest,
+    PositionNonceSource, PositionPlannerOperation, PositionPlannerPort, RealTaskRunner,
 };
 use uniclaviger_klend::{DescribePricesTask, PositionPlannerTask as KlendPlannerTask};
 use uniclaviger_rpc::{
@@ -249,23 +246,23 @@ struct ScriptedPlanner {
 impl PositionPlannerPort for ScriptedPlanner {
     fn describe_prices(
         &mut self,
-        task: TaskDescriptor,
+        operation: PositionPlannerOperation,
         request: &PositionRequest,
         snapshot: &PositionSnapshot,
     ) -> PositionTaskResult<uniclaviger_data::oracle::PriceDemand> {
-        scripted_describe_prices(task, request, snapshot)
+        scripted_describe_prices(operation, request, snapshot)
     }
 
     fn decode_scope_prices(
         &mut self,
-        task: TaskDescriptor,
+        operation: PositionPlannerOperation,
         input: uniclaviger_data::oracle::OracleDecodeInput,
     ) -> PositionTaskResult<uniclaviger_data::oracle::OracleDecodeAnswer> {
-        scripted_decode_scope_prices(task, input)
+        scripted_decode_scope_prices(operation, input)
     }
     fn plan_position_input(
         &mut self,
-        _task: TaskDescriptor,
+        _operation: PositionPlannerOperation,
         input: PositionPlanningInput,
     ) -> PositionTaskResult<PlannedPosition> {
         let usage = match input.oracle() {
@@ -277,7 +274,7 @@ impl PositionPlannerPort for ScriptedPlanner {
 
     fn read_position_snapshot(
         &mut self,
-        _task: TaskDescriptor,
+        _operation: PositionPlannerOperation,
         _source: &mut dyn uniclaviger_klend::KlendAccountSource,
         _batch: &mut dyn FnMut(
             uniclaviger_data::position::PositionBatchInput,
@@ -297,7 +294,7 @@ impl PositionPlannerPort for ScriptedPlanner {
 
     fn describe_post_accounts(
         &mut self,
-        _task: TaskKind,
+        _operation: PositionPlannerOperation,
         _plan: &PositionPlan,
         snapshot: &PositionSnapshot,
         _selection_review_slot: Option<uniclaviger_data::shapes::Slot>,
@@ -311,7 +308,7 @@ impl PositionPlannerPort for ScriptedPlanner {
 
     fn validate_simulation(
         &mut self,
-        _task: TaskKind,
+        _operation: PositionPlannerOperation,
         _plan: &PositionPlan,
         _snapshot: &PositionSnapshot,
         _selection_review_slot: Option<uniclaviger_data::shapes::Slot>,
@@ -364,7 +361,6 @@ impl HostTasks for AuthorizedTasks {
     }
     fn query_task(
         &mut self,
-        _: TaskDescriptor,
         _: uniclaviger_component_positions_query::query_task::QueryTaskInput,
     ) -> uniclaviger_component_positions_query::query_task::QueryTaskOutcome {
         unimplemented!("position harness never dispatches query tasks")
@@ -384,17 +380,13 @@ impl HostTasks for AuthorizedTasks {
     fn collect_portfolio(&mut self, _: PortfolioReadRequest) -> ExternalEvidence {
         unimplemented!("position harness never collects portfolio")
     }
-    fn collect_klend(&mut self, _: TaskDescriptor, _: KlendReadRequest) -> ExternalEvidence {
+    fn collect_klend(&mut self, _: KlendReadRequest) -> ExternalEvidence {
         unimplemented!("position harness never collects legacy klend")
     }
     fn collect_metrics(&mut self, _: MetricsReadRequest) -> ExternalEvidence {
         unimplemented!("position harness never collects metrics")
     }
-    fn project_output(
-        &mut self,
-        _: TaskDescriptor,
-        _: OutputRequest,
-    ) -> ProcessResult<RenderedOutput> {
+    fn project_output(&mut self, _: OutputRequest) -> ProcessResult<RenderedOutput> {
         unimplemented!("position harness uses report projection task")
     }
     fn position_execution_authority(
@@ -404,22 +396,22 @@ impl HostTasks for AuthorizedTasks {
     }
     fn position_load_preview(
         &mut self,
-        task: TaskDescriptor,
+        effect: &'static str,
         digest: ConfirmationDigest,
         now: Timestamp,
     ) -> Result<PreviewRecord, PositionError> {
-        execution::load_preview(&self.store, task, digest, now, &mut self.engine)
+        execution::load_preview(&self.store, effect, digest, now, &mut self.engine)
     }
     fn position_claim_preview(
         &mut self,
-        task: TaskDescriptor,
+        effect: &'static str,
         digest: ConfirmationDigest,
         expected_revision: Revision,
         now: Timestamp,
     ) -> Result<PreviewRecord, PositionError> {
         execution::claim_preview(
             &self.store,
-            task,
+            effect,
             digest,
             expected_revision,
             now,
@@ -428,36 +420,36 @@ impl HostTasks for AuthorizedTasks {
     }
     fn position_signer_identity(
         &mut self,
-        task: TaskDescriptor,
+        effect: &'static str,
     ) -> Result<SignerPublicKey, PositionError> {
-        execution::signer_identity(task, Some(&self.socket))
+        execution::signer_identity(effect, Some(&self.socket))
     }
     fn position_signer_request(
         &mut self,
-        task: TaskKind,
+        effect: &'static str,
         input: (UnsignedMessage, RequestId, String),
     ) -> Result<SignMessageRequest, PositionError> {
-        execution::prepare_signer_request(task, input)
+        execution::prepare_signer_request(effect, input)
     }
     fn position_sign_message(
         &mut self,
-        task: TaskDescriptor,
+        effect: &'static str,
         request: SignMessageRequest,
         expected_signer: &SignerPublicKey,
     ) -> Result<SignedMessage, PositionError> {
-        execution::sign_message(task, Some(&self.socket), request, expected_signer)
+        execution::sign_message(effect, Some(&self.socket), request, expected_signer)
     }
     fn position_assemble_signed(
         &mut self,
-        task: TaskDescriptor,
+        effect: &'static str,
         message: &UnsignedMessage,
         signed: &SignedMessage,
     ) -> Result<SignedTransaction, PositionError> {
-        execution::assemble_signed(task, message, signed, &mut self.engine)
+        execution::assemble_signed(effect, message, signed, &mut self.engine)
     }
     fn position_record_signature(
         &mut self,
-        task: TaskDescriptor,
+        effect: &'static str,
         digest: ConfirmationDigest,
         expected_revision: Revision,
         signature: SignatureBytes,
@@ -466,7 +458,7 @@ impl HostTasks for AuthorizedTasks {
     ) -> Result<PreviewRecord, PositionError> {
         execution::record_signature(
             &self.store,
-            task,
+            effect,
             digest,
             expected_revision,
             signature,
@@ -477,13 +469,13 @@ impl HostTasks for AuthorizedTasks {
     }
     fn position_broadcast(
         &mut self,
-        task: TaskDescriptor,
+        effect: &'static str,
         signed: &SignedTransaction,
     ) -> Result<SendOutcome, PositionError> {
         execution::broadcast(
             &mut self.engine,
             &self.store,
-            task,
+            effect,
             signed,
             &self.transport,
             Some(&self.endpoint),
@@ -491,20 +483,20 @@ impl HostTasks for AuthorizedTasks {
     }
     fn position_delivery(
         &mut self,
-        task: TaskDescriptor,
+        effect: &'static str,
         signature: &SignatureBytes,
     ) -> Result<PositionStatus, PositionError> {
         execution::position_delivery(
             &mut self.engine,
             &self.store,
-            task,
+            effect,
             signature,
             &self.transport,
             Some(&self.endpoint),
         )
     }
-    fn position_block_height(&mut self, task: TaskDescriptor) -> Result<u64, PositionError> {
-        execution::block_height(task, &self.transport, Some(&self.endpoint))
+    fn position_block_height(&mut self, effect: &'static str) -> Result<u64, PositionError> {
+        execution::block_height(effect, &self.transport, Some(&self.endpoint))
     }
 }
 
@@ -815,7 +807,7 @@ fn cross_process_execute_child() {
     // before the barrier.
     let loaded = execution::load_preview(
         &store,
-        PreviewStoreTask::descriptor(),
+        execution::EFFECT_LOAD_PREVIEW,
         digest,
         now,
         &mut state,
@@ -843,7 +835,7 @@ fn cross_process_execute_child() {
 
     match execution::claim_preview(
         &store,
-        PreviewStoreTask::descriptor(),
+        execution::EFFECT_CLAIM_PREVIEW,
         digest,
         loaded.revision(),
         now,
@@ -852,12 +844,13 @@ fn cross_process_execute_child() {
         Ok(claimed) => {
             let claimed_fixed = claimed;
             let identity =
-                execution::signer_identity(SignMessageTask::descriptor(), Some(&socket)).unwrap();
+                execution::signer_identity(execution::EFFECT_SIGNER_IDENTITY, Some(&socket))
+                    .unwrap();
             let public_key = SignerPublicKey::from_bytes(wallet.bytes());
             assert_eq!(identity, public_key);
             let message = wire_message_for_wallet(wallet);
             let request = execution::prepare_signer_request(
-                TaskKind::PrepareSignRequest,
+                execution::EFFECT_PREPARE_SIGN_REQUEST,
                 (
                     message.clone(),
                     RequestId(FIXED_REQUEST_ID.to_string()),
@@ -866,14 +859,14 @@ fn cross_process_execute_child() {
             )
             .unwrap();
             let signed_message = execution::sign_message(
-                SignMessageTask::descriptor(),
+                execution::EFFECT_SIGN_MESSAGE,
                 Some(&socket),
                 request,
                 &public_key,
             )
             .unwrap();
             let signed = execution::assemble_signed(
-                SignMessageTask::descriptor(),
+                execution::EFFECT_ASSEMBLE_SIGNED,
                 &message,
                 &signed_message,
                 &mut state,
@@ -881,7 +874,7 @@ fn cross_process_execute_child() {
             .unwrap();
             let verified = execution::record_signature(
                 &store,
-                PreviewStoreTask::descriptor(),
+                execution::EFFECT_RECORD_SIGNATURE,
                 digest,
                 claimed_fixed.revision(),
                 signed.signature(),
@@ -892,7 +885,7 @@ fn cross_process_execute_child() {
             .unwrap();
             let frozen = execution::record_signature(
                 &store,
-                PreviewStoreTask::descriptor(),
+                execution::EFFECT_RECORD_SIGNATURE,
                 digest,
                 verified.revision(),
                 signed.signature(),
@@ -919,7 +912,7 @@ fn cross_process_execute_child() {
             let broadcast = execution::broadcast(
                 &mut state,
                 &store,
-                SubmitTransactionTask::descriptor(),
+                execution::EFFECT_BROADCAST,
                 &signed,
                 &transport,
                 Some(ENDPOINT),
@@ -929,7 +922,7 @@ fn cross_process_execute_child() {
             let status = execution::position_delivery(
                 &mut state,
                 &store,
-                CheckPositionSignatureStatusTask::descriptor(),
+                execution::EFFECT_DELIVERY,
                 &signed.signature(),
                 &transport,
                 Some(ENDPOINT),
@@ -1069,11 +1062,8 @@ fn two_processes_on_same_temp_root_both_revalidate_and_only_one_claims_signs_sen
     ));
     assert!(stored.revision().get() > Revision::INITIAL.get());
     // Duplicate claim after the race is refused.
-    let duplicate = ClaimPositionPreviewTask::new(&root.store()).claim(
-        digest,
-        stored.revision(),
-        now,
-    );
+    let duplicate =
+        ClaimPositionPreviewTask::new(&root.store()).claim(digest, stored.revision(), now);
     assert_eq!(
         duplicate.terminal_state(),
         claim_position_preview_flow::State::IllegalTransition
@@ -1111,7 +1101,7 @@ fn duplicate_claim_on_same_revision_has_exactly_one_winner() {
     let mut state_b = execution::PositionExecutionState::new();
     let first = execution::claim_preview(
         &store,
-        PreviewStoreTask::descriptor(),
+        execution::EFFECT_CLAIM_PREVIEW,
         digest,
         Revision::INITIAL,
         now,
@@ -1120,7 +1110,7 @@ fn duplicate_claim_on_same_revision_has_exactly_one_winner() {
     assert!(first.is_ok());
     let second = execution::claim_preview(
         &store,
-        PreviewStoreTask::descriptor(),
+        execution::EFFECT_CLAIM_PREVIEW,
         digest,
         Revision::INITIAL,
         now,
@@ -1136,7 +1126,10 @@ fn duplicate_claim_on_same_revision_has_exactly_one_winner() {
         &duplicate,
         ClaimPositionPreviewOutcome::RevisionConflict(_)
     ));
-    assert!(matches!(duplicate.process_result(), ProcessResult::Refused(_)));
+    assert!(matches!(
+        duplicate.process_result(),
+        ProcessResult::Refused(_)
+    ));
 }
 
 struct CaptureBatchTransport {

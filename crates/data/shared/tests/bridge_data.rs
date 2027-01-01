@@ -3,10 +3,18 @@
 //! transfer records, previews, sealed reports and boundary checks.
 
 use uniclaviger_data::bridge::*;
+use uniclaviger_data::contracts::{ProcessResult, RenderedOutput};
+use uniclaviger_data::position::{PositionReport, PreviewRecord};
 use uniclaviger_data::shapes::{
     FormatVersion, MintId, RequestId, Revision, SafeErrorCode, Slot, Timestamp, WalletAddress,
 };
-use uniclaviger_data::write::{MessageDigest, SignatureBytes};
+use uniclaviger_data::signer::{
+    SignMessageRequest, SignMessageRequestV2, SignedMessage, SignedMessageV2, SignerRequestV2,
+    SignerResponseV2,
+};
+use uniclaviger_data::write::{
+    ConfirmationDigest, MessageDigest, SignatureBytes, SignedTransaction, UnsignedMessage,
+};
 use uniclaviger_kernel::{BoundaryData, FieldVisibility, validate_data};
 
 const ETH_USDC: &str = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48";
@@ -2455,4 +2463,50 @@ fn bridge_data_roundtrips_frozen_output_fixture_and_rejects_missing_or_forged_fi
         .unwrap();
         assert_eq!(decoded.http_status(), Some(good));
     }
+}
+
+// ---------------------------------------------------------------------------
+// Migrated task-contract (I32) bridge boundary-shape test
+// ---------------------------------------------------------------------------
+
+#[test]
+fn positive_bridge_task_io_matches_frozen_data_and_capability_shapes() {
+    fn assert_type<T: 'static>(expected: &str) {
+        assert!(
+            std::any::type_name::<T>().contains(expected),
+            "expected frozen bridge data shape {expected}, got {}",
+            std::any::type_name::<T>()
+        );
+    }
+    assert_type::<BridgeRoute>("BridgeRoute");
+    assert_type::<UsdcAmount>("UsdcAmount");
+    assert_type::<BridgeMode>("BridgeMode");
+    assert_type::<ChainAccountAddress>("ChainAccountAddress");
+    assert_type::<BridgeRecipient>("BridgeRecipient");
+    assert_type::<ProcessResult<BridgeQuote>>("BridgeQuote");
+    assert_type::<BridgeTransferRecord>("BridgeTransferRecord");
+    assert_type::<ProcessResult<BridgeReport>>("BridgeReport");
+    assert_type::<BridgeTransferId>("BridgeTransferId");
+    assert_type::<IrisAttestation>("IrisAttestation");
+    assert_type::<SignMessageRequestV2>("SignMessageRequestV2");
+    assert_type::<ProcessResult<SignedMessageV2>>("SignedMessageV2");
+    assert_type::<SignerRequestV2>("SignerRequestV2");
+    assert_type::<ProcessResult<SignerResponseV2>>("SignerResponseV2");
+    assert_type::<FrozenSignedBytes>("FrozenSignedBytes");
+    assert_type::<ProcessResult<BridgeTransactionIdentity>>("BridgeTransactionIdentity");
+    assert_type::<BridgePreviewRecord>("BridgePreviewRecord");
+    assert_type::<SignMessageRequest>("SignMessageRequest");
+    assert_type::<ProcessResult<SignedMessage>>("SignedMessage");
+    assert_type::<SignedTransaction>("SignedTransaction");
+    assert_type::<ProcessResult<SignatureBytes>>("SignatureBytes");
+    assert_type::<PositionReport>("PositionReport");
+    assert_type::<ProcessResult<RenderedOutput>>("RenderedOutput");
+    assert_type::<PreviewRecord>("PreviewRecord");
+    assert_type::<ConfirmationDigest>("ConfirmationDigest");
+    assert_type::<UnsignedMessage>("UnsignedMessage");
+    assert_eq!(BRIDGE_TRANSFER_NAMESPACE, "bridge-transfers/v1");
+    assert_eq!(BRIDGE_PREVIEW_NAMESPACE, "bridge-previews/v1");
+    assert_ne!(BRIDGE_TRANSFER_NAMESPACE, BRIDGE_PREVIEW_NAMESPACE);
+    let _: Option<ConfirmationDigest> = None;
+    let _: Option<UnsignedMessage> = None;
 }

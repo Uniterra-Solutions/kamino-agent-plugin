@@ -10,7 +10,6 @@ path = "src/main.rs"
 
 [dependencies]
 base64.workspace = true
-uniclaviger-component-task-contract.workspace = true
 uniclaviger-component-write-transaction.workspace = true
 uniclaviger-data.workspace = true
 uniclaviger-kernel.workspace = true

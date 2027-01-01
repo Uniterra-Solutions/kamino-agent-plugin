@@ -23,7 +23,6 @@ use std::str::FromStr;
 
 use base64::Engine as _;
 use solana_pubkey::Pubkey;
-use uniclaviger_component_task_contract::contracts::{TaskContract, TaskKind};
 use uniclaviger_data::contracts::*;
 use uniclaviger_data::shapes::*;
 use uniclaviger_data::write::{WriteErrorCode, WriteStatus};
@@ -487,11 +486,11 @@ pub fn planned_repay(
 /// Test doubles must declare their own Pyth-only price demand; the production
 /// `PositionPlannerPort` has no fabricated `NoExternalDecode` default.
 pub fn scripted_describe_prices(
-    task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
+    operation: uniclaviger_host::PositionPlannerOperation,
     _request: &uniclaviger_data::position::PositionRequest,
     _snapshot: &uniclaviger_data::position::PositionSnapshot,
 ) -> uniclaviger_data::position::PositionTaskResult<uniclaviger_data::oracle::PriceDemand> {
-    if task != uniclaviger_component_task_contract::contracts::DescribePricesTask::descriptor() {
+    if operation != uniclaviger_host::PLANNER_OPERATION_DESCRIBE_PRICES {
         return uniclaviger_data::position::PositionTaskResult::Failed(
             uniclaviger_data::position::PositionFailure::new(
                 uniclaviger_data::position::PositionError::Write {
@@ -508,10 +507,10 @@ pub fn scripted_describe_prices(
 /// Explicit scripted-planner failure for the Scope decode entry: scripted
 /// Pyth-only doubles never decode prices, and no default answer is supplied.
 pub fn scripted_decode_scope_prices(
-    task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
+    operation: uniclaviger_host::PositionPlannerOperation,
     _input: uniclaviger_data::oracle::OracleDecodeInput,
 ) -> uniclaviger_data::position::PositionTaskResult<uniclaviger_data::oracle::OracleDecodeAnswer> {
-    if task != uniclaviger_component_task_contract::contracts::DecodeScopePricesTask::descriptor() {
+    if operation != uniclaviger_host::PLANNER_OPERATION_DECODE_SCOPE {
         return uniclaviger_data::position::PositionTaskResult::Failed(
             uniclaviger_data::position::PositionFailure::new(
                 uniclaviger_data::position::PositionError::Write {

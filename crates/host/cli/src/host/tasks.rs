@@ -9,7 +9,6 @@ use uniclaviger_component_positions_query::query_task::{
     FreezeTargetInput, FreezeTargetOutcome, FreezeTargetSession, QueryTaskInput, QueryTaskOutcome,
     QueryTaskSession,
 };
-use uniclaviger_component_task_contract::contracts::*;
 use uniclaviger_component_wallet_binding::binding_task::{
     BindingTaskInput, BindingTaskOutcome, BindingTaskSession, UnbindBindingInput,
     UnbindBindingOutcome, UnbindBindingSession, ViewBindingInput, ViewBindingOutcome,
@@ -325,7 +324,7 @@ impl HostTasks for RealTaskRunner {
         self.unbind_session.advance(input)
     }
 
-    fn query_task(&mut self, _task: TaskDescriptor, input: QueryTaskInput) -> QueryTaskOutcome {
+    fn query_task(&mut self, input: QueryTaskInput) -> QueryTaskOutcome {
         self.query_session.advance(input)
     }
 
@@ -362,11 +361,7 @@ impl HostTasks for RealTaskRunner {
         .evidence
     }
 
-    fn collect_klend(
-        &mut self,
-        _task: TaskDescriptor,
-        input: KlendReadRequest,
-    ) -> ExternalEvidence {
+    fn collect_klend(&mut self, input: KlendReadRequest) -> ExternalEvidence {
         if input.target.scope.network != Network::MainnetBeta {
             let mut source = UnsupportedKlendSource;
             return run_klend_with_forwarded_reads(&input, &mut source);
@@ -385,11 +380,7 @@ impl HostTasks for RealTaskRunner {
             .evidence
     }
 
-    fn project_output(
-        &mut self,
-        _task: TaskDescriptor,
-        input: OutputRequest,
-    ) -> ProcessResult<RenderedOutput> {
+    fn project_output(&mut self, input: OutputRequest) -> ProcessResult<RenderedOutput> {
         OutputProjectionTask::run(input).result
     }
 
@@ -399,7 +390,7 @@ impl HostTasks for RealTaskRunner {
 
     fn position_load_preview(
         &mut self,
-        task: TaskDescriptor,
+        effect: &'static str,
         digest: ConfirmationDigest,
         now: Timestamp,
     ) -> Result<PreviewRecord, PositionError> {
@@ -407,12 +398,12 @@ impl HostTasks for RealTaskRunner {
             .execution
             .as_mut()
             .ok_or(PositionError::ExecutionDisabled)?;
-        execution::load_preview(&self.store, task, digest, now, execution)
+        execution::load_preview(&self.store, effect, digest, now, execution)
     }
 
     fn position_claim_preview(
         &mut self,
-        task: TaskDescriptor,
+        effect: &'static str,
         digest: ConfirmationDigest,
         expected_revision: Revision,
         now: Timestamp,
@@ -423,7 +414,7 @@ impl HostTasks for RealTaskRunner {
             .ok_or(PositionError::ExecutionDisabled)?;
         execution::claim_preview(
             &self.store,
-            task,
+            effect,
             digest,
             expected_revision,
             now,
@@ -433,40 +424,45 @@ impl HostTasks for RealTaskRunner {
 
     fn position_signer_identity(
         &mut self,
-        task: TaskDescriptor,
+        effect: &'static str,
     ) -> Result<SignerPublicKey, PositionError> {
         if self.execution.is_none() {
             return Err(PositionError::ExecutionDisabled);
         }
-        execution::signer_identity(task, self.signer_socket.as_ref())
+        execution::signer_identity(effect, self.signer_socket.as_ref())
     }
 
     fn position_signer_request(
         &mut self,
-        task: TaskKind,
+        effect: &'static str,
         input: (UnsignedMessage, RequestId, String),
     ) -> Result<uniclaviger_data::signer::SignMessageRequest, PositionError> {
         if self.execution.is_none() {
             return Err(PositionError::ExecutionDisabled);
         }
-        execution::prepare_signer_request(task, input)
+        execution::prepare_signer_request(effect, input)
     }
 
     fn position_sign_message(
         &mut self,
-        task: TaskDescriptor,
+        effect: &'static str,
         request: uniclaviger_data::signer::SignMessageRequest,
         expected_signer: &SignerPublicKey,
     ) -> Result<SignedMessage, PositionError> {
         if self.execution.is_none() {
             return Err(PositionError::ExecutionDisabled);
         }
-        execution::sign_message(task, self.signer_socket.as_ref(), request, expected_signer)
+        execution::sign_message(
+            effect,
+            self.signer_socket.as_ref(),
+            request,
+            expected_signer,
+        )
     }
 
     fn position_assemble_signed(
         &mut self,
-        task: TaskDescriptor,
+        effect: &'static str,
         message: &UnsignedMessage,
         signed: &SignedMessage,
     ) -> Result<SignedTransaction, PositionError> {
@@ -474,13 +470,13 @@ impl HostTasks for RealTaskRunner {
             .execution
             .as_mut()
             .ok_or(PositionError::ExecutionDisabled)?;
-        execution::assemble_signed(task, message, signed, execution)
+        execution::assemble_signed(effect, message, signed, execution)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn position_record_signature(
         &mut self,
-        task: TaskDescriptor,
+        effect: &'static str,
         digest: ConfirmationDigest,
         expected_revision: Revision,
         signature: SignatureBytes,
@@ -493,7 +489,7 @@ impl HostTasks for RealTaskRunner {
             .ok_or(PositionError::ExecutionDisabled)?;
         execution::record_signature(
             &self.store,
-            task,
+            effect,
             digest,
             expected_revision,
             signature,
@@ -505,7 +501,7 @@ impl HostTasks for RealTaskRunner {
 
     fn position_broadcast(
         &mut self,
-        task: TaskDescriptor,
+        effect: &'static str,
         signed: &SignedTransaction,
     ) -> Result<SendOutcome, PositionError> {
         let execution = self
@@ -515,7 +511,7 @@ impl HostTasks for RealTaskRunner {
         execution::broadcast(
             execution,
             &self.store,
-            task,
+            effect,
             signed,
             self.write_transport.as_ref(),
             self.write_rpc_url.as_deref(),
@@ -524,7 +520,7 @@ impl HostTasks for RealTaskRunner {
 
     fn position_delivery(
         &mut self,
-        task: TaskDescriptor,
+        effect: &'static str,
         signature: &SignatureBytes,
     ) -> Result<PositionStatus, PositionError> {
         let execution = self
@@ -534,19 +530,19 @@ impl HostTasks for RealTaskRunner {
         execution::position_delivery(
             execution,
             &self.store,
-            task,
+            effect,
             signature,
             self.write_transport.as_ref(),
             self.write_rpc_url.as_deref(),
         )
     }
 
-    fn position_block_height(&mut self, task: TaskDescriptor) -> Result<u64, PositionError> {
+    fn position_block_height(&mut self, effect: &'static str) -> Result<u64, PositionError> {
         if self.execution.is_none() {
             return Err(PositionError::ExecutionDisabled);
         }
         execution::block_height(
-            task,
+            effect,
             self.write_transport.as_ref(),
             self.write_rpc_url.as_deref(),
         )

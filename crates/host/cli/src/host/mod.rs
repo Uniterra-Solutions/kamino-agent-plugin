@@ -21,8 +21,10 @@ mod tests;
 
 pub use lifecycle::HostLifecycle;
 pub use position::{
-    HostPositionSession, PositionHostOutcome, PositionHostRequest, PositionNonceSource,
-    PositionPlannerPort,
+    HostPositionSession, PLANNER_OPERATION_DECODE_SCOPE, PLANNER_OPERATION_DESCRIBE_POST,
+    PLANNER_OPERATION_DESCRIBE_PRICES, PLANNER_OPERATION_PLAN, PLANNER_OPERATION_READ_SNAPSHOT,
+    PLANNER_OPERATION_VALIDATE_SIMULATION, PositionHostOutcome, PositionHostRequest,
+    PositionNonceSource, PositionPlannerOperation, PositionPlannerPort,
 };
 pub use tasks::RealTaskRunner;
 
@@ -43,7 +45,6 @@ use uniclaviger_component_positions_query::query_task::{
     QueryTask, QueryTaskInput, QueryTaskOutcome, QueryTaskReport, SealReportInput,
     SealReportOutcome, SealReportSession, SealReportStart, SectionKind, SectionRequirement,
 };
-use uniclaviger_component_task_contract::contracts::*;
 use uniclaviger_component_wallet_binding::binding_task::{
     BindingTaskInput, BindingTaskOutcome, BindingTaskReport, BindingTaskStart, UnbindBindingInput,
     UnbindBindingOutcome, UnbindBindingStart, ViewBindingInput, ViewBindingOutcome,
@@ -670,7 +671,6 @@ impl<T: TerminalIo> HostIo for TerminalHostIo<T> {
             Err(error) => ProcessResult::Failed(error),
         }
     }
-
 }
 
 /// Abstract lower-layer task runner injected into the Host. Every method
@@ -693,7 +693,7 @@ pub trait HostTasks {
     }
 
     /// Advance the component query task machine by one declared input.
-    fn query_task(&mut self, task: TaskDescriptor, input: QueryTaskInput) -> QueryTaskOutcome;
+    fn query_task(&mut self, input: QueryTaskInput) -> QueryTaskOutcome;
 
     /// Attribute one frozen query dataset through the ReconcilePositions
     /// operation owner before report sealing.
@@ -718,13 +718,9 @@ pub trait HostTasks {
     fn confirm_rebind(&mut self, input: RebindConfirmation) -> ProcessResult<ConfirmationOutcome>;
     fn store_binding(&mut self, input: ConditionalWriteProposal) -> StoreTaskOutcome;
     fn collect_portfolio(&mut self, input: PortfolioReadRequest) -> ExternalEvidence;
-    fn collect_klend(&mut self, task: TaskDescriptor, input: KlendReadRequest) -> ExternalEvidence;
+    fn collect_klend(&mut self, input: KlendReadRequest) -> ExternalEvidence;
     fn collect_metrics(&mut self, input: MetricsReadRequest) -> ExternalEvidence;
-    fn project_output(
-        &mut self,
-        task: TaskDescriptor,
-        input: OutputRequest,
-    ) -> ProcessResult<RenderedOutput>;
+    fn project_output(&mut self, input: OutputRequest) -> ProcessResult<RenderedOutput>;
 
     /// External results that arrived outside a Host dispatch. The default is
     /// empty; a double can inject late, duplicate or wrong-typed results.
@@ -744,7 +740,7 @@ pub trait HostTasks {
     /// execution port refuses without touching the store or signer.
     fn position_load_preview(
         &mut self,
-        _task: TaskDescriptor,
+        _effect: &'static str,
         _digest: ConfirmationDigest,
         _now: Timestamp,
     ) -> Result<PreviewRecord, PositionError> {
@@ -754,7 +750,7 @@ pub trait HostTasks {
     /// CAS-claim the original preview record. Default: execution disabled.
     fn position_claim_preview(
         &mut self,
-        _task: TaskDescriptor,
+        _effect: &'static str,
         _digest: ConfirmationDigest,
         _expected_revision: Revision,
         _now: Timestamp,
@@ -766,7 +762,7 @@ pub trait HostTasks {
     /// execution disabled and zero signer socket access.
     fn position_signer_identity(
         &mut self,
-        _task: TaskDescriptor,
+        _effect: &'static str,
     ) -> Result<SignerPublicKey, PositionError> {
         Err(PositionError::ExecutionDisabled)
     }
@@ -775,7 +771,7 @@ pub trait HostTasks {
     /// disabled.
     fn position_signer_request(
         &mut self,
-        _task: TaskKind,
+        _effect: &'static str,
         _input: (UnsignedMessage, RequestId, String),
     ) -> Result<SignMessageRequest, PositionError> {
         Err(PositionError::ExecutionDisabled)
@@ -785,7 +781,7 @@ pub trait HostTasks {
     /// execution disabled.
     fn position_sign_message(
         &mut self,
-        _task: TaskDescriptor,
+        _effect: &'static str,
         _request: SignMessageRequest,
         _expected_signer: &SignerPublicKey,
     ) -> Result<SignedMessage, PositionError> {
@@ -796,7 +792,7 @@ pub trait HostTasks {
     /// execution disabled.
     fn position_assemble_signed(
         &mut self,
-        _task: TaskDescriptor,
+        _effect: &'static str,
         _message: &UnsignedMessage,
         _signed: &SignedMessage,
     ) -> Result<SignedTransaction, PositionError> {
@@ -808,7 +804,7 @@ pub trait HostTasks {
     #[allow(clippy::too_many_arguments)]
     fn position_record_signature(
         &mut self,
-        _task: TaskDescriptor,
+        _effect: &'static str,
         _digest: ConfirmationDigest,
         _expected_revision: Revision,
         _signature: SignatureBytes,
@@ -822,7 +818,7 @@ pub trait HostTasks {
     /// disabled and zero transport requests.
     fn position_broadcast(
         &mut self,
-        _task: TaskDescriptor,
+        _effect: &'static str,
         _signed: &SignedTransaction,
     ) -> Result<SendOutcome, PositionError> {
         Err(PositionError::ExecutionDisabled)
@@ -832,7 +828,7 @@ pub trait HostTasks {
     /// Default: execution disabled.
     fn position_delivery(
         &mut self,
-        _task: TaskDescriptor,
+        _effect: &'static str,
         _signature: &SignatureBytes,
     ) -> Result<PositionStatus, PositionError> {
         Err(PositionError::ExecutionDisabled)
@@ -840,7 +836,7 @@ pub trait HostTasks {
 
     /// Read the current block height for execute expiry checks. Default:
     /// execution disabled.
-    fn position_block_height(&mut self, _task: TaskDescriptor) -> Result<u64, PositionError> {
+    fn position_block_height(&mut self, _effect: &'static str) -> Result<u64, PositionError> {
         Err(PositionError::ExecutionDisabled)
     }
 }
@@ -864,7 +860,7 @@ pub struct HostOutcome {
     pub rendered: Option<RenderedOutput>,
     pub output_written: bool,
     pub contract_errors: Vec<SafeError>,
-    pub task_order: Vec<TaskKind>,
+    pub task_order: Vec<&'static str>,
     pub acquired_resources: Vec<String>,
     pub released_resources: Vec<String>,
     pub store_write: Option<StoreWriteResult>,
@@ -891,7 +887,7 @@ impl HostOutcome {
 struct HostRun {
     now: Timestamp,
     lifecycle: HostLifecycle,
-    task_order: Vec<TaskKind>,
+    task_order: Vec<&'static str>,
     contract_errors: Vec<SafeError>,
     store_write: Option<StoreWriteResult>,
     report: Option<Report>,
@@ -1306,7 +1302,7 @@ impl<'a> Host<'a> {
         run: &mut HostRun,
         input: BindingTaskInput,
     ) -> BindingTaskOutcome {
-        run.task_order.push(TaskKind::BindingTask);
+        run.task_order.push("binding_task");
         self.tasks.binding_task(input)
     }
 
@@ -1315,7 +1311,7 @@ impl<'a> Host<'a> {
         run: &mut HostRun,
         input: ViewBindingInput,
     ) -> ViewBindingOutcome {
-        run.task_order.push(TaskKind::BindingTask);
+        run.task_order.push("binding_task");
         self.tasks.view_binding(input)
     }
 
@@ -1324,7 +1320,7 @@ impl<'a> Host<'a> {
         run: &mut HostRun,
         input: UnbindBindingInput,
     ) -> UnbindBindingOutcome {
-        run.task_order.push(TaskKind::BindingTask);
+        run.task_order.push("binding_task");
         self.tasks.unbind_binding(input)
     }
 
@@ -1333,14 +1329,13 @@ impl<'a> Host<'a> {
         run: &mut HostRun,
         input: FreezeTargetInput,
     ) -> FreezeTargetOutcome {
-        run.task_order.push(TaskKind::CreateQueryTarget);
+        run.task_order.push("create_query_target");
         self.tasks.freeze_target(input)
     }
 
     fn call_query_task(&mut self, run: &mut HostRun, input: QueryTaskInput) -> QueryTaskOutcome {
-        let task = QueryTask::descriptor();
-        run.task_order.push(task.kind);
-        self.tasks.query_task(task, input)
+        run.task_order.push("query_task");
+        self.tasks.query_task(input)
     }
 
     fn call_validate(
@@ -1348,13 +1343,13 @@ impl<'a> Host<'a> {
         candidate: AddressCandidate,
         run: &mut HostRun,
     ) -> ValidateAddressOutcome {
-        run.task_order.push(TaskKind::ValidateAddress);
+        run.task_order.push("validate_address");
         self.tasks
             .validate_address(ValidateAddressInput::Start(candidate))
     }
 
     fn call_read_binding(&mut self, scope: &Scope, run: &mut HostRun) -> StoreReadOutcome {
-        run.task_order.push(TaskKind::ReadBinding);
+        run.task_order.push("read_binding");
         self.tasks.read_binding(scope.clone())
     }
 
@@ -1363,7 +1358,7 @@ impl<'a> Host<'a> {
         confirmation: &RebindConfirmation,
         run: &mut HostRun,
     ) -> ProcessResult<ConfirmationOutcome> {
-        run.task_order.push(TaskKind::ConfirmRebind);
+        run.task_order.push("confirm_rebind");
         self.tasks.confirm_rebind(confirmation.clone())
     }
 
@@ -1372,7 +1367,7 @@ impl<'a> Host<'a> {
         proposal: ConditionalWriteProposal,
         run: &mut HostRun,
     ) -> StoreTaskOutcome {
-        run.task_order.push(TaskKind::StoreBinding);
+        run.task_order.push("store_binding");
         self.tasks.store_binding(proposal)
     }
 
@@ -1383,7 +1378,7 @@ impl<'a> Host<'a> {
     fn collect_dispatch(&mut self, dispatch: &QueryDispatch, run: &mut HostRun) -> CollectedQuery {
         match dispatch {
             QueryDispatch::Sections(requirement) => {
-                run.task_order.push(TaskKind::CollectPortfolio);
+                run.task_order.push("collect_portfolio");
                 run.lifecycle.acquire("external:collect_portfolio");
                 let request = PortfolioReadRequest {
                     target: requirement.target.clone(),
@@ -1398,16 +1393,15 @@ impl<'a> Host<'a> {
                 CollectedQuery::Evidence(QueryReply::sections(evidence))
             }
             QueryDispatch::AccountEvidence(requirement) => {
-                let task = CollectKlendTask::descriptor();
-                run.task_order.push(task.kind);
+                run.task_order.push("collect_klend");
                 run.lifecycle.acquire("external:collect_klend");
                 let request = account_evidence_request(requirement);
-                let evidence = self.tasks.collect_klend(task, request);
+                let evidence = self.tasks.collect_klend(request);
                 run.lifecycle.release_one();
                 CollectedQuery::Evidence(QueryReply::accounts(evidence))
             }
             QueryDispatch::Fields(requirement) => {
-                run.task_order.push(TaskKind::CollectMetrics);
+                run.task_order.push("collect_metrics");
                 run.lifecycle.acquire("external:collect_metrics");
                 let request = field_supplement_request(requirement);
                 let evidence = self.tasks.collect_metrics(request);
@@ -1415,7 +1409,7 @@ impl<'a> Host<'a> {
                 CollectedQuery::Evidence(QueryReply::fields(requirement.key.clone(), evidence))
             }
             QueryDispatch::Reconcile(dataset) => {
-                run.task_order.push(TaskKind::ReconcilePositions);
+                run.task_order.push("reconcile_positions");
                 let attributed = self.tasks.reconcile_positions(
                     dataset.clone(),
                     &self.config.field_catalog,
@@ -1424,7 +1418,7 @@ impl<'a> Host<'a> {
                 CollectedQuery::Reconciled(attributed)
             }
             QueryDispatch::Seal(request) => {
-                run.task_order.push(TaskKind::SealReport);
+                run.task_order.push("seal_report");
                 let sealed = self.tasks.seal_report(request.clone());
                 CollectedQuery::Sealed(sealed)
             }
@@ -1437,16 +1431,12 @@ impl<'a> Host<'a> {
         mode: OutputMode,
         run: &mut HostRun,
     ) -> ProcessResult<RenderedOutput> {
-        let task = ProjectOutputTask::descriptor();
-        run.task_order.push(task.kind);
-        self.tasks.project_output(
-            task,
-            OutputRequest {
-                report,
-                mode,
-                read_only_purpose: uniclaviger_data::contracts::READ_ONLY_PURPOSE.to_string(),
-            },
-        )
+        run.task_order.push("project_output");
+        self.tasks.project_output(OutputRequest {
+            report,
+            mode,
+            read_only_purpose: uniclaviger_data::contracts::READ_ONLY_PURPOSE.to_string(),
+        })
     }
 }
 
