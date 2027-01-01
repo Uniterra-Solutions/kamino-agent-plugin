@@ -1661,11 +1661,11 @@ fn simulation_diagnostics_are_bounded_typed_and_roundtrip_without_old_field_chan
     assert_eq!(diagnostics.logs().len(), 1);
     assert_eq!(diagnostics.units_consumed(), Some(41763));
     assert_eq!(
-        BridgeSimulationDiagnosticCategory::Precondition.as_str(),
+        serde_json::to_value(BridgeSimulationDiagnosticCategory::Precondition).unwrap(),
         "precondition"
     );
     assert_eq!(
-        BridgeSimulationDiagnosticCategory::ProgramRejected.as_str(),
+        serde_json::to_value(BridgeSimulationDiagnosticCategory::ProgramRejected).unwrap(),
         "program_rejected"
     );
     for (category, text) in [
@@ -1691,7 +1691,7 @@ fn simulation_diagnostics_are_bounded_typed_and_roundtrip_without_old_field_chan
             "malformed_response",
         ),
     ] {
-        assert_eq!(category.as_str(), text);
+        assert_eq!(serde_json::to_value(category).unwrap(), text);
     }
     let with_rpc_data = diagnostics
         .clone()
@@ -1839,18 +1839,21 @@ fn simulation_diagnostics_are_bounded_typed_and_roundtrip_without_old_field_chan
     )
     .unwrap()
     .with_http_status(403);
-    assert_eq!(iris_diagnostics.category().as_str(), "iris_http_error");
+    assert_eq!(
+        serde_json::to_value(iris_diagnostics.category()).unwrap(),
+        "iris_http_error"
+    );
     assert_eq!(iris_diagnostics.http_status(), Some(403));
     assert_eq!(
-        BridgeSimulationDiagnosticCategory::IrisNonJsonResponse.as_str(),
+        serde_json::to_value(BridgeSimulationDiagnosticCategory::IrisNonJsonResponse).unwrap(),
         "iris_non_json_response"
     );
     assert_eq!(
-        BridgeSimulationDiagnosticCategory::IrisShapeMismatch.as_str(),
+        serde_json::to_value(BridgeSimulationDiagnosticCategory::IrisShapeMismatch).unwrap(),
         "iris_shape_mismatch"
     );
     assert_eq!(
-        BridgeSimulationDiagnosticCategory::IrisTransportError.as_str(),
+        serde_json::to_value(BridgeSimulationDiagnosticCategory::IrisTransportError).unwrap(),
         "iris_transport_error"
     );
     let iris_json = serde_json::to_value(&iris_diagnostics).unwrap();
@@ -1904,7 +1907,10 @@ fn bridge_report_seals_missing_reasons_submitted_identity_and_roundtrip() {
         serde_json::to_string(&SubmittedState::Unknown).unwrap(),
         "\"unknown\""
     );
-    assert_eq!(SubmittedState::Unknown.as_str(), "unknown");
+    assert_eq!(
+        serde_json::to_value(SubmittedState::Unknown).unwrap(),
+        "unknown"
+    );
 
     // Missing reasons must cover exactly the null fields.
     let base = || simulated_report(route);

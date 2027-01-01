@@ -742,6 +742,71 @@ fn bridge_schema_constants_fixture_and_exit_codes_match_docs() {
             .iter()
             .any(|value| value == "bind" || value == "query" || value == "repay")
     );
+
+    // I31b: terminal owns the single bridge-output/v1 projection; Host has no
+    // hosted_exit_code duplicate and data carries no report wire-label mappings.
+    let bridge_cli_source = read_repo("crates/host/cli/src/bridge_cli.rs");
+    let bridge_host = read_repo("crates/host/cli/src/host/bridge.rs");
+    let bridge_data = read_repo("crates/data/shared/src/bridge.rs");
+    let bridge_output = read_repo("crates/plugins/terminal/src/bridge_output.rs");
+    let terminal_lib = read_repo("crates/plugins/terminal/src/lib.rs");
+    assert!(!bridge_cli_source.contains("hosted_exit_code"));
+    assert!(bridge_cli_source.contains("outcome.exit_code"));
+    assert!(bridge_host.contains("uniclaviger_terminal::BridgeReportProjectionTask::run"));
+    assert!(bridge_host.contains("uniclaviger_terminal::bridge_report_exit_code"));
+    assert!(bridge_output.contains("fn render_bridge_json("));
+    assert!(bridge_output.contains("fn render_bridge_text("));
+    assert!(bridge_output.contains("pub fn bridge_report_exit_code("));
+    for label in [
+        "fn command_label(",
+        "fn step_result_label(",
+        "fn submitted_label(",
+        "fn transfer_status_label(",
+        "fn next_step_label(",
+        "fn stage_label(",
+        "fn reason_code_label(",
+        "fn currency_label(",
+        "fn attestation_status_label(",
+        "fn diagnostic_category_label(",
+    ] {
+        assert!(
+            bridge_output.contains(label),
+            "terminal bridge projection missing {label}"
+        );
+    }
+    assert!(terminal_lib.contains("fn contains_sensitive_bridge_material("));
+    assert!(!bridge_output.contains("fn format_timestamp("));
+    assert!(!bridge_output.contains("fn contains_sensitive_material("));
+    for removed_mapping in [
+        "impl BridgeCommand {",
+        "impl BridgeStepResult {",
+        "impl BridgeTransferStatus {",
+        "impl BridgeNextStep {",
+        "impl BridgeStage {",
+        "impl UnknownReasonCode {",
+        "impl NativeCurrency {",
+        "impl IrisAttestationStatus {",
+        "impl SubmittedState {",
+        "impl BridgeSimulationDiagnosticCategory {",
+    ] {
+        assert!(
+            !bridge_data.contains(removed_mapping),
+            "bridge data still owns report mapping {removed_mapping}"
+        );
+    }
+    for retired_projection in [
+        "report.command().as_str()",
+        "report.step_result().as_str()",
+        "report.transfer_status().as_str()",
+        "report.submitted().as_str()",
+        "error.stage().as_str()",
+        "diagnostics.category().as_str()",
+    ] {
+        assert!(
+            !bridge_output.contains(retired_projection),
+            "bridge output still duplicates data report mapping {retired_projection}"
+        );
+    }
 }
 
 #[test]

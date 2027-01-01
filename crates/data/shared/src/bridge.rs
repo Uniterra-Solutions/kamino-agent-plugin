@@ -818,22 +818,6 @@ data! {
     }
 }
 
-impl BridgeCommand {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            BridgeCommand::Routes => "routes",
-            BridgeCommand::Quote => "quote",
-            BridgeCommand::Prepare => "prepare",
-            BridgeCommand::Approve => "approve",
-            BridgeCommand::Burn => "burn",
-            BridgeCommand::Status => "status",
-            BridgeCommand::Resume => "resume",
-            BridgeCommand::Reattest => "reattest",
-            BridgeCommand::Receive => "receive",
-        }
-    }
-}
-
 data! {
     /// One independently simulated and confirmed write step.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -880,23 +864,6 @@ data! {
     }
 }
 
-impl BridgeStepResult {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            BridgeStepResult::Simulated => "simulated",
-            BridgeStepResult::Confirmed => "confirmed",
-            BridgeStepResult::Refused => "refused",
-            BridgeStepResult::SimulationFailed => "simulation_failed",
-            BridgeStepResult::NeedsPreview => "needs_preview",
-            BridgeStepResult::Failed => "failed",
-            BridgeStepResult::Rejected => "rejected",
-            BridgeStepResult::Pending => "pending",
-            BridgeStepResult::Unknown => "unknown",
-            BridgeStepResult::Completed => "completed",
-        }
-    }
-}
-
 data! {
     /// Whole-transfer lifecycle status. Distinct values distinguish submit
     /// unknown, attestation pending/expired/ready and manual intervention.
@@ -928,35 +895,6 @@ data! {
     }
 }
 
-impl BridgeTransferStatus {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            BridgeTransferStatus::Precheck => "precheck",
-            BridgeTransferStatus::Quoted => "quoted",
-            BridgeTransferStatus::ApproveNeeded => "approve_needed",
-            BridgeTransferStatus::ApproveSkipped => "approve_skipped",
-            BridgeTransferStatus::ApproveSimulated => "approve_simulated",
-            BridgeTransferStatus::ApproveConfirmed => "approve_confirmed",
-            BridgeTransferStatus::BurnSimulated => "burn_simulated",
-            BridgeTransferStatus::BurnConfirmed => "burn_confirmed",
-            BridgeTransferStatus::BurnFailed => "burn_failed",
-            BridgeTransferStatus::BurnUnknown => "burn_unknown",
-            BridgeTransferStatus::AttestationPending => "attestation_pending",
-            BridgeTransferStatus::AttestationExpired => "attestation_expired",
-            BridgeTransferStatus::AttestationReady => "attestation_ready",
-            BridgeTransferStatus::ReceiveSimulated => "receive_simulated",
-            BridgeTransferStatus::ReceiveConfirmed => "receive_confirmed",
-            BridgeTransferStatus::ReceiveFailed => "receive_failed",
-            BridgeTransferStatus::ReceiveUnknown => "receive_unknown",
-            BridgeTransferStatus::SubmitUnknown => "submit_unknown",
-            BridgeTransferStatus::Completed => "completed",
-            BridgeTransferStatus::ManualIntervention => "manual_intervention",
-            BridgeTransferStatus::Failed => "failed",
-            BridgeTransferStatus::Rejected => "rejected",
-        }
-    }
-}
-
 data! {
     /// Machine-readable next step for a transfer record or report.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -974,25 +912,6 @@ data! {
         CheckStatus,
         ManualIntervention,
         Complete,
-    }
-}
-
-impl BridgeNextStep {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            BridgeNextStep::FixInput => "fix_input",
-            BridgeNextStep::Precheck => "precheck",
-            BridgeNextStep::Quote => "quote",
-            BridgeNextStep::Approve => "approve",
-            BridgeNextStep::Burn => "burn",
-            BridgeNextStep::WaitForAttestation => "wait_for_attestation",
-            BridgeNextStep::RequestReattestation => "request_reattestation",
-            BridgeNextStep::Receive => "receive",
-            BridgeNextStep::Resume => "resume",
-            BridgeNextStep::CheckStatus => "check_status",
-            BridgeNextStep::ManualIntervention => "manual_intervention",
-            BridgeNextStep::Complete => "complete",
-        }
     }
 }
 
@@ -1019,31 +938,6 @@ data! {
         Confirm,
         Store,
         Project,
-    }
-}
-
-impl BridgeStage {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            BridgeStage::Parse => "parse",
-            BridgeStage::Resolve => "resolve",
-            BridgeStage::Precheck => "precheck",
-            BridgeStage::Quote => "quote",
-            BridgeStage::Approve => "approve",
-            BridgeStage::Burn => "burn",
-            BridgeStage::Simulate => "simulate",
-            BridgeStage::Preview => "preview",
-            BridgeStage::Execute => "execute",
-            BridgeStage::Sign => "sign",
-            BridgeStage::Submit => "submit",
-            BridgeStage::Attest => "attest",
-            BridgeStage::Status => "status",
-            BridgeStage::Resume => "resume",
-            BridgeStage::Receive => "receive",
-            BridgeStage::Confirm => "confirm",
-            BridgeStage::Store => "store",
-            BridgeStage::Project => "project",
-        }
     }
 }
 
@@ -1267,22 +1161,6 @@ data! {
     }
 }
 
-impl UnknownReasonCode {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            UnknownReasonCode::SourceUnavailable => "source_unavailable",
-            UnknownReasonCode::RateLimited => "rate_limited",
-            UnknownReasonCode::TimedOut => "timed_out",
-            UnknownReasonCode::NotQueried => "not_queried",
-            UnknownReasonCode::PendingAttestation => "pending_attestation",
-            UnknownReasonCode::MissingEvidence => "missing_evidence",
-            UnknownReasonCode::NotApplicable => "not_applicable",
-            UnknownReasonCode::UnsupportedFormat => "unsupported_format",
-            UnknownReasonCode::InsufficientData => "insufficient_data",
-        }
-    }
-}
-
 data! {
     /// Mandatory reason attached to every unknown value or missing field.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1360,15 +1238,6 @@ data! {
     pub enum NativeCurrency {
         Eth,
         Sol,
-    }
-}
-
-impl NativeCurrency {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            NativeCurrency::Eth => "eth",
-            NativeCurrency::Sol => "sol",
-        }
     }
 }
 
@@ -2072,19 +1941,6 @@ data! {
         FastExpired,
         RateLimited,
         Unavailable,
-    }
-}
-
-impl IrisAttestationStatus {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            IrisAttestationStatus::Pending => "pending",
-            IrisAttestationStatus::Ready => "ready",
-            IrisAttestationStatus::Expired => "expired",
-            IrisAttestationStatus::FastExpired => "fast_expired",
-            IrisAttestationStatus::RateLimited => "rate_limited",
-            IrisAttestationStatus::Unavailable => "unavailable",
-        }
     }
 }
 
@@ -3927,16 +3783,6 @@ data! {
     }
 }
 
-impl SubmittedState {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            SubmittedState::False => "false",
-            SubmittedState::True => "true",
-            SubmittedState::Unknown => "unknown",
-        }
-    }
-}
-
 data! {
     /// Why one report field is null. Every missing value must have exactly one
     /// non-empty reason; zero is never filled in for a missing value.
@@ -4033,28 +3879,6 @@ data! {
         IrisNonJsonResponse,
         IrisShapeMismatch,
         Other,
-    }
-}
-
-impl BridgeSimulationDiagnosticCategory {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::RpcRequestError => "rpc_request_error",
-            Self::RpcRejected => "rpc_rejected",
-            Self::HttpRejected => "http_rejected",
-            Self::TransportError => "transport_error",
-            Self::Timeout => "timeout",
-            Self::LocalValidation => "local_validation",
-            Self::Precondition => "precondition",
-            Self::ProgramRejected => "program_rejected",
-            Self::RpcUnavailable => "rpc_unavailable",
-            Self::MalformedResponse => "malformed_response",
-            Self::IrisTransportError => "iris_transport_error",
-            Self::IrisHttpError => "iris_http_error",
-            Self::IrisNonJsonResponse => "iris_non_json_response",
-            Self::IrisShapeMismatch => "iris_shape_mismatch",
-            Self::Other => "other",
-        }
     }
 }
 
