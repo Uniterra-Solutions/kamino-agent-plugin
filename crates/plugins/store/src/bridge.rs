@@ -115,12 +115,11 @@ impl<'a> BridgeRecordTask<'a> {
             Ok(None) => return unavailable(RECORD_UNAVAILABLE),
             Err(fault) => return process_fault(fault),
         };
-        let stored =
-            if cleanup == LegacyCleanupPermission::Permitted && decoded.legacy_cleaned {
-                persist_legacy_cleanup(&dir, transfer_id, &decoded)
-            } else {
-                decoded.stored
-            };
+        let stored = if cleanup == LegacyCleanupPermission::Permitted && decoded.legacy_cleaned {
+            persist_legacy_cleanup(&dir, transfer_id, &decoded)
+        } else {
+            decoded.stored
+        };
         if now < stored.record.updated_at() {
             return refused(SafeErrorCode::ContractViolation, RECORD_BACKWARDS);
         }
@@ -185,12 +184,12 @@ impl<'a> BridgeRecordTask<'a> {
             if !matches {
                 continue;
             }
-            let stored =
-                if cleanup == LegacyCleanupPermission::Permitted && decoded.legacy_cleaned {
-                    persist_legacy_cleanup(&dir, &transfer_id, &decoded)
-                } else {
-                    decoded.stored
-                };
+            let stored = if cleanup == LegacyCleanupPermission::Permitted && decoded.legacy_cleaned
+            {
+                persist_legacy_cleanup(&dir, &transfer_id, &decoded)
+            } else {
+                decoded.stored
+            };
             if now < stored.record.updated_at() {
                 return ProcessResult::Refused(SafeError::new(
                     SafeErrorCode::ContractViolation,
@@ -528,11 +527,13 @@ impl<'a> SupersedeStepPreviewTask<'a> {
     ) -> SupersedeStepPreviewOutcome {
         let transfer_id = record.transfer_id().clone();
         let new_pointer = step_record_of(&record, step).current_preview_digest();
-        let locked_result: Result<(Option<BridgeDigest>, BridgeTransferRecord), SupersedeStepPreviewOutcome> = (|| {
-            let dir = ensure_namespace(self.store, BRIDGE_TRANSFER_NAMESPACE)
-                .map_err(|fault| {
-                    SupersedeStepPreviewOutcome::IllegalTransition(write_setup_fault_error(fault))
-                })?;
+        let locked_result: Result<
+            (Option<BridgeDigest>, BridgeTransferRecord),
+            SupersedeStepPreviewOutcome,
+        > = (|| {
+            let dir = ensure_namespace(self.store, BRIDGE_TRANSFER_NAMESPACE).map_err(|fault| {
+                SupersedeStepPreviewOutcome::IllegalTransition(write_setup_fault_error(fault))
+            })?;
             let _lock = acquire_lock(&dir).map_err(|fault| {
                 SupersedeStepPreviewOutcome::IllegalTransition(write_setup_fault_error(fault))
             })?;
@@ -555,10 +556,9 @@ impl<'a> SupersedeStepPreviewTask<'a> {
                 Err(error) => return Err(SupersedeStepPreviewOutcome::PointerMismatch(error)),
             };
             if expected_revision != current.revision {
-                return Err(SupersedeStepPreviewOutcome::RevisionConflict(SafeError::new(
-                    SafeErrorCode::WriteConflict,
-                    RECORD_CONFLICT,
-                )));
+                return Err(SupersedeStepPreviewOutcome::RevisionConflict(
+                    SafeError::new(SafeErrorCode::WriteConflict, RECORD_CONFLICT),
+                ));
             }
             if current.revision.get() == u64::MAX {
                 return Err(SupersedeStepPreviewOutcome::PointerMismatch(invalid()));
@@ -567,12 +567,11 @@ impl<'a> SupersedeStepPreviewTask<'a> {
             if record_revision != next_revision {
                 return Err(SupersedeStepPreviewOutcome::PointerMismatch(invalid()));
             }
-            let stamped_step = match step_record_of(&proposed, step)
-                .with_record_revision(record_revision)
-            {
-                Ok(step) => step,
-                Err(_) => return Err(SupersedeStepPreviewOutcome::PointerMismatch(invalid())),
-            };
+            let stamped_step =
+                match step_record_of(&proposed, step).with_record_revision(record_revision) {
+                    Ok(step) => step,
+                    Err(_) => return Err(SupersedeStepPreviewOutcome::PointerMismatch(invalid())),
+                };
             let proposed = match proposed.with_step_record(stamped_step, proposed.updated_at()) {
                 Ok(record) => record,
                 Err(_) => return Err(SupersedeStepPreviewOutcome::PointerMismatch(invalid())),
@@ -636,17 +635,13 @@ impl<'a> SupersedeStepPreviewTask<'a> {
                     SafeError::new(SafeErrorCode::WriteConflict, RECORD_EXISTS),
                 )),
                 Err(WriteFault::NotPersisted) => {
-                    Err(SupersedeStepPreviewOutcome::IllegalTransition(SafeError::new(
-                        SafeErrorCode::WriteNotSubmitted,
-                        RECORD_NOT_PERSISTED,
-                    )))
+                    Err(SupersedeStepPreviewOutcome::IllegalTransition(
+                        SafeError::new(SafeErrorCode::WriteNotSubmitted, RECORD_NOT_PERSISTED),
+                    ))
                 }
-                Err(WriteFault::Uncertain) => {
-                    Err(SupersedeStepPreviewOutcome::IllegalTransition(SafeError::new(
-                        SafeErrorCode::WriteUncertain,
-                        RECORD_UNCERTAIN,
-                    )))
-                }
+                Err(WriteFault::Uncertain) => Err(SupersedeStepPreviewOutcome::IllegalTransition(
+                    SafeError::new(SafeErrorCode::WriteUncertain, RECORD_UNCERTAIN),
+                )),
             }
         })();
         match locked_result {
@@ -726,7 +721,9 @@ fn judge_pointer_replaceable(
 
 fn write_setup_fault_error(fault: FileFault) -> SafeError {
     match fault {
-        FileFault::Unreadable => SafeError::new(SafeErrorCode::WriteNotSubmitted, RECORD_NOT_PERSISTED),
+        FileFault::Unreadable => {
+            SafeError::new(SafeErrorCode::WriteNotSubmitted, RECORD_NOT_PERSISTED)
+        }
         FileFault::Corrupt => SafeError::new(SafeErrorCode::SettingCorrupt, RECORD_CORRUPT),
         FileFault::InvalidVersion => {
             SafeError::new(SafeErrorCode::SettingInvalidVersion, RECORD_INVALID_VERSION)
@@ -993,8 +990,7 @@ fn apply_record_write(
         revision: next_revision,
         record: record.clone(),
     };
-    let bytes = encode_record(&stored)
-        .map_err(RecordWriteFailure::IllegalTransition)?;
+    let bytes = encode_record(&stored).map_err(RecordWriteFailure::IllegalTransition)?;
     let create_only = current.is_none();
     match write_atomic(
         &dir,
@@ -1005,15 +1001,17 @@ fn apply_record_write(
         MAX_RECORD_FILE_BYTES,
     ) {
         Ok(()) => Ok(record),
-        Err(WriteFault::Exists) => Err(RecordWriteFailure::IllegalTransition(
-            SafeError::new(SafeErrorCode::WriteConflict, RECORD_EXISTS),
-        )),
+        Err(WriteFault::Exists) => Err(RecordWriteFailure::IllegalTransition(SafeError::new(
+            SafeErrorCode::WriteConflict,
+            RECORD_EXISTS,
+        ))),
         Err(WriteFault::NotPersisted) => Err(RecordWriteFailure::IllegalTransition(
             SafeError::new(SafeErrorCode::WriteNotSubmitted, RECORD_NOT_PERSISTED),
         )),
-        Err(WriteFault::Uncertain) => Err(RecordWriteFailure::IllegalTransition(
-            SafeError::new(SafeErrorCode::WriteUncertain, RECORD_UNCERTAIN),
-        )),
+        Err(WriteFault::Uncertain) => Err(RecordWriteFailure::IllegalTransition(SafeError::new(
+            SafeErrorCode::WriteUncertain,
+            RECORD_UNCERTAIN,
+        ))),
     }
 }
 
@@ -1194,10 +1192,7 @@ fn validate_progress(
 /// Single provenance-first-binding rule: recording the first preview pointer on
 /// a terminal or unknown step that had no pointer yet is not pointer
 /// replacement. The same rule is consumed by both pointer-validation branches.
-fn is_provenance_first_binding(
-    current: &BridgeStepRecord,
-    proposed: &BridgeStepRecord,
-) -> bool {
+fn is_provenance_first_binding(current: &BridgeStepRecord, proposed: &BridgeStepRecord) -> bool {
     current.current_preview_digest().is_none()
         && proposed.current_preview_digest().is_some()
         && matches!(

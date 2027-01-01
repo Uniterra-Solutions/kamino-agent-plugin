@@ -59,7 +59,11 @@ fn raw_message(id: &str) -> Vec<u8> {
     hex_bytes(value["rawHex"].as_str().expect("rawHex"))
 }
 
-fn observed_account(owner: Option<&WalletAddress>, exists: bool, data: Option<&[u8]>) -> ObservedSolanaAccount {
+fn observed_account(
+    owner: Option<&WalletAddress>,
+    exists: bool,
+    data: Option<&[u8]>,
+) -> ObservedSolanaAccount {
     ObservedSolanaAccount {
         address: wallet(OWNER),
         owner_program: owner.cloned(),
@@ -231,26 +235,20 @@ fn message_sent_event_account_extracts_frozen_message() {
         hex_bytes("0000000000000000000000002222222222222222222222222222222222222222").as_slice()
     );
 
-    let wrong_owner = extract_sent_account(Some(&wallet(TM_PROGRAM)), &data)
-        .expect_err("wrong account owner");
+    let wrong_owner =
+        extract_sent_account(Some(&wallet(TM_PROGRAM)), &data).expect_err("wrong account owner");
     assert_eq!(wrong_owner.code().as_str(), "InvalidInput");
 
     let mut bad_discriminator = data.clone();
     bad_discriminator[0] ^= 0xFF;
-    assert!(
-        extract_sent_account(Some(&wallet(MT_PROGRAM)), &bad_discriminator).is_err()
-    );
+    assert!(extract_sent_account(Some(&wallet(MT_PROGRAM)), &bad_discriminator).is_err());
 
     let mut trailing = data.clone();
     trailing.push(0);
-    assert!(
-        extract_sent_account(Some(&wallet(MT_PROGRAM)), &trailing).is_err()
-    );
+    assert!(extract_sent_account(Some(&wallet(MT_PROGRAM)), &trailing).is_err());
 
     let truncated = &data[..data.len() - 1];
-    assert!(
-        extract_sent_account(Some(&wallet(MT_PROGRAM)), truncated).is_err()
-    );
+    assert!(extract_sent_account(Some(&wallet(MT_PROGRAM)), truncated).is_err());
 }
 
 #[test]
@@ -270,8 +268,7 @@ fn message_received_event_extracts_exact_body_and_rejects_malformed() {
     event_data.extend_from_slice(&(body.len() as u32).to_le_bytes());
     event_data.extend_from_slice(&body);
 
-    let event = extract_received_event(&event_data)
-        .expect("valid MessageReceived event payload");
+    let event = extract_received_event(&event_data).expect("valid MessageReceived event payload");
     assert_eq!(event.caller, caller);
     assert_eq!(event.source_domain, CctpDomain::new(0).unwrap());
     assert_eq!(event.nonce, nonce);
@@ -285,9 +282,7 @@ fn message_received_event_extracts_exact_body_and_rejects_malformed() {
     let mut trailing = event_data.clone();
     trailing.push(0);
     assert!(extract_received_event(&trailing).is_err());
-    assert!(
-        extract_received_event(&event_data[..event_data.len() - 1]).is_err()
-    );
+    assert!(extract_received_event(&event_data[..event_data.len() - 1]).is_err());
 }
 
 #[test]

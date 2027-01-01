@@ -359,8 +359,8 @@ fn run_status(args: &[String]) -> Result<(), WriteErrorCode> {
             Ok(())
         }
         StatusCommandOutcome::Slot(identity) => {
-            let encoded = serde_json::to_string(&identity)
-                .map_err(|_| WriteErrorCode::ContractViolation)?;
+            let encoded =
+                serde_json::to_string(&identity).map_err(|_| WriteErrorCode::ContractViolation)?;
             println!("{encoded}");
             Ok(())
         }

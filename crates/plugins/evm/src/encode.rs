@@ -710,7 +710,6 @@ fn transaction_hash(signed_bytes: &[u8]) -> Result<EvmTransactionHash, EvmError>
     }
 }
 
-
 /// EncodeTransaction operation input: build and encode one unsigned EIP-1559
 /// transaction from a checked fee quote or fee bound, or encode one signed
 /// transaction from an existing checked transaction and 65-byte signature.
@@ -847,13 +846,8 @@ fn encode_transaction_input(
             call,
             access_list,
         } => {
-            let transaction = EvmTransaction::from_fee_bound(
-                *chain,
-                *nonce,
-                bound,
-                call,
-                access_list.clone(),
-            )?;
+            let transaction =
+                EvmTransaction::from_fee_bound(*chain, *nonce, bound, call, access_list.clone())?;
             let bytes = encode_unsigned_transaction(&transaction);
             let signing_digest = signing_digest(&transaction);
             Ok(EncodedEvmTransaction::Unsigned {
@@ -954,10 +948,7 @@ impl EncodeTransactionTask {
                 let terminal = state
                     .step(encode_transaction_flow::Event::ReachUnsupportedNetwork)
                     .expect("encode_transaction_flow reaches UnsupportedNetwork");
-                debug_assert_eq!(
-                    terminal,
-                    encode_transaction_flow::State::UnsupportedNetwork
-                );
+                debug_assert_eq!(terminal, encode_transaction_flow::State::UnsupportedNetwork);
                 EncodeTransactionOutcome::UnsupportedNetwork
             }
             Err(EvmError::InvalidSignature) => {
@@ -967,10 +958,7 @@ impl EncodeTransactionTask {
                 let terminal = state
                     .step(encode_transaction_flow::Event::ReachInvalidSignature)
                     .expect("encode_transaction_flow reaches InvalidSignature");
-                debug_assert_eq!(
-                    terminal,
-                    encode_transaction_flow::State::InvalidSignature
-                );
+                debug_assert_eq!(terminal, encode_transaction_flow::State::InvalidSignature);
                 EncodeTransactionOutcome::InvalidSignature
             }
             Err(_) => {
@@ -1084,8 +1072,7 @@ fn decode_transaction_input(
     let transaction_hash = match &transaction {
         DecodedEvmTransaction::Unsigned(_) => None,
         DecodedEvmTransaction::Signed { .. } => Some(
-            EvmTransactionHash::from_bytes(keccak256(bytes))
-                .map_err(|_| EvmError::DecodeFailed)?,
+            EvmTransactionHash::from_bytes(keccak256(bytes)).map_err(|_| EvmError::DecodeFailed)?,
         ),
     };
     Ok((transaction, transaction_hash))
@@ -1475,10 +1462,8 @@ fn verify_ecdsa_signature(
     let n = order_n();
     let pub_bytes = *expected_public_key;
     let hash = keccak256(&pub_bytes);
-    let derived = EvmAddress::from_bytes(
-        hash[12..32].try_into().map_err(|_| invalid())?,
-    )
-    .map_err(|_| invalid())?;
+    let derived = EvmAddress::from_bytes(hash[12..32].try_into().map_err(|_| invalid())?)
+        .map_err(|_| invalid())?;
     if derived != *expected_address {
         return Err(invalid());
     }
@@ -1819,61 +1804,59 @@ impl VerifyAndFreezeTask {
         let mut state = verify_and_freeze_flow::State::Requested
             .step(verify_and_freeze_flow::Event::Begin)
             .expect("verify_and_freeze_flow accepts Begin from Requested");
-        let (event, reach, outcome) = match verify_and_freeze_transaction(
-            input.profile,
-            input.bytes,
-        ) {
-            Ok(frozen) => (
-                verify_and_freeze_flow::Event::Verified,
-                verify_and_freeze_flow::Event::ReachFrozen,
-                VerifyAndFreezeOutcome::Frozen(frozen),
-            ),
-            Err(EvmError::InvalidSignature) => (
-                verify_and_freeze_flow::Event::SignatureInvalid,
-                verify_and_freeze_flow::Event::ReachInvalidSignature,
-                VerifyAndFreezeOutcome::InvalidSignature,
-            ),
-            Err(EvmError::DecodeFailed) => (
-                verify_and_freeze_flow::Event::DecodeFailed,
-                verify_and_freeze_flow::Event::ReachDecodeFailed,
-                VerifyAndFreezeOutcome::DecodeFailed,
-            ),
-            Err(EvmError::ProfileMismatch) => (
-                verify_and_freeze_flow::Event::ProfileInvalid,
-                verify_and_freeze_flow::Event::ReachProfileMismatch,
-                VerifyAndFreezeOutcome::ProfileMismatch,
-            ),
-            Err(EvmError::UnsupportedCall) => (
-                verify_and_freeze_flow::Event::CallUnsupported,
-                verify_and_freeze_flow::Event::ReachUnsupportedCall,
-                VerifyAndFreezeOutcome::UnsupportedCall,
-            ),
-            Err(EvmError::InvalidCalldata) => (
-                verify_and_freeze_flow::Event::CallInvalid,
-                verify_and_freeze_flow::Event::ReachInvalidCalldata,
-                VerifyAndFreezeOutcome::InvalidCalldata,
-            ),
-            Err(EvmError::WrongAsset) => (
-                verify_and_freeze_flow::Event::WrongToken,
-                verify_and_freeze_flow::Event::ReachWrongAsset,
-                VerifyAndFreezeOutcome::WrongAsset,
-            ),
-            Err(EvmError::SpenderNotAllowed) => (
-                verify_and_freeze_flow::Event::SpenderRejected,
-                verify_and_freeze_flow::Event::ReachSpenderNotAllowed,
-                VerifyAndFreezeOutcome::SpenderNotAllowed,
-            ),
-            Err(EvmError::InfiniteApprovalNotAllowed) => (
-                verify_and_freeze_flow::Event::InfiniteApproval,
-                verify_and_freeze_flow::Event::ReachInfiniteApproval,
-                VerifyAndFreezeOutcome::InfiniteApprovalNotAllowed,
-            ),
-            Err(_) => (
-                verify_and_freeze_flow::Event::CallInvalid,
-                verify_and_freeze_flow::Event::ReachInvalidCalldata,
-                VerifyAndFreezeOutcome::InvalidCalldata,
-            ),
-        };
+        let (event, reach, outcome) =
+            match verify_and_freeze_transaction(input.profile, input.bytes) {
+                Ok(frozen) => (
+                    verify_and_freeze_flow::Event::Verified,
+                    verify_and_freeze_flow::Event::ReachFrozen,
+                    VerifyAndFreezeOutcome::Frozen(frozen),
+                ),
+                Err(EvmError::InvalidSignature) => (
+                    verify_and_freeze_flow::Event::SignatureInvalid,
+                    verify_and_freeze_flow::Event::ReachInvalidSignature,
+                    VerifyAndFreezeOutcome::InvalidSignature,
+                ),
+                Err(EvmError::DecodeFailed) => (
+                    verify_and_freeze_flow::Event::DecodeFailed,
+                    verify_and_freeze_flow::Event::ReachDecodeFailed,
+                    VerifyAndFreezeOutcome::DecodeFailed,
+                ),
+                Err(EvmError::ProfileMismatch) => (
+                    verify_and_freeze_flow::Event::ProfileInvalid,
+                    verify_and_freeze_flow::Event::ReachProfileMismatch,
+                    VerifyAndFreezeOutcome::ProfileMismatch,
+                ),
+                Err(EvmError::UnsupportedCall) => (
+                    verify_and_freeze_flow::Event::CallUnsupported,
+                    verify_and_freeze_flow::Event::ReachUnsupportedCall,
+                    VerifyAndFreezeOutcome::UnsupportedCall,
+                ),
+                Err(EvmError::InvalidCalldata) => (
+                    verify_and_freeze_flow::Event::CallInvalid,
+                    verify_and_freeze_flow::Event::ReachInvalidCalldata,
+                    VerifyAndFreezeOutcome::InvalidCalldata,
+                ),
+                Err(EvmError::WrongAsset) => (
+                    verify_and_freeze_flow::Event::WrongToken,
+                    verify_and_freeze_flow::Event::ReachWrongAsset,
+                    VerifyAndFreezeOutcome::WrongAsset,
+                ),
+                Err(EvmError::SpenderNotAllowed) => (
+                    verify_and_freeze_flow::Event::SpenderRejected,
+                    verify_and_freeze_flow::Event::ReachSpenderNotAllowed,
+                    VerifyAndFreezeOutcome::SpenderNotAllowed,
+                ),
+                Err(EvmError::InfiniteApprovalNotAllowed) => (
+                    verify_and_freeze_flow::Event::InfiniteApproval,
+                    verify_and_freeze_flow::Event::ReachInfiniteApproval,
+                    VerifyAndFreezeOutcome::InfiniteApprovalNotAllowed,
+                ),
+                Err(_) => (
+                    verify_and_freeze_flow::Event::CallInvalid,
+                    verify_and_freeze_flow::Event::ReachInvalidCalldata,
+                    VerifyAndFreezeOutcome::InvalidCalldata,
+                ),
+            };
         state = state
             .step(event)
             .expect("verify_and_freeze_flow declares verification event");

@@ -470,7 +470,6 @@ fn read_offset(word: &[u8]) -> Result<usize, EvmError> {
     usize::try_from(value).map_err(|_| EvmError::InvalidCalldata)
 }
 
-
 machine! {
     /// ValidateSpender operation: a spender is accepted only when it is one of
     /// the profile's designated CCTP spenders. Every other cell is an explicit
@@ -561,10 +560,7 @@ impl ValidateSpenderTask {
             let terminal = state
                 .step(validate_spender_flow::Event::ReachSpenderNotAllowed)
                 .expect("validate_spender_flow reaches SpenderNotAllowed");
-            debug_assert_eq!(
-                terminal,
-                validate_spender_flow::State::SpenderNotAllowed
-            );
+            debug_assert_eq!(terminal, validate_spender_flow::State::SpenderNotAllowed);
             ValidateSpenderOutcome::SpenderNotAllowed
         }
     }

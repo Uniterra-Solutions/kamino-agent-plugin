@@ -7,10 +7,10 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 use uniclaviger_cctp::{
-    CctpFeeBps, CctpModeInput, CctpModeResult, CctpQuoteInput, CctpQuoteTask,
-    CctpUsdcAllowance, IrisHttpRequest, IrisHttpResponse, IrisHttpTransport,
-    IrisTransportError, ReadFastAllowanceTask, ReadFeesTask, ResolveEndpointInput,
-    ResolveEndpointOutcome, ResolveEndpointTask,
+    CctpFeeBps, CctpModeInput, CctpModeResult, CctpQuoteInput, CctpQuoteTask, CctpUsdcAllowance,
+    IrisHttpRequest, IrisHttpResponse, IrisHttpTransport, IrisTransportError,
+    ReadFastAllowanceTask, ReadFeesTask, ResolveEndpointInput, ResolveEndpointOutcome,
+    ResolveEndpointTask,
 };
 use uniclaviger_data::bridge::{
     BridgeChain, BridgeMode, BridgeRoute, Fact, UnknownReason, UnknownReasonCode, UsdcAmount,
@@ -231,11 +231,7 @@ fn quote_vectors_match_every_accept_boundary_and_reject_reason() {
                                 CctpFeeBps::parse(value["feeBps"].as_str().unwrap()).unwrap(),
                             ),
                         });
-                        assert_eq!(
-                            outcome.terminal,
-                            cctp_quote_flow_state_terms(),
-                            "{id}"
-                        );
+                        assert_eq!(outcome.terminal, cctp_quote_flow_state_terms(), "{id}");
                         assert_eq!(
                             outcome.protocol_fee_base_units,
                             Some(u64_field(value, "protocolFeeBaseUnits")),
@@ -253,11 +249,7 @@ fn quote_vectors_match_every_accept_boundary_and_reject_reason() {
                                 CctpFeeBps::parse(value["feeBps"].as_str().unwrap()).unwrap(),
                             ),
                         });
-                        assert_eq!(
-                            outcome.terminal,
-                            cctp_quote_flow_state_terms(),
-                            "{id}"
-                        );
+                        assert_eq!(outcome.terminal, cctp_quote_flow_state_terms(), "{id}");
                         assert_eq!(
                             outcome.protocol_fee_base_units,
                             Some(u64_field(value, "protocolFeeBaseUnits")),
@@ -321,7 +313,9 @@ fn quote_vectors_match_every_accept_boundary_and_reject_reason() {
                     Some(uniclaviger_cctp::CctpErrorCode::RequestedFastActualStandard)
                 );
                 assert_eq!(
-                    result.mismatch_code.map(uniclaviger_cctp::CctpErrorCode::as_str),
+                    result
+                        .mismatch_code
+                        .map(uniclaviger_cctp::CctpErrorCode::as_str),
                     expected_reason
                 );
                 assert!(result.must_report_both_modes);

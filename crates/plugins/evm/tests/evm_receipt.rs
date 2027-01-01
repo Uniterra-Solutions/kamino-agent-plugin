@@ -145,7 +145,6 @@ fn hash(byte: u8) -> EvmTransactionHash {
     EvmTransactionHash::parse(&format!("0x{}", format!("{byte:02x}").repeat(32))).unwrap()
 }
 
-
 fn parse_receipt_fixture(value: &Value) -> Result<EvmReceipt, EvmError> {
     ParseReceiptTask::new()
         .run(ParseReceiptInput { value })
@@ -199,7 +198,8 @@ fn parse_receipt_is_strict_and_reports_status_and_logs() {
         7,
         false,
     );
-    let receipt = parse_receipt_fixture(&receipt_json(hash(0x11).as_str(), 1, vec![log.clone()])).unwrap();
+    let receipt =
+        parse_receipt_fixture(&receipt_json(hash(0x11).as_str(), 1, vec![log.clone()])).unwrap();
     assert_eq!(receipt.transaction_hash(), &hash(0x11));
     assert_eq!(receipt.block_number(), 16);
     assert_eq!(receipt.block_hash(), Some([0x22; 32]));
@@ -213,20 +213,32 @@ fn parse_receipt_is_strict_and_reports_status_and_logs() {
 
     let reverted = parse_receipt_fixture(&receipt_json(hash(0x11).as_str(), 0, vec![])).unwrap();
     assert_eq!(reverted.status(), ReceiptStatus::Reverted);
-    assert_eq!(parse_receipt_fixture(&Value::Null), Err(EvmError::ReceiptNotFound));
+    assert_eq!(
+        parse_receipt_fixture(&Value::Null),
+        Err(EvmError::ReceiptNotFound)
+    );
     assert_eq!(
         parse_receipt_fixture(&json!({"transactionHash": "0x01"})),
         Err(EvmError::MalformedResponse)
     );
     let mut bad_status = receipt_json(hash(0x11).as_str(), 2, vec![]);
     bad_status["status"] = json!("0x2");
-    assert_eq!(parse_receipt_fixture(&bad_status), Err(EvmError::MalformedResponse));
+    assert_eq!(
+        parse_receipt_fixture(&bad_status),
+        Err(EvmError::MalformedResponse)
+    );
     let mut bad_topic = receipt_json(hash(0x11).as_str(), 1, vec![log]);
     bad_topic["logs"][0]["topics"] = json!(["0x01"]);
-    assert_eq!(parse_receipt_fixture(&bad_topic), Err(EvmError::MalformedResponse));
+    assert_eq!(
+        parse_receipt_fixture(&bad_topic),
+        Err(EvmError::MalformedResponse)
+    );
     let mut bad_index = receipt_json(hash(0x11).as_str(), 1, vec![]);
     bad_index["gasUsed"] = json!("0x01");
-    assert_eq!(parse_receipt_fixture(&bad_index), Err(EvmError::MalformedResponse));
+    assert_eq!(
+        parse_receipt_fixture(&bad_index),
+        Err(EvmError::MalformedResponse)
+    );
 }
 
 #[test]
@@ -354,7 +366,8 @@ fn burn_message_extraction_rejects_wrong_emitter_reverted_removed_and_multiple()
         0,
         true,
     );
-    let removed = parse_receipt_fixture(&receipt_json(hash(0x11).as_str(), 1, vec![removed_log])).unwrap();
+    let removed =
+        parse_receipt_fixture(&receipt_json(hash(0x11).as_str(), 1, vec![removed_log])).unwrap();
     assert_eq!(
         run_extract_burn(eth, &removed),
         Err(EvmError::EventMismatch)

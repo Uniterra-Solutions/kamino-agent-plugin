@@ -22,11 +22,11 @@ use uniclaviger_data::shapes::{
 use uniclaviger_data::write::SignatureBytes;
 use uniclaviger_store::{
     BridgePreviewOutcome, BridgePreviewSignatureStage, BridgePreviewTask, BridgeRecordTask,
-    ClaimStepPreviewOutcome, ClaimStepPreviewTask, CloseStepPreviewOutcome,
-    CloseStepPreviewTask, LegacyCleanupPermission, LocalStore, RecordStepProgressTask,
-    RecordStepSignatureOutcome, RecordStepSignatureTask, StoreWriteTask,
-    SupersedeStepPreviewOutcome, SupersedeStepPreviewRefusal, SupersedeStepPreviewTask,
-    claim_step_preview_flow, record_step_progress_flow,
+    ClaimStepPreviewOutcome, ClaimStepPreviewTask, CloseStepPreviewOutcome, CloseStepPreviewTask,
+    LegacyCleanupPermission, LocalStore, RecordStepProgressTask, RecordStepSignatureOutcome,
+    RecordStepSignatureTask, StoreWriteTask, SupersedeStepPreviewOutcome,
+    SupersedeStepPreviewRefusal, SupersedeStepPreviewTask, claim_step_preview_flow,
+    record_step_progress_flow,
 };
 
 const ISSUED: i64 = 1_000_000;
@@ -623,7 +623,11 @@ fn bridge_namespaces_are_separate_and_existing_binding_is_untouched() {
 
     // Missing record and missing preview report explicit unavailable answers.
     assert!(matches!(
-        record_task.load(&transfer_id(id), now(NOW), LegacyCleanupPermission::Permitted),
+        record_task.load(
+            &transfer_id(id),
+            now(NOW),
+            LegacyCleanupPermission::Permitted
+        ),
         ProcessResult::Unavailable(_)
     ));
     assert!(matches!(
@@ -756,10 +760,11 @@ fn record_create_cas_reopen_last_known_facts_and_completed_steps() {
     );
     let reopened = LocalStore::new(&temp.path);
     let reopened_task = BridgeRecordTask::new(&reopened);
-    let (revision, loaded) = match reopened_task.load(&id, now(NOW + 100), LegacyCleanupPermission::Permitted) {
-        ProcessResult::Completed((revision, record)) => (revision, record),
-        other => panic!("record must reload after reopen: {other:?}"),
-    };
+    let (revision, loaded) =
+        match reopened_task.load(&id, now(NOW + 100), LegacyCleanupPermission::Permitted) {
+            ProcessResult::Completed((revision, record)) => (revision, record),
+            other => panic!("record must reload after reopen: {other:?}"),
+        };
     assert_eq!(revision, Revision(2));
     assert_eq!(loaded, updated);
     assert_eq!(loaded.last_known().len(), 1);
@@ -864,10 +869,11 @@ fn record_create_cas_reopen_last_known_facts_and_completed_steps() {
         reopened_task.run(completed.clone(), Revision(2), now(NOW + 500)),
         ProcessResult::Completed(completed.clone())
     );
-    let (revision, loaded) = match reopened_task.load(&id, now(NOW + 500), LegacyCleanupPermission::Permitted) {
-        ProcessResult::Completed(value) => value,
-        other => panic!("completed record load failed: {other:?}"),
-    };
+    let (revision, loaded) =
+        match reopened_task.load(&id, now(NOW + 500), LegacyCleanupPermission::Permitted) {
+            ProcessResult::Completed(value) => value,
+            other => panic!("completed record load failed: {other:?}"),
+        };
     assert_eq!(revision, Revision(3));
     assert_eq!(loaded.status(), BridgeTransferStatus::Completed);
     assert_eq!(loaded.next_step(), BridgeNextStep::Complete);
@@ -933,10 +939,11 @@ fn record_unknown_keeps_lookup_clues_and_never_rewrites_failed_or_completed() {
     // its last-known lookup clues.
     let reopened = LocalStore::new(&temp.path);
     let reopened_task = BridgeRecordTask::new(&reopened);
-    let (revision, loaded) = match reopened_task.load(&id, now(NOW + 50), LegacyCleanupPermission::Permitted) {
-        ProcessResult::Completed(value) => value,
-        other => panic!("unknown record must reload: {other:?}"),
-    };
+    let (revision, loaded) =
+        match reopened_task.load(&id, now(NOW + 50), LegacyCleanupPermission::Permitted) {
+            ProcessResult::Completed(value) => value,
+            other => panic!("unknown record must reload: {other:?}"),
+        };
     assert_eq!(revision, Revision(1));
     assert_eq!(loaded.status(), BridgeTransferStatus::BurnUnknown);
     assert_eq!(loaded.burn().state(), BridgeStepState::SubmitUnknown);
@@ -1042,10 +1049,11 @@ fn record_unknown_keeps_lookup_clues_and_never_rewrites_failed_or_completed() {
         reopened_task.run(observed.clone(), Revision(1), now(NOW + 200)),
         ProcessResult::Completed(observed.clone())
     );
-    let (revision, loaded) = match reopened_task.load(&id, now(NOW + 300), LegacyCleanupPermission::Permitted) {
-        ProcessResult::Completed(value) => value,
-        other => panic!("observed unknown must reload: {other:?}"),
-    };
+    let (revision, loaded) =
+        match reopened_task.load(&id, now(NOW + 300), LegacyCleanupPermission::Permitted) {
+            ProcessResult::Completed(value) => value,
+            other => panic!("observed unknown must reload: {other:?}"),
+        };
     assert_eq!(revision, Revision(2));
     assert_eq!(loaded.status(), BridgeTransferStatus::BurnUnknown);
     assert_eq!(loaded.last_known().len(), 3);
@@ -1081,7 +1089,10 @@ fn record_corruption_version_symlink_and_half_write_reject_without_overwrite() {
     let backup = temp.path.join("record-backup.json");
     fs::rename(&file, &backup).unwrap();
     symlink(&backup, &file).unwrap();
-    assert_refused_record_load(task.load(&id, now(NOW), LegacyCleanupPermission::Permitted), SafeErrorCode::SettingCorrupt);
+    assert_refused_record_load(
+        task.load(&id, now(NOW), LegacyCleanupPermission::Permitted),
+        SafeErrorCode::SettingCorrupt,
+    );
     assert_refused_record(
         task.run(
             initial_record(id.as_str(), NOW + 100),
@@ -1098,7 +1109,10 @@ fn record_corruption_version_symlink_and_half_write_reject_without_overwrite() {
     let dir_backup = temp.path.join("records-backup");
     fs::rename(records_root(&temp.path), &dir_backup).unwrap();
     symlink(&dir_backup, records_root(&temp.path)).unwrap();
-    assert_refused_record_load(task.load(&id, now(NOW), LegacyCleanupPermission::Permitted), SafeErrorCode::SettingCorrupt);
+    assert_refused_record_load(
+        task.load(&id, now(NOW), LegacyCleanupPermission::Permitted),
+        SafeErrorCode::SettingCorrupt,
+    );
     assert_refused_record(
         task.run(
             initial_record(id.as_str(), NOW + 100),
@@ -1112,19 +1126,28 @@ fn record_corruption_version_symlink_and_half_write_reject_without_overwrite() {
 
     // Wrong file mode and lock symlink are rejected.
     fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
-    assert_refused_record_load(task.load(&id, now(NOW), LegacyCleanupPermission::Permitted), SafeErrorCode::SettingCorrupt);
+    assert_refused_record_load(
+        task.load(&id, now(NOW), LegacyCleanupPermission::Permitted),
+        SafeErrorCode::SettingCorrupt,
+    );
     fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
     let lock_backup = temp.path.join("record-lock-backup");
     fs::rename(record_lock(&temp.path), &lock_backup).unwrap();
     symlink(&lock_backup, record_lock(&temp.path)).unwrap();
-    assert_refused_record_load(task.load(&id, now(NOW), LegacyCleanupPermission::Permitted), SafeErrorCode::SettingCorrupt);
+    assert_refused_record_load(
+        task.load(&id, now(NOW), LegacyCleanupPermission::Permitted),
+        SafeErrorCode::SettingCorrupt,
+    );
     fs::remove_file(record_lock(&temp.path)).unwrap();
     fs::rename(&lock_backup, record_lock(&temp.path)).unwrap();
 
     // Corrupt half-write bytes and unknown version are refused explicitly.
     let half = &original[..original.len() / 2];
     fs::write(&file, half).unwrap();
-    assert_refused_record_load(task.load(&id, now(NOW), LegacyCleanupPermission::Permitted), SafeErrorCode::SettingCorrupt);
+    assert_refused_record_load(
+        task.load(&id, now(NOW), LegacyCleanupPermission::Permitted),
+        SafeErrorCode::SettingCorrupt,
+    );
     let half_before = fs::read(&file).unwrap();
     assert_refused_record(
         task.run(
@@ -1230,22 +1253,40 @@ fn preview_create_claim_signature_outcome_and_reopen() {
     // reports revision, expiry, stale-pointer and binding-mismatch terminals
     // without changing preview bytes.
     let claim_task = ClaimStepPreviewTask::new(&reopened);
-    let revision_conflict =
-        claim_task.claim(&claim_record, BridgeWriteStep::Burn, d, Revision(1), now(NOW));
+    let revision_conflict = claim_task.claim(
+        &claim_record,
+        BridgeWriteStep::Burn,
+        d,
+        Revision(1),
+        now(NOW),
+    );
     assert_eq!(
         revision_conflict.terminal_state(),
         claim_step_preview_flow::State::RevisionConflict
     );
-    assert_refused_preview(revision_conflict.process_result(), SafeErrorCode::WriteConflict);
-    let backwards =
-        claim_task.claim(&claim_record, BridgeWriteStep::Burn, d, Revision::INITIAL, now(ISSUED - 1));
+    assert_refused_preview(
+        revision_conflict.process_result(),
+        SafeErrorCode::WriteConflict,
+    );
+    let backwards = claim_task.claim(
+        &claim_record,
+        BridgeWriteStep::Burn,
+        d,
+        Revision::INITIAL,
+        now(ISSUED - 1),
+    );
     assert_eq!(
         backwards.terminal_state(),
         claim_step_preview_flow::State::ExpiredAtClaim
     );
     assert_refused_preview(backwards.process_result(), SafeErrorCode::ContractViolation);
-    let expired =
-        claim_task.claim(&claim_record, BridgeWriteStep::Burn, d, Revision::INITIAL, now(EXPIRES));
+    let expired = claim_task.claim(
+        &claim_record,
+        BridgeWriteStep::Burn,
+        d,
+        Revision::INITIAL,
+        now(EXPIRES),
+    );
     assert_eq!(
         expired.terminal_state(),
         claim_step_preview_flow::State::ExpiredAtClaim
@@ -1253,7 +1294,12 @@ fn preview_create_claim_signature_outcome_and_reopen() {
     assert_refused_preview(expired.process_result(), SafeErrorCode::ContractViolation);
     let stale_pointer_record = claim_record
         .with_step_record(
-            step_record(BridgeWriteStep::Burn, BridgeStepState::Simulated, None, None),
+            step_record(
+                BridgeWriteStep::Burn,
+                BridgeStepState::Simulated,
+                None,
+                None,
+            ),
             now(NOW),
         )
         .unwrap();
@@ -1268,7 +1314,10 @@ fn preview_create_claim_signature_outcome_and_reopen() {
         stale_pointer.terminal_state(),
         claim_step_preview_flow::State::StalePointer
     );
-    assert_refused_preview(stale_pointer.process_result(), SafeErrorCode::ContractViolation);
+    assert_refused_preview(
+        stale_pointer.process_result(),
+        SafeErrorCode::ContractViolation,
+    );
     let mismatched_record =
         record_for_preview_with_amount(&available, UsdcAmount::new(100_000_001).unwrap());
     let mismatched = claim_task.claim(
@@ -1282,13 +1331,28 @@ fn preview_create_claim_signature_outcome_and_reopen() {
         mismatched.terminal_state(),
         claim_step_preview_flow::State::PointerMismatch
     );
-    assert_refused_preview(mismatched.process_result(), SafeErrorCode::ContractViolation);
+    assert_refused_preview(
+        mismatched.process_result(),
+        SafeErrorCode::ContractViolation,
+    );
     assert_eq!(fs::read(&file).unwrap(), before);
-    let claimed = match claim_task.claim(&claim_record, BridgeWriteStep::Burn, d, Revision::INITIAL, now(NOW)) {
+    let claimed = match claim_task.claim(
+        &claim_record,
+        BridgeWriteStep::Burn,
+        d,
+        Revision::INITIAL,
+        now(NOW),
+    ) {
         ClaimStepPreviewOutcome::Claimed(record) => record,
         other => panic!("claim failed: {other:?}"),
     };
-    let repeated = claim_task.claim(&claim_record, BridgeWriteStep::Burn, d, Revision(1), now(NOW + 1));
+    let repeated = claim_task.claim(
+        &claim_record,
+        BridgeWriteStep::Burn,
+        d,
+        Revision(1),
+        now(NOW + 1),
+    );
     assert_eq!(
         repeated.terminal_state(),
         claim_step_preview_flow::State::AlreadyClaimed
@@ -1632,7 +1696,10 @@ fn preview_cross_step_reuse_expiry_and_unknown_retention() {
         unknown_claim.terminal_state(),
         claim_step_preview_flow::State::AlreadyClaimed
     );
-    assert_refused_preview(unknown_claim.process_result(), SafeErrorCode::ContractViolation);
+    assert_refused_preview(
+        unknown_claim.process_result(),
+        SafeErrorCode::ContractViolation,
+    );
     assert_eq!(
         fs::read(preview_path(&temp.path, unknown_digest)).unwrap(),
         unknown_bytes,
@@ -1717,7 +1784,13 @@ fn preview_corruption_version_symlink_half_write_and_restart_claim_reject() {
     assert_refused_preview(task.load(d, now(NOW)), SafeErrorCode::SettingCorrupt);
     assert_refused_preview(
         claim_task
-            .claim(&claim_record, BridgeWriteStep::Burn, d, Revision::INITIAL, now(NOW))
+            .claim(
+                &claim_record,
+                BridgeWriteStep::Burn,
+                d,
+                Revision::INITIAL,
+                now(NOW),
+            )
             .process_result(),
         SafeErrorCode::SettingCorrupt,
     );
@@ -1784,7 +1857,13 @@ fn preview_corruption_version_symlink_half_write_and_restart_claim_reject() {
     let reopened_claim = ClaimStepPreviewTask::new(&reopened);
     assert_not_completed_preview(
         reopened_claim
-            .claim(&claim_record, BridgeWriteStep::Burn, d, Revision(1), now(NOW + 100))
+            .claim(
+                &claim_record,
+                BridgeWriteStep::Burn,
+                d,
+                Revision(1),
+                now(NOW + 100),
+            )
             .process_result(),
     );
     assert_refused_preview(
@@ -1919,7 +1998,13 @@ fn preview_two_processes_racing_to_claim_have_exactly_one_winner() {
     assert!(matches!(stored.state(), BridgePreviewState::Claimed { .. }));
     assert_not_completed_preview(
         ClaimStepPreviewTask::new(&reopened)
-            .claim(&claim_record, BridgeWriteStep::Burn, d, Revision(1), now(NOW + 100))
+            .claim(
+                &claim_record,
+                BridgeWriteStep::Burn,
+                d,
+                Revision(1),
+                now(NOW + 100),
+            )
             .process_result(),
     );
 }
@@ -2012,7 +2097,11 @@ fn bridge_tasks_connect_only_by_checked_transfer_id_and_step_digest() {
     ));
     assert_eq!(fs::read(record_path(&temp.path, id)).unwrap(), record_bytes);
     assert_eq!(
-        record_task.load(&transfer_id(id), now(NOW), LegacyCleanupPermission::Permitted),
+        record_task.load(
+            &transfer_id(id),
+            now(NOW),
+            LegacyCleanupPermission::Permitted
+        ),
         ProcessResult::Completed((Revision(1), record))
     );
     assert_ne!(
@@ -2034,7 +2123,11 @@ fn bridge_tasks_connect_only_by_checked_transfer_id_and_step_digest() {
     assert_not_completed_preview(preview_task.create(&wrong_transfer, Revision(1), now(NOW + 100)));
     // Missing record for a different id stays unavailable, never guessed.
     assert!(matches!(
-        record_task.load(&transfer_id("transfer-missing"), now(NOW), LegacyCleanupPermission::Permitted),
+        record_task.load(
+            &transfer_id("transfer-missing"),
+            now(NOW),
+            LegacyCleanupPermission::Permitted
+        ),
         ProcessResult::Unavailable(_)
     ));
 }
@@ -2879,7 +2972,10 @@ fn preview_supersede_is_immutable_history_transition_only() {
     ));
     // Content, digest, facts, expiry and identity are unchanged.
     assert_eq!(superseded.digest(), available.digest());
-    assert_eq!(superseded.canonical_payload(), available.canonical_payload());
+    assert_eq!(
+        superseded.canonical_payload(),
+        available.canonical_payload()
+    );
     assert_eq!(superseded.issued_at(), available.issued_at());
     assert_eq!(superseded.expires_at(), available.expires_at());
     assert_eq!(superseded.nonce(), available.nonce());
@@ -2894,7 +2990,13 @@ fn preview_supersede_is_immutable_history_transition_only() {
     let claim_record = record_for_preview(&available);
     assert_not_completed_preview(
         ClaimStepPreviewTask::new(&store)
-            .claim(&claim_record, BridgeWriteStep::Burn, d, Revision(1), now(NOW + 200))
+            .claim(
+                &claim_record,
+                BridgeWriteStep::Burn,
+                d,
+                Revision(1),
+                now(NOW + 200),
+            )
             .process_result(),
     );
     assert_not_completed_preview(CloseStepPreviewTask::new(&store).close(
@@ -2933,11 +3035,11 @@ fn legacy_record_load_migrates_signed_transaction_fact_and_preserves_revision_an
     // Loading the legacy record returns a sanitized record, preserves the
     // stored revision and all non-legacy fields/facts, and atomically cleans
     // the persisted JSON at the same revision.
-    let (revision, loaded) =
-        match task.load(&id, now(NOW + 10), LegacyCleanupPermission::Permitted) {
-            ProcessResult::Completed(value) => value,
-            other => panic!("legacy record load failed: {other:?}"),
-        };
+    let (revision, loaded) = match task.load(&id, now(NOW + 10), LegacyCleanupPermission::Permitted)
+    {
+        ProcessResult::Completed(value) => value,
+        other => panic!("legacy record load failed: {other:?}"),
+    };
     assert_eq!(revision, Revision(1));
     assert_eq!(loaded, clean);
     assert_eq!(loaded.last_known(), clean.last_known());
@@ -2969,10 +3071,11 @@ fn legacy_record_load_migrates_signed_transaction_fact_and_preserves_revision_an
     assert_eq!(mode(&path), 0o600);
 
     // Reload is stable and the preserved revision still drives normal CAS.
-    let (again_revision, again) = match task.load(&id, now(NOW + 20), LegacyCleanupPermission::Permitted) {
-        ProcessResult::Completed(value) => value,
-        other => panic!("migrated record reload failed: {other:?}"),
-    };
+    let (again_revision, again) =
+        match task.load(&id, now(NOW + 20), LegacyCleanupPermission::Permitted) {
+            ProcessResult::Completed(value) => value,
+            other => panic!("migrated record reload failed: {other:?}"),
+        };
     assert_eq!(again_revision, Revision(1));
     assert_eq!(again, clean);
     let mut extra = clean.last_known().to_vec();
@@ -3005,11 +3108,8 @@ fn legacy_record_load_migrates_signed_transaction_fact_and_preserves_revision_an
     let find_path = record_path(&temp.path, find_id.as_str());
     let find_tx = find_record.burn().tx().cloned().unwrap();
     let find_before = fs::read(&find_path).unwrap();
-    match task.find_by_source_transaction(
-        &find_tx,
-        now(NOW + 10),
-        LegacyCleanupPermission::Denied,
-    ) {
+    match task.find_by_source_transaction(&find_tx, now(NOW + 10), LegacyCleanupPermission::Denied)
+    {
         ProcessResult::Completed(Some((revision, record))) => {
             assert_eq!(revision, Revision(1));
             assert_eq!(record, find_record);
@@ -3136,7 +3236,10 @@ fn record_step_progress_is_the_single_typed_store_progress_cas() {
         recorded.terminal_state(),
         record_step_progress_flow::State::Recorded
     );
-    assert_eq!(recorded.process_result(), ProcessResult::Completed(updated.clone()));
+    assert_eq!(
+        recorded.process_result(),
+        ProcessResult::Completed(updated.clone())
+    );
     assert_eq!(
         record_task.load(&id, now(NOW + 10), LegacyCleanupPermission::Permitted),
         ProcessResult::Completed((Revision(2), updated.clone()))

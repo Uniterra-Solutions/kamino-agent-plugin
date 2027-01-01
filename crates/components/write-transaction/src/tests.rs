@@ -7,12 +7,11 @@ use uniclaviger_data::shapes::{
 use uniclaviger_data::write::*;
 use uniclaviger_kernel::validate_machine;
 
-use crate::write_task::historical::historical_write_execution_flow as write_execution_flow;
 use crate::intent::historical_write_intent_flow as write_intent_flow;
+use crate::write_task::historical::historical_write_execution_flow as write_execution_flow;
 use crate::write_task::historical::{
     HistoricalConfirmationEvent as ConfirmationEvent,
-    HistoricalConfirmationInput as ConfirmationTask,
-    HistoricalExecutionEvent as ExecutionEvent,
+    HistoricalConfirmationInput as ConfirmationTask, HistoricalExecutionEvent as ExecutionEvent,
     HistoricalExecutionInput as ExecutionTask,
 };
 
@@ -708,7 +707,9 @@ fn bounded_exhaustive_sequences_keep_declared_states_and_terminal_lock() {
         }
     }
 
-    use crate::write_task::historical::historical_write_execution_flow::{Event as ExecEvent, State as ExecState};
+    use crate::write_task::historical::historical_write_execution_flow::{
+        Event as ExecEvent, State as ExecState,
+    };
     let mut total = 0;
     for event_a in ExecEvent::ALL {
         let first = ExecState::Ready.step(*event_a).unwrap();

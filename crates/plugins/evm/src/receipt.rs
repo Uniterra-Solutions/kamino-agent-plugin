@@ -172,7 +172,6 @@ fn parse_receipt(value: &Value) -> Result<EvmReceipt, EvmError> {
     })
 }
 
-
 machine! {
     /// ParseReceipt operation: strictly validate one `eth_getTransactionReceipt`
     /// result object (canonical hash, explicit status, gas used and complete

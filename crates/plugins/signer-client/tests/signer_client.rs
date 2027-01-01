@@ -649,13 +649,11 @@ fn prepare_request_operation_binds_v1_request_and_validation() {
     let fixture = protocol_fixture();
     let identity: SignerIdentity =
         serde_json::from_value(fixture["v1"]["identity"].clone()).unwrap();
-    let encoded = match EncodeReplyTask::new().encode_reply(
-        &SignReply::Identity(identity.clone()),
-        65_536,
-    ) {
-        EncodeReplyOutcome::Frame(frame) => frame,
-        other => panic!("identity reply must encode: {other:?}"),
-    };
+    let encoded =
+        match EncodeReplyTask::new().encode_reply(&SignReply::Identity(identity.clone()), 65_536) {
+            EncodeReplyOutcome::Frame(frame) => frame,
+            other => panic!("identity reply must encode: {other:?}"),
+        };
     assert_eq!(encoded.version(), 1);
     assert_eq!(encoded.kind(), 1);
     assert_eq!(
@@ -703,10 +701,7 @@ fn prepare_request_operation_binds_v1_request_and_validation() {
         ValidateReplyOutcome::Matched(SignReply::Error(WriteErrorCode::SignerLocked))
     );
     assert_eq!(
-        EncodeReplyTask::new().encode_reply(
-            &SignReply::Error(WriteErrorCode::SignerLocked),
-            3,
-        ),
+        EncodeReplyTask::new().encode_reply(&SignReply::Error(WriteErrorCode::SignerLocked), 3,),
         EncodeReplyOutcome::BadFrame(WriteErrorCode::ContractViolation)
     );
     let public_key = SignerPublicKey::from_bytes([9u8; 32]);
@@ -769,12 +764,7 @@ fn prepare_request_operation_binds_v1_request_and_validation() {
         ValidateReplyOutcome::BindingMismatch(WriteErrorCode::ContractViolation)
     );
     assert_eq!(
-        ValidateReplyTask::new().validate_reply(
-            1,
-            3,
-            b"not-json",
-            &signed_expectation,
-        ),
+        ValidateReplyTask::new().validate_reply(1, 3, b"not-json", &signed_expectation,),
         ValidateReplyOutcome::BadFrame(WriteErrorCode::ContractViolation)
     );
 }

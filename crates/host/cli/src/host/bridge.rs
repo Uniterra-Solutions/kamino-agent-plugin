@@ -20,10 +20,10 @@ use uniclaviger_data::bridge::*;
 use uniclaviger_data::contracts::{OutputMode, ProcessResult};
 use uniclaviger_data::shapes::{SafeError, Timestamp};
 use uniclaviger_data::signer::{
-    SignMessageRequestV2, SignedMessageV2,
-    SignerAllocateEventAccountRequest, SignerEventAccountAllocation, SignerEventAccountRetirement,
-    SignerEventAccountSignature, SignerKeySlot, SignerRetireEventAccountRequest,
-    SignerSignEventAccountRequest, SignerSlotIdentity,
+    SignMessageRequestV2, SignedMessageV2, SignerAllocateEventAccountRequest,
+    SignerEventAccountAllocation, SignerEventAccountRetirement, SignerEventAccountSignature,
+    SignerKeySlot, SignerRetireEventAccountRequest, SignerSignEventAccountRequest,
+    SignerSlotIdentity,
 };
 use uniclaviger_evm::{
     EstimateGasOutcome, EvmError, EvmErrorDetail, EvmOutcome, EvmResultClass, ReadAllowanceOutcome,
@@ -428,7 +428,10 @@ evm_outcome_info_impl!(ReadFeeQuoteOutcome, uniclaviger_evm::EvmFeeQuote);
 evm_outcome_info_impl!(EstimateGasOutcome, u64);
 evm_outcome_info_impl!(ReadAllowanceOutcome, uniclaviger_evm::AllowanceObservation);
 evm_outcome_info_impl!(ReadReceiptOutcome, uniclaviger_evm::EvmReceipt);
-evm_outcome_info_impl!(SubmitRawOutcome, uniclaviger_data::bridge::EvmTransactionHash);
+evm_outcome_info_impl!(
+    SubmitRawOutcome,
+    uniclaviger_data::bridge::EvmTransactionHash
+);
 
 pub(crate) fn retry_evm_outcome(result_class: EvmResultClass) -> HostEvmRetry {
     match result_class {
@@ -613,8 +616,8 @@ pub(crate) fn submit_raw_task<'a>(
     deps: &'a BridgeDependencies<'_>,
     chain: BridgeChain,
 ) -> Result<SubmitRawTask<'a>, BridgeError> {
-    let profile =
-        uniclaviger_evm::EvmProfile::select(chain).map_err(|error| evm_error(error, BridgeStage::Resolve))?;
+    let profile = uniclaviger_evm::EvmProfile::select(chain)
+        .map_err(|error| evm_error(error, BridgeStage::Resolve))?;
     let endpoint = deps.endpoints.evm(chain)?.clone();
     let transport: &'a dyn uniclaviger_evm::EvmRpcTransport = match chain {
         BridgeChain::EthereumMainnet => deps.ethereum_transport,
@@ -778,8 +781,7 @@ pub(crate) fn query_iris_attestation_with_wait(
                 transaction_hash: request.transaction_hash.clone(),
                 expected_message_id: None,
             };
-            let candidate =
-                iris_read_attestation(deps, &fallback, effective_now, observed_block);
+            let candidate = iris_read_attestation(deps, &fallback, effective_now, observed_block);
             if accept_fallback(&candidate) {
                 if candidate.result_class != IrisAttestationResultClass::Pending {
                     rebound_message_id = candidate.message_id;

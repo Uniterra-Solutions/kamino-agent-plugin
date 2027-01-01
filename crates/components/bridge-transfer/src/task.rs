@@ -22,7 +22,9 @@ use crate::digest::{
 use crate::policy::{
     BridgeExecutionAuthority, BridgeRequestMode, bridge_error, contract_violation,
 };
-use crate::status::{SelectMessageInput, SelectMessageOutcome, SelectMessageTask, effective_message_id};
+use crate::status::{
+    SelectMessageInput, SelectMessageOutcome, SelectMessageTask, effective_message_id,
+};
 
 uniclaviger_kernel::machine! {
     /// Simulate-only bridge step flow. It declares no signer, claim, freeze,

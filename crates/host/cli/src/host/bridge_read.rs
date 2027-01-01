@@ -49,8 +49,8 @@ use uniclaviger_store::{
 };
 use uniclaviger_terminal::{BridgeCommandInput, BridgeTransferLookup, ParsedBridgeCommand};
 use uniclaviger_tx_submit::{
-    Commitment, QuoteRentOutcome, QuoteRentRequest, QuoteRentTask, SendOutcome,
-    SignatureStatus, SignatureStatuses, TxSubmitConfig, TxSubmitTask,
+    Commitment, QuoteRentOutcome, QuoteRentRequest, QuoteRentTask, SendOutcome, SignatureStatus,
+    SignatureStatuses, TxSubmitConfig, TxSubmitTask,
 };
 
 use super::{
@@ -208,7 +208,6 @@ pub(crate) fn read_evm_transaction_nonce(
 ) -> uniclaviger_evm::ReadNonceOutcome {
     retry_evm(deps, || task.run(owner))
 }
-
 
 pub(crate) fn read_solana_account(
     deps: &BridgeDependencies<'_>,
@@ -922,11 +921,7 @@ pub(crate) fn persist_record(
     record: BridgeTransferRecord,
     now: Timestamp,
 ) -> Result<(Revision, BridgeTransferRecord), BridgeError> {
-    match RecordStepProgressTask::new(&deps.store).record(
-        record.clone(),
-        expected_revision,
-        now,
-    ) {
+    match RecordStepProgressTask::new(&deps.store).record(record.clone(), expected_revision, now) {
         RecordStepProgressOutcome::Recorded(stored) => Ok((expected_revision.next(), stored)),
         RecordStepProgressOutcome::RevisionConflict(_)
         | RecordStepProgressOutcome::IllegalTransition(_) => Err(bridge_error(
@@ -1405,12 +1400,8 @@ fn select_persisted_message(
     requested: MessageId,
     now: Timestamp,
 ) -> Option<(Revision, BridgeTransferRecord)> {
-    let ProcessResult::Completed(Some((revision, persisted))) =
-        BridgeRecordTask::new(&deps.store).find_by_source_transaction(
-            transaction,
-            now,
-            legacy_record_cleanup_permission(),
-        )
+    let ProcessResult::Completed(Some((revision, persisted))) = BridgeRecordTask::new(&deps.store)
+        .find_by_source_transaction(transaction, now, legacy_record_cleanup_permission())
     else {
         return None;
     };
@@ -1706,12 +1697,8 @@ fn resolve_lookup(
 ) -> Result<(Option<Revision>, BridgeTransferRecord), BridgeError> {
     match lookup {
         BridgeTransferLookup::TransferId { transfer_id } => {
-            let (revision, record) = load_record_by_id(
-                deps,
-                transfer_id,
-                now,
-                legacy_record_cleanup_permission(),
-            )?;
+            let (revision, record) =
+                load_record_by_id(deps, transfer_id, now, legacy_record_cleanup_permission())?;
             Ok((Some(revision), record))
         }
         BridgeTransferLookup::SourceTransaction {
@@ -1742,12 +1729,11 @@ fn resolve_lookup(
                         }
                         Some(_) if complete => {
                             if let ProcessResult::Completed(Some((revision, record))) =
-                                BridgeRecordTask::new(&deps.store)
-                                    .find_by_source_transaction(
-                                        transaction,
-                                        now,
-                                        legacy_record_cleanup_permission(),
-                                    )
+                                BridgeRecordTask::new(&deps.store).find_by_source_transaction(
+                                    transaction,
+                                    now,
+                                    legacy_record_cleanup_permission(),
+                                )
                             {
                                 return Ok((Some(revision), record));
                             }
@@ -1760,12 +1746,11 @@ fn resolve_lookup(
                         }
                         _ => {
                             if let ProcessResult::Completed(Some((revision, record))) =
-                                BridgeRecordTask::new(&deps.store)
-                                    .find_by_source_transaction(
-                                        transaction,
-                                        now,
-                                        legacy_record_cleanup_permission(),
-                                    )
+                                BridgeRecordTask::new(&deps.store).find_by_source_transaction(
+                                    transaction,
+                                    now,
+                                    legacy_record_cleanup_permission(),
+                                )
                             {
                                 return Ok((Some(revision), record));
                             }
@@ -1775,12 +1760,11 @@ fn resolve_lookup(
                     let candidates = evm_message_candidates(profile, &receipt);
                     if candidates.is_empty() {
                         if let ProcessResult::Completed(Some((revision, record))) =
-                            BridgeRecordTask::new(&deps.store)
-                                .find_by_source_transaction(
-                                    transaction,
-                                    now,
-                                    legacy_record_cleanup_permission(),
-                                )
+                            BridgeRecordTask::new(&deps.store).find_by_source_transaction(
+                                transaction,
+                                now,
+                                legacy_record_cleanup_permission(),
+                            )
                         {
                             return Ok((Some(revision), record));
                         }
@@ -1883,14 +1867,12 @@ fn resolve_lookup(
                 ));
             }
             if let Some(record) = source_facts_from_observed(deps, route, &observed, transaction) {
-                if let Ok((revision, persisted)) =
-                    load_record_by_id(
-                        deps,
-                        record.transfer_id(),
-                        now,
-                        legacy_record_cleanup_permission(),
-                    )
-                {
+                if let Ok((revision, persisted)) = load_record_by_id(
+                    deps,
+                    record.transfer_id(),
+                    now,
+                    legacy_record_cleanup_permission(),
+                ) {
                     return Ok((Some(revision), persisted));
                 }
                 return Ok((None, record));
@@ -2056,10 +2038,11 @@ fn read_status_report(
     }
     let mut current_revision = revision;
     let resolved_record = resolve_record_evidence(&record);
-    let expected_source_facts = record
-        .verified()
-        .cloned()
-        .or_else(|| resolved_record.as_ref().map(|resolved| resolved.verified.clone()));
+    let expected_source_facts = record.verified().cloned().or_else(|| {
+        resolved_record
+            .as_ref()
+            .map(|resolved| resolved.verified.clone())
+    });
     let (source_step, source_tx) = resolved_record
         .as_ref()
         .map(|resolved| (resolved.source_step, resolved.source_tx.clone()))
@@ -2150,11 +2133,8 @@ fn read_status_report(
         );
     }
     if let Some(transaction) = resolution.destination_query.clone() {
-        let destination_state = observe_destination_tx(
-            deps,
-            record.route().destination(),
-            &transaction,
-        );
+        let destination_state =
+            observe_destination_tx(deps, record.route().destination(), &transaction);
         let outcome = InspectTransferTask::new().run(InspectTransferInput::Inspect {
             record: &record,
             source: observed_source.as_ref(),
@@ -2186,7 +2166,9 @@ fn read_status_report(
             return Err(error.clone());
         }
         resolution.next_step = answer.next_step();
-        resolution.warnings.extend(answer.warnings().iter().cloned());
+        resolution
+            .warnings
+            .extend(answer.warnings().iter().cloned());
         if resolution.error.is_none() {
             if answer.action() == BridgeResumeAction::Complete {
                 resolution.step_result = BridgeStepResult::Completed;
@@ -2272,7 +2254,9 @@ fn observe_destination_tx(
                 }
                 Some(_) => SourceEvidenceState::Failed,
                 None => match outcome.error {
-                    Some(uniclaviger_evm::EvmError::ReceiptNotFound) => SourceEvidenceState::Pending,
+                    Some(uniclaviger_evm::EvmError::ReceiptNotFound) => {
+                        SourceEvidenceState::Pending
+                    }
                     Some(uniclaviger_evm::EvmError::RateLimited)
                     | Some(uniclaviger_evm::EvmError::TimedOut)
                     | Some(uniclaviger_evm::EvmError::ConnectionFailed)

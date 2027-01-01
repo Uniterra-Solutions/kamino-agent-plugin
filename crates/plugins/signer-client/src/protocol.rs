@@ -26,11 +26,11 @@ use uniclaviger_data::shapes::{Network, RequestId, SafeError, SafeErrorCode};
 use uniclaviger_data::signer::{
     MAX_SIGNER_V2_MESSAGE_BYTES, SIGNER_PROTOCOL_VERSION, SIGNER_PROTOCOL_VERSION_V2,
     SignMessageRequest, SignMessageRequestV2, SignatureScheme, SignedMessage,
-    SignerAllocateEventAccountRequest, SignerCapability, SignerChain,
-    SignerEventAccountAllocation, SignerEventAccountHandle, SignerEventAccountRetirement,
-    SignerGetIdentityRequestV2, SignerIdentity, SignerKeySlot,
-    SignerProtocolError, SignerRequestV2, SignerResponseV2, SignerRetireEventAccountRequest,
-    SignerSignEventAccountRequest, SignerSlotIdentity, SignerSlotPublicIdentity,
+    SignerAllocateEventAccountRequest, SignerCapability, SignerChain, SignerEventAccountAllocation,
+    SignerEventAccountHandle, SignerEventAccountRetirement, SignerGetIdentityRequestV2,
+    SignerIdentity, SignerKeySlot, SignerProtocolError, SignerRequestV2, SignerResponseV2,
+    SignerRetireEventAccountRequest, SignerSignEventAccountRequest, SignerSlotIdentity,
+    SignerSlotPublicIdentity,
 };
 use uniclaviger_data::write::{
     MAX_TRANSACTION_BYTES, MessageDigest, SignatureBytes, SignerPublicKey, WriteErrorCode,
@@ -294,14 +294,13 @@ impl PrepareRequestTask {
                 request_id,
                 message_bytes,
                 context,
-            } => match build_v1_request(request_id, &message_bytes, &context)
-                .and_then(|request| {
-                    let body = encode_sign_request_wire(&request)?;
-                    Ok(BoundRequest {
-                        request,
-                        frame: Frame::new(FRAME_VERSION, KIND_SIGN_MESSAGE, body),
-                    })
-                }) {
+            } => match build_v1_request(request_id, &message_bytes, &context).and_then(|request| {
+                let body = encode_sign_request_wire(&request)?;
+                Ok(BoundRequest {
+                    request,
+                    frame: Frame::new(FRAME_VERSION, KIND_SIGN_MESSAGE, body),
+                })
+            }) {
                 Ok(bound) => PrepareRequestOutcome::BoundRequest(bound),
                 Err(code) => PrepareRequestOutcome::Rejected(code),
             },
@@ -908,21 +907,19 @@ fn decode_request_v2_wire(
             SignerGetIdentityRequestV2::new(wire.protocol_version, wire.slot, wire.capability)
                 .map(SignerRequestV2::GetIdentity)
         }
-        (KIND_SIGN_MESSAGE, SignerRequestV2Wire::SignMessage(wire)) => {
-            SignMessageRequestV2::new(
-                wire.protocol_version,
-                wire.request_id,
-                wire.message_bytes,
-                wire.message_digest,
-                wire.chain,
-                wire.slot,
-                wire.scheme,
-                wire.capability,
-                wire.expected_public_identity,
-                wire.context,
-            )
-            .map(SignerRequestV2::SignMessage)
-        }
+        (KIND_SIGN_MESSAGE, SignerRequestV2Wire::SignMessage(wire)) => SignMessageRequestV2::new(
+            wire.protocol_version,
+            wire.request_id,
+            wire.message_bytes,
+            wire.message_digest,
+            wire.chain,
+            wire.slot,
+            wire.scheme,
+            wire.capability,
+            wire.expected_public_identity,
+            wire.context,
+        )
+        .map(SignerRequestV2::SignMessage),
         (KIND_ALLOCATE_EVENT_ACCOUNT, SignerRequestV2Wire::AllocateEventAccount(wire)) => {
             SignerAllocateEventAccountRequest::new(
                 wire.protocol_version,
@@ -1189,12 +1186,7 @@ impl DecodeRequestV2Task {
         Self
     }
 
-    pub fn decode_request(
-        &self,
-        version: u16,
-        kind: u8,
-        body: &[u8],
-    ) -> DecodeRequestV2Outcome {
+    pub fn decode_request(&self, version: u16, kind: u8, body: &[u8]) -> DecodeRequestV2Outcome {
         use decode_request_v2_flow::{Event, State};
         let (outcome, parsed) = if version != FRAME_VERSION_V2 {
             (DecodeRequestV2Outcome::BadVersion, false)

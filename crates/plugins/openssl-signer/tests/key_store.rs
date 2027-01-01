@@ -34,7 +34,9 @@ fn inspect_snapshot(path: &Path) -> Result<KeyFileSnapshot, WriteErrorCode> {
     InspectKeyTask::new().inspect(path).into_result()
 }
 
-fn probe(input: ProbeInput) -> Result<uniclaviger_openssl_signer::OpenSslCapabilities, WriteErrorCode> {
+fn probe(
+    input: ProbeInput,
+) -> Result<uniclaviger_openssl_signer::OpenSslCapabilities, WriteErrorCode> {
     ProbeTask::new().probe(input).into_result()
 }
 
@@ -116,7 +118,10 @@ fn correct_passphrase_unlocks_signs_and_zeroizes_passphrase() {
     assert_eq!(unlocked.snapshot(), &inspect_snapshot(&path).unwrap());
 
     let message = b"unsigned solana message bytes";
-    let signature = SignMessageTask::new().sign(&unlocked, message).into_result().unwrap();
+    let signature = SignMessageTask::new()
+        .sign(&unlocked, message)
+        .into_result()
+        .unwrap();
     assert_eq!(signature.bytes().len(), 64);
     verify_message(&key.public_key, message, &signature).unwrap();
     assert_eq!(

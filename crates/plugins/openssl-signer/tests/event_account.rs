@@ -32,8 +32,7 @@ fn ephemeral_event_key_generation_is_unique_memory_only_and_signs_exact_bytes() 
         Some(generate_event_key_flow::State::Generating)
     );
     assert_eq!(
-        generate_event_key_flow::State::Generating
-            .step(generate_event_key_flow::Event::Generated),
+        generate_event_key_flow::State::Generating.step(generate_event_key_flow::Event::Generated),
         Some(generate_event_key_flow::State::Generated)
     );
     assert_eq!(
@@ -42,8 +41,7 @@ fn ephemeral_event_key_generation_is_unique_memory_only_and_signs_exact_bytes() 
         Some(generate_event_key_flow::State::Unavailable)
     );
     assert_eq!(
-        generate_event_key_flow::State::Requested
-            .step(generate_event_key_flow::Event::Generated),
+        generate_event_key_flow::State::Requested.step(generate_event_key_flow::Event::Generated),
         None
     );
     assert_eq!(

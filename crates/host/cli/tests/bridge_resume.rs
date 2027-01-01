@@ -41,8 +41,7 @@ fn insert_confirmed_record(
     recipient_wallet: &WalletAddress,
     now: Timestamp,
 ) -> BridgeTransferId {
-    let route =
-        BridgeRoute::new(BridgeChain::EthereumMainnet, BridgeChain::SolanaMainnetBeta);
+    let route = BridgeRoute::new(BridgeChain::EthereumMainnet, BridgeChain::SolanaMainnetBeta);
     let payer = ChainAccountAddress::evm(
         BridgeChain::EthereumMainnet,
         EvmAddress::parse("0x1111111111111111111111111111111111111111").unwrap(),
@@ -386,9 +385,11 @@ fn status_resume_after_preview_expiry_keep_record_pointer_and_never_resimulate()
     let old_digest = sim["confirmationDigest"].as_str().unwrap().to_string();
     let now = h.clock.now();
     let old_pointer = {
-        let (_, record) = match BridgeRecordTask::new(&h.root.store())
-            .load(&BridgeTransferId::parse(&transfer_id).unwrap(), now, LegacyCleanupPermission::Permitted)
-        {
+        let (_, record) = match BridgeRecordTask::new(&h.root.store()).load(
+            &BridgeTransferId::parse(&transfer_id).unwrap(),
+            now,
+            LegacyCleanupPermission::Permitted,
+        ) {
             uniclaviger_data::contracts::ProcessResult::Completed(value) => value,
             other => panic!("record load failed: {other:?}"),
         };
@@ -439,9 +440,11 @@ fn status_resume_after_preview_expiry_keep_record_pointer_and_never_resimulate()
     assert_eq!(h.evm.count_method("eth_sendRawTransaction"), 0);
     assert_eq!(count_previews(&previews_dir), previews_before);
     let later = h.clock.now();
-    let (_, record_after) = match BridgeRecordTask::new(&h.root.store())
-        .load(&BridgeTransferId::parse(&transfer_id).unwrap(), later, LegacyCleanupPermission::Permitted)
-    {
+    let (_, record_after) = match BridgeRecordTask::new(&h.root.store()).load(
+        &BridgeTransferId::parse(&transfer_id).unwrap(),
+        later,
+        LegacyCleanupPermission::Permitted,
+    ) {
         uniclaviger_data::contracts::ProcessResult::Completed(value) => value,
         other => panic!("record load failed: {other:?}"),
     };

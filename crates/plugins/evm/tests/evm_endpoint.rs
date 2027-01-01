@@ -175,14 +175,11 @@ fn task_rejects_endpoint_resolved_for_the_other_network() {
         EvmProfile::arbitrum_one().public_rpc_default(),
     )
     .unwrap();
-    let error = match VerifyNetworkTask::new(
-        &transport,
-        EvmProfile::ethereum_mainnet(),
-        arb_endpoint,
-    ) {
-        Ok(_) => panic!("cross-profile endpoint must be rejected"),
-        Err(error) => error,
-    };
+    let error =
+        match VerifyNetworkTask::new(&transport, EvmProfile::ethereum_mainnet(), arb_endpoint) {
+            Ok(_) => panic!("cross-profile endpoint must be rejected"),
+            Err(error) => error,
+        };
     assert_eq!(error, EvmError::EndpointProfileMismatch);
     assert!(transport.requests().is_empty());
 
@@ -191,8 +188,7 @@ fn task_rejects_endpoint_resolved_for_the_other_network() {
         EvmProfile::ethereum_mainnet().public_rpc_default(),
     )
     .unwrap();
-    let error = match VerifyNetworkTask::new(&transport, EvmProfile::arbitrum_one(), eth_endpoint)
-    {
+    let error = match VerifyNetworkTask::new(&transport, EvmProfile::arbitrum_one(), eth_endpoint) {
         Ok(_) => panic!("cross-profile endpoint must be rejected"),
         Err(error) => error,
     };
@@ -237,10 +233,7 @@ fn wrong_rpc_network_is_rejected_and_preserves_network_and_progress() {
     )
     .unwrap();
     let outcome = task.run();
-    assert_eq!(
-        outcome.terminal,
-        verify_network_flow::State::WrongNetwork
-    );
+    assert_eq!(outcome.terminal, verify_network_flow::State::WrongNetwork);
     assert_eq!(outcome.result_class, EvmResultClass::WrongNetwork);
     assert_eq!(outcome.error, Some(EvmError::WrongNetwork));
     assert_eq!(outcome.result, None);
@@ -258,12 +251,8 @@ fn rate_limit_server_error_malformed_and_timeout_preserve_network_and_progress()
     .unwrap();
 
     let transport = FakeTransport::status(429);
-    let task = VerifyNetworkTask::new(
-        &transport,
-        EvmProfile::ethereum_mainnet(),
-        endpoint.clone(),
-    )
-    .unwrap();
+    let task = VerifyNetworkTask::new(&transport, EvmProfile::ethereum_mainnet(), endpoint.clone())
+        .unwrap();
     let outcome = task.run();
     assert_eq!(outcome.result_class, EvmResultClass::RateLimited);
     assert_eq!(outcome.error, Some(EvmError::RateLimited));
@@ -272,12 +261,8 @@ fn rate_limit_server_error_malformed_and_timeout_preserve_network_and_progress()
     assert_eq!(transport.requests().len(), 1);
 
     let transport = FakeTransport::status(503);
-    let task = VerifyNetworkTask::new(
-        &transport,
-        EvmProfile::ethereum_mainnet(),
-        endpoint.clone(),
-    )
-    .unwrap();
+    let task = VerifyNetworkTask::new(&transport, EvmProfile::ethereum_mainnet(), endpoint.clone())
+        .unwrap();
     let outcome = task.run();
     assert_eq!(outcome.result_class, EvmResultClass::ServerError);
     assert_eq!(outcome.error, Some(EvmError::ServerError));
@@ -288,12 +273,8 @@ fn rate_limit_server_error_malformed_and_timeout_preserve_network_and_progress()
         status: 200,
         body: "not json".to_string(),
     }));
-    let task = VerifyNetworkTask::new(
-        &transport,
-        EvmProfile::ethereum_mainnet(),
-        endpoint.clone(),
-    )
-    .unwrap();
+    let task = VerifyNetworkTask::new(&transport, EvmProfile::ethereum_mainnet(), endpoint.clone())
+        .unwrap();
     let outcome = task.run();
     assert_eq!(outcome.result_class, EvmResultClass::MalformedResponse);
     assert_eq!(outcome.error, Some(EvmError::MalformedResponse));
@@ -309,12 +290,8 @@ fn rate_limit_server_error_malformed_and_timeout_preserve_network_and_progress()
         })
         .to_string(),
     }));
-    let task = VerifyNetworkTask::new(
-        &transport,
-        EvmProfile::ethereum_mainnet(),
-        endpoint.clone(),
-    )
-    .unwrap();
+    let task = VerifyNetworkTask::new(&transport, EvmProfile::ethereum_mainnet(), endpoint.clone())
+        .unwrap();
     let outcome = task.run();
     assert_eq!(outcome.result_class, EvmResultClass::JsonRpcError);
     assert_eq!(outcome.error, Some(EvmError::JsonRpcError { code: -32005 }));
@@ -349,12 +326,8 @@ fn invalid_jsonrpc_envelope_and_http_rejection_are_fixed_errors() {
         status: 200,
         body: serde_json::json!({"jsonrpc": "2.0", "id": 2, "result": "0x1"}).to_string(),
     }));
-    let task = VerifyNetworkTask::new(
-        &transport,
-        EvmProfile::ethereum_mainnet(),
-        endpoint.clone(),
-    )
-    .unwrap();
+    let task = VerifyNetworkTask::new(&transport, EvmProfile::ethereum_mainnet(), endpoint.clone())
+        .unwrap();
     let outcome = task.run();
     assert_eq!(outcome.result_class, EvmResultClass::MalformedResponse);
     assert_eq!(outcome.error, Some(EvmError::MalformedResponse));
@@ -362,12 +335,8 @@ fn invalid_jsonrpc_envelope_and_http_rejection_are_fixed_errors() {
     assert_eq!(outcome.progress, EvmProgress::ResponseReceived);
 
     let transport = FakeTransport::status(403);
-    let task = VerifyNetworkTask::new(
-        &transport,
-        EvmProfile::ethereum_mainnet(),
-        endpoint.clone(),
-    )
-    .unwrap();
+    let task = VerifyNetworkTask::new(&transport, EvmProfile::ethereum_mainnet(), endpoint.clone())
+        .unwrap();
     let outcome = task.run();
     assert_eq!(outcome.result_class, EvmResultClass::HttpRejected);
     assert_eq!(outcome.error, Some(EvmError::HttpRejected { status: 403 }));

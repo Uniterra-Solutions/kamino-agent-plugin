@@ -337,8 +337,8 @@ After updating any unit, run the skill script (uv + tree-sitter) with `--diff` o
 │   │   │   └── Cargo.toml
 │   │   └── write-transaction/
 │   │       ├── src/
+│   │       │   ├── authorization.rs
 │   │       │   ├── digest.rs
-│   │       │   ├── execute.rs
 │   │       │   ├── intent.rs
 │   │       │   ├── lib.rs
 │   │       │   ├── position_digest.rs

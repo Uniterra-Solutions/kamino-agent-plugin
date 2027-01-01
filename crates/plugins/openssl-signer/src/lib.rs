@@ -95,8 +95,8 @@ pub use task::{
     DestroyKeyInput, DestroyKeyOutcome, DestroyKeyTask, GenerateEventKeyOutcome,
     GenerateEventKeyTask, GenerateHandleOutcome, GenerateHandleTask, HardenOutcome, HardenTask,
     InspectKeyOutcome, InspectKeyTask, MIN_OPENSSL_NUMBER, OpenSslCapabilities, ProbeInput,
-    ProbeOutcome, ProbeTask, SignDigestOutcome, SignDigestTask, SignEventOutcome,
-    SignEventTask, SignMessageOutcome, SignMessageTask, UnlockPrimaryOutcome, UnlockPrimaryTask,
+    ProbeOutcome, ProbeTask, SignDigestOutcome, SignDigestTask, SignEventOutcome, SignEventTask,
+    SignMessageOutcome, SignMessageTask, UnlockPrimaryOutcome, UnlockPrimaryTask,
     UnlockSecondaryOutcome, UnlockSecondaryTask, destroy_key_flow, generate_event_key_flow,
     generate_handle_flow, harden_flow, inspect_key_flow, probe_flow, sign_digest_flow,
     sign_event_flow, sign_message_flow, unlock_primary_flow, unlock_secondary_flow,
@@ -129,4 +129,3 @@ pub fn verify_evm_digest(
 ) -> Result<(), WriteErrorCode> {
     task::verify_evm_digest_task(public_key, address, digest, signature)
 }
-

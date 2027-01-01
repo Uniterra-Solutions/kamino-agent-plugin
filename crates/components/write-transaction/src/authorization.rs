@@ -281,10 +281,16 @@ impl AuthorizeSignatureTask {
         let outcome = judge_authorize_signature(input);
         let event = match outcome {
             AuthorizeSignatureOutcome::Permitted => authorize_signature_flow::Event::Permitted,
-            AuthorizeSignatureOutcome::SlotMismatch => authorize_signature_flow::Event::SlotMismatch,
-            AuthorizeSignatureOutcome::WrongIdentity => authorize_signature_flow::Event::WrongIdentity,
+            AuthorizeSignatureOutcome::SlotMismatch => {
+                authorize_signature_flow::Event::SlotMismatch
+            }
+            AuthorizeSignatureOutcome::WrongIdentity => {
+                authorize_signature_flow::Event::WrongIdentity
+            }
             AuthorizeSignatureOutcome::WrongDigest => authorize_signature_flow::Event::WrongDigest,
-            AuthorizeSignatureOutcome::WrongPurpose => authorize_signature_flow::Event::WrongPurpose,
+            AuthorizeSignatureOutcome::WrongPurpose => {
+                authorize_signature_flow::Event::WrongPurpose
+            }
         };
         let terminal = state
             .step(event)
@@ -314,7 +320,9 @@ impl AuthorizeEventUseTask {
                 authorize_event_use_flow::Event::PermittedOnce
             }
             AuthorizeEventUseOutcome::SlotMismatch => authorize_event_use_flow::Event::SlotMismatch,
-            AuthorizeEventUseOutcome::WrongIdentity => authorize_event_use_flow::Event::WrongIdentity,
+            AuthorizeEventUseOutcome::WrongIdentity => {
+                authorize_event_use_flow::Event::WrongIdentity
+            }
             AuthorizeEventUseOutcome::WrongDigest => authorize_event_use_flow::Event::WrongDigest,
             AuthorizeEventUseOutcome::WrongPurpose => authorize_event_use_flow::Event::WrongPurpose,
             AuthorizeEventUseOutcome::Consumed => authorize_event_use_flow::Event::Consumed,

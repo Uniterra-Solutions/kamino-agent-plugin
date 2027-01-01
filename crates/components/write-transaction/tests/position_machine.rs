@@ -10,9 +10,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use uniclaviger_component_write_transaction::{
     AssessPlanFacts, AssessPlanInput, AssessPlanOutcome, AssessPlanSession, AssessPlanStart,
-    PositionExecutionAuthority, PositionPreview,
-    PositionTask, PositionTaskRequirement, PositionTaskStep, assess_plan_flow,
-    position_confirmation_flow, position_execution_flow,
+    PositionExecutionAuthority, PositionPreview, PositionTask, PositionTaskRequirement,
+    PositionTaskStep, assess_plan_flow, position_confirmation_flow, position_execution_flow,
 };
 use uniclaviger_data::position::*;
 use uniclaviger_data::shapes::{
@@ -1195,19 +1194,11 @@ fn limits_accept_equality_and_reject_one_unit_over() {
         Ok(())
     );
     assert_eq!(
-        PositionTask::check_limits(
-            policy,
-            MAX_NETWORK_FEE_LAMPORTS + 1,
-            MAX_RENT_LAMPORTS
-        ),
+        PositionTask::check_limits(policy, MAX_NETWORK_FEE_LAMPORTS + 1, MAX_RENT_LAMPORTS),
         Err(PositionError::FeeExceeded)
     );
     assert_eq!(
-        PositionTask::check_limits(
-            policy,
-            MAX_NETWORK_FEE_LAMPORTS,
-            MAX_RENT_LAMPORTS + 1
-        ),
+        PositionTask::check_limits(policy, MAX_NETWORK_FEE_LAMPORTS, MAX_RENT_LAMPORTS + 1),
         Err(PositionError::Write {
             code: WriteErrorCode::BoundsExceeded
         })
@@ -1538,10 +1529,13 @@ fn advance_failures_are_reported_and_never_ignored() {
     let sim_request = request_for(&fx.plan, PositionMode::Simulate);
 
     // Out-of-stage event keeps state and records a contract violation.
-    let mut task = PositionTask::new(sim_request.clone(), PositionExecutionAuthority::Disabled)
-        .unwrap();
+    let mut task =
+        PositionTask::new(sim_request.clone(), PositionExecutionAuthority::Disabled).unwrap();
     assert!(task.compiled().is_err());
-    assert_eq!(task.confirmation_state(), position_confirmation_flow::State::Draft);
+    assert_eq!(
+        task.confirmation_state(),
+        position_confirmation_flow::State::Draft
+    );
     assert_eq!(task.execution_state(), State::Execute);
     assert_eq!(
         task.last_error(),
@@ -1828,7 +1822,13 @@ fn execute_path_requires_identity_claim_and_signs_once() {
         other => panic!("unexpected {other:?}"),
     }
     let mut lost_claim = task.clone();
-    match claim_denied(&mut lost_claim, fx.valid_now, PositionError::PreviewConsumed).unwrap() {
+    match claim_denied(
+        &mut lost_claim,
+        fx.valid_now,
+        PositionError::PreviewConsumed,
+    )
+    .unwrap()
+    {
         PositionTaskStep::Terminal(report) => {
             assert_eq!(report.status(), PositionStatus::NeedsPreview);
             assert_eq!(report.error(), Some(PositionError::PreviewConsumed));
@@ -1840,10 +1840,7 @@ fn execute_path_requires_identity_claim_and_signs_once() {
     let mut bad_claim_record = task.clone();
     let not_claimed = record_for(&fx);
     match bad_claim_record
-        .claim_result(
-            fx.valid_now,
-            PositionTaskResult::Completed(not_claimed),
-        )
+        .claim_result(fx.valid_now, PositionTaskResult::Completed(not_claimed))
         .unwrap()
     {
         PositionTaskStep::Terminal(report) => {
@@ -1875,10 +1872,7 @@ fn execute_path_requires_identity_claim_and_signs_once() {
         other => panic!("unexpected {other:?}"),
     }
     let mut wrong_signer = task.clone();
-    match wrong_signer
-        .signature_verified(signature, wrong)
-        .unwrap()
-    {
+    match wrong_signer.signature_verified(signature, wrong).unwrap() {
         PositionTaskStep::Terminal(report) => {
             assert_eq!(report.status(), PositionStatus::Rejected);
         }
@@ -1886,14 +1880,12 @@ fn execute_path_requires_identity_claim_and_signs_once() {
     }
 
     assert_eq!(
-        task.signature_verified(signature, signer.clone())
-            .unwrap(),
+        task.signature_verified(signature, signer.clone()).unwrap(),
         PositionTaskStep::NextTask(PositionTaskRequirement::PersistFrozenSignature { signature })
     );
     assert_eq!(task.signature(), Some(signature));
     // Second signing answer is rejected, signature unchanged.
-    let repeated =
-        task.signature_verified(SignatureBytes::from_bytes([0x66; 64]), signer.clone());
+    let repeated = task.signature_verified(SignatureBytes::from_bytes([0x66; 64]), signer.clone());
     assert!(repeated.is_err());
     assert_eq!(task.signature(), Some(signature));
     assert!(!task.contract_errors().is_empty());
@@ -2050,8 +2042,7 @@ fn execute_status_terminals_are_distinct_and_safe() {
         let (mut task, _receipt, _record) = authorized_execute_to_ready(&fx);
         task.signer_identity(fx.valid_now, signer.clone()).unwrap();
         claim_task(&mut task, &fx, fx.valid_now).unwrap();
-        task.signature_verified(signature, signer.clone())
-            .unwrap();
+        task.signature_verified(signature, signer.clone()).unwrap();
         task
     };
     match freeze_failed.freeze_failed(fx.valid_now).unwrap() {
@@ -2140,11 +2131,7 @@ fn post_signature_states_have_no_resign_or_pre_sign_edges() {
         State::SimulationFailed,
     ];
     let allowed_self_loop = |state: State, event: Event| {
-        state == State::Submitted
-            && matches!(
-                event,
-                Event::StatusAbsent | Event::StatusProcessed
-            )
+        state == State::Submitted && matches!(event, Event::StatusAbsent | Event::StatusProcessed)
     };
     for state in post_sign {
         for event in Event::ALL {
@@ -2198,8 +2185,7 @@ fn post_signature_states_have_no_resign_or_pre_sign_edges() {
     let (mut task, _receipt, _record) = authorized_execute_to_ready(&fx);
     task.signer_identity(fx.valid_now, signer.clone()).unwrap();
     claim_task(&mut task, &fx, fx.valid_now).unwrap();
-    task.signature_verified(signature, signer.clone())
-        .unwrap();
+    task.signature_verified(signature, signer.clone()).unwrap();
     assert!(task.blockhash_changed_before_sign(true).is_err());
     assert!(
         task.resimulation_ready(receipt_for(&fx.plan), fx.valid_now)
@@ -2332,7 +2318,7 @@ fn no_effect_after_terminal(task: &mut PositionTask, plan: &PositionPlan, fx: &F
     assert!(claim_task(task, &fx, fx.valid_now).is_err());
     assert!(
         task.signature_verified(SignatureBytes::from_bytes([0x55; 64]), signer_key(plan))
-        .is_err()
+            .is_err()
     );
     assert!(task.broadcast_ambiguous(fx.valid_now).is_err());
     assert!(task.contract_errors().len() > before);
@@ -2907,8 +2893,7 @@ fn requirement_failures_map_to_exact_statuses_and_never_downgrade_unknown() {
         let (mut task, _receipt, _record) = authorized_execute_to_ready(&fx);
         task.signer_identity(fx.valid_now, signer.clone()).unwrap();
         claim_task(&mut task, &fx, fx.valid_now).unwrap();
-        task.signature_verified(signature, signer.clone())
-            .unwrap();
+        task.signature_verified(signature, signer.clone()).unwrap();
         task.frozen(fx.valid_now, 100, 100).unwrap();
         task
     };
@@ -2937,8 +2922,7 @@ fn requirement_failures_map_to_exact_statuses_and_never_downgrade_unknown() {
         let (mut task, _receipt, _record) = authorized_execute_to_ready(&fx);
         task.signer_identity(fx.valid_now, signer.clone()).unwrap();
         claim_task(&mut task, &fx, fx.valid_now).unwrap();
-        task.signature_verified(signature, signer.clone())
-            .unwrap();
+        task.signature_verified(signature, signer.clone()).unwrap();
         task.frozen(fx.valid_now, 100, 100).unwrap();
         task.broadcast_ambiguous(fx.valid_now).unwrap();
         task
@@ -2995,8 +2979,7 @@ fn requirement_failures_map_to_exact_statuses_and_never_downgrade_unknown() {
         let (mut task, _receipt, _record) = authorized_execute_to_ready(&fx);
         task.signer_identity(fx.valid_now, signer.clone()).unwrap();
         claim_task(&mut task, &fx, fx.valid_now).unwrap();
-        task.signature_verified(signature, signer.clone())
-            .unwrap();
+        task.signature_verified(signature, signer.clone()).unwrap();
         task
     };
     match freeze.freeze_failed(fx.valid_now).unwrap() {
@@ -3263,7 +3246,7 @@ fn t34_simulation_only_execute_is_refused_before_resimulation_or_signer() {
     assert!(claim_task(&mut task, &fx, fx.valid_now).is_err());
     assert!(
         task.signature_verified(SignatureBytes::from_bytes([0x55; 64]), signer_key(&fx.plan))
-        .is_err()
+            .is_err()
     );
     assert!(task.frozen(fx.valid_now, 100, 100).is_err());
     assert!(
@@ -3442,7 +3425,7 @@ fn t46_old_valid_confirmation_replanned_restricted_refuses_before_any_effect() {
     assert!(claim_task(&mut task, &fx, fx.valid_now).is_err());
     assert!(
         task.signature_verified(SignatureBytes::from_bytes([0x55; 64]), signer_key(&fx.plan))
-        .is_err()
+            .is_err()
     );
     assert!(task.frozen(fx.valid_now, 100, 100).is_err());
     assert!(

@@ -268,9 +268,7 @@ impl<'a> RecordStepSignatureTask<'a> {
         match applied {
             Ok(record) => RecordStepSignatureOutcome::Recorded(record),
             Err(PreviewApplyError::Change(PreviewChangeFault::Conflict)) => {
-                RecordStepSignatureOutcome::RevisionConflict(
-                    PreviewChangeFault::Conflict.error(),
-                )
+                RecordStepSignatureOutcome::RevisionConflict(PreviewChangeFault::Conflict.error())
             }
             Err(PreviewApplyError::Change(fault)) => {
                 RecordStepSignatureOutcome::IllegalTransition(fault.error())
@@ -414,9 +412,7 @@ impl<'a> CloseStepPreviewTask<'a> {
         match applied {
             Ok(record) => CloseStepPreviewOutcome::Closed(record),
             Err(PreviewApplyError::Change(PreviewChangeFault::Conflict)) => {
-                CloseStepPreviewOutcome::RevisionConflict(
-                    PreviewChangeFault::Conflict.error(),
-                )
+                CloseStepPreviewOutcome::RevisionConflict(PreviewChangeFault::Conflict.error())
             }
             Err(PreviewApplyError::Change(fault)) => {
                 CloseStepPreviewOutcome::IllegalTransition(fault.error())
@@ -598,17 +594,13 @@ impl<'a> ClaimStepPreviewTask<'a> {
         let dir = match ensure_namespace(self.store, BRIDGE_PREVIEW_NAMESPACE) {
             Ok(dir) => dir,
             Err(fault) => {
-                return ClaimStepPreviewOutcome::IllegalTransition(claim_write_setup_error(
-                    fault,
-                ));
+                return ClaimStepPreviewOutcome::IllegalTransition(claim_write_setup_error(fault));
             }
         };
         let _lock = match acquire_lock(&dir) {
             Ok(lock) => lock,
             Err(fault) => {
-                return ClaimStepPreviewOutcome::IllegalTransition(claim_write_setup_error(
-                    fault,
-                ));
+                return ClaimStepPreviewOutcome::IllegalTransition(claim_write_setup_error(fault));
             }
         };
         let current = match read_preview(&dir, digest) {
@@ -697,9 +689,10 @@ impl<'a> ClaimStepPreviewTask<'a> {
             MAX_PREVIEW_FILE_BYTES,
         ) {
             Ok(()) => ClaimStepPreviewOutcome::Claimed(next),
-            Err(WriteFault::Exists) => ClaimStepPreviewOutcome::IllegalTransition(
-                SafeError::new(SafeErrorCode::WriteConflict, PREVIEW_EXISTS),
-            ),
+            Err(WriteFault::Exists) => ClaimStepPreviewOutcome::IllegalTransition(SafeError::new(
+                SafeErrorCode::WriteConflict,
+                PREVIEW_EXISTS,
+            )),
             Err(WriteFault::NotPersisted) => ClaimStepPreviewOutcome::IllegalTransition(
                 SafeError::new(SafeErrorCode::WriteNotSubmitted, PREVIEW_NOT_PERSISTED),
             ),
@@ -727,10 +720,9 @@ fn claim_write_setup_error(fault: FileFault) -> SafeError {
         FileFault::Corrupt | FileFault::InvalidVersion | FileFault::Insecure => {
             claim_read_error(fault)
         }
-        FileFault::Unreadable => SafeError::new(
-            SafeErrorCode::WriteNotSubmitted,
-            PREVIEW_NOT_PERSISTED,
-        ),
+        FileFault::Unreadable => {
+            SafeError::new(SafeErrorCode::WriteNotSubmitted, PREVIEW_NOT_PERSISTED)
+        }
     }
 }
 
@@ -822,9 +814,7 @@ impl PreviewChangeFault {
             Self::InvalidRecord => invalid_record(),
             Self::Conflict => SafeError::new(SafeErrorCode::WriteConflict, PREVIEW_CONFLICT),
             Self::Exists => SafeError::new(SafeErrorCode::WriteConflict, PREVIEW_EXISTS),
-            Self::Backwards => {
-                SafeError::new(SafeErrorCode::ContractViolation, PREVIEW_BACKWARDS)
-            }
+            Self::Backwards => SafeError::new(SafeErrorCode::ContractViolation, PREVIEW_BACKWARDS),
             Self::Expired => SafeError::new(SafeErrorCode::ContractViolation, PREVIEW_EXPIRED),
             Self::ClockOrder => {
                 SafeError::new(SafeErrorCode::ContractViolation, PREVIEW_CLOCK_ORDER)
@@ -864,7 +854,9 @@ where
     let proposed = match prepare(current.as_ref()) {
         Ok(proposed) => proposed,
         Err(error) if error.code == SafeErrorCode::SettingUnreadable => {
-            return Err(PreviewApplyError::Process(ProcessResult::Unavailable(error)));
+            return Err(PreviewApplyError::Process(ProcessResult::Unavailable(
+                error,
+            )));
         }
         Err(error) => return Err(PreviewApplyError::Process(ProcessResult::Refused(error))),
     };
@@ -890,12 +882,9 @@ where
         Err(WriteFault::NotPersisted) => Err(PreviewApplyError::Process(ProcessResult::Failed(
             SafeError::new(SafeErrorCode::WriteNotSubmitted, PREVIEW_NOT_PERSISTED),
         ))),
-        Err(WriteFault::Uncertain) => Err(PreviewApplyError::Process(
-            ProcessResult::Unavailable(SafeError::new(
-                SafeErrorCode::WriteUncertain,
-                PREVIEW_UNCERTAIN,
-            )),
-        )),
+        Err(WriteFault::Uncertain) => Err(PreviewApplyError::Process(ProcessResult::Unavailable(
+            SafeError::new(SafeErrorCode::WriteUncertain, PREVIEW_UNCERTAIN),
+        ))),
     }
 }
 
@@ -1233,20 +1222,12 @@ pub(crate) fn supersede_preview_record(
             rebuild(
                 &current,
                 revision,
-                BridgePreviewState::Superseded {
-                    superseded_at: now,
-                },
+                BridgePreviewState::Superseded { superseded_at: now },
             )
         })
         .map_err(|_| PreviewChangeFault::InvalidRecord)
         .and_then(|proposed| {
-            validate_change(
-                Some(&current),
-                proposed,
-                digest,
-                current.revision(),
-                now,
-            )
+            validate_change(Some(&current), proposed, digest, current.revision(), now)
         }) {
         Ok(next) => next,
         Err(fault) => return ProcessResult::Refused(fault.error()),

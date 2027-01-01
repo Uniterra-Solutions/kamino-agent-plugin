@@ -15,14 +15,14 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};
-use uniclaviger_data::bridge::{BridgeTransferId, BridgeWriteStep};
-use uniclaviger_data::shapes::{Network, RequestId};
 use uniclaviger_component_write_transaction::{
     AuthorizeEventUseInput, AuthorizeEventUseOutcome, AuthorizeEventUseTask,
     AuthorizeSignatureInput, AuthorizeSignatureOutcome, AuthorizeSignatureTask,
     EventAccountPublicBinding, EventAccountUseState, MatchIdentityInput, MatchIdentityOutcome,
     MatchIdentityTask,
 };
+use uniclaviger_data::bridge::{BridgeTransferId, BridgeWriteStep};
+use uniclaviger_data::shapes::{Network, RequestId};
 use uniclaviger_data::signer::{
     EvmAddress, EvmPublicKey, SIGNER_EVENT_ACCOUNT_CAPABILITY_TTL_MS, SIGNER_PROTOCOL_VERSION,
     SIGNER_PROTOCOL_VERSION_V2, SignMessageRequest, SignMessageRequestV2, SignatureScheme,
@@ -30,9 +30,9 @@ use uniclaviger_data::signer::{
     SignerChain, SignerEventAccountAllocation, SignerEventAccountCapability,
     SignerEventAccountHandle, SignerEventAccountRetirement, SignerEventAccountSignature,
     SignerGetIdentityRequestV2, SignerIdentity, SignerIdentityV2, SignerKeySlot,
-    SignerProtocolError, SignerProvider,
-    SignerRetireEventAccountRequest, SignerSignEventAccountRequest, SignerSignature,
-    SignerSlotIdentity, SignerSlotPublicIdentity, SignerState,
+    SignerProtocolError, SignerProvider, SignerRetireEventAccountRequest,
+    SignerSignEventAccountRequest, SignerSignature, SignerSlotIdentity, SignerSlotPublicIdentity,
+    SignerState,
 };
 use uniclaviger_data::write::{
     MAX_TRANSACTION_BYTES, MessageDigest, SignerPublicKey, SignerSocketPath, WriteErrorCode,
@@ -41,10 +41,10 @@ use uniclaviger_kernel::machine;
 use uniclaviger_openssl_signer::{
     DestroyKeyInput, DestroyKeyTask, EphemeralEventKey, GenerateEventKeyOutcome,
     GenerateEventKeyTask, InspectKeyTask, KeyFileSnapshot, OpenSslCapabilities, PassphraseBytes,
-    ProbeInput, ProbeTask, SignDigestOutcome, SignDigestTask, SignEventOutcome as OpenSslSignEventOutcome,
-    SignEventTask as OpenSslSignEventTask, SignMessageOutcome, SignMessageTask,
-    UnlockPrimaryOutcome, UnlockPrimaryTask, UnlockSecondaryOutcome, UnlockSecondaryTask,
-    UnlockedEvmKey, UnlockedKey, verify_message,
+    ProbeInput, ProbeTask, SignDigestOutcome, SignDigestTask,
+    SignEventOutcome as OpenSslSignEventOutcome, SignEventTask as OpenSslSignEventTask,
+    SignMessageOutcome, SignMessageTask, UnlockPrimaryOutcome, UnlockPrimaryTask,
+    UnlockSecondaryOutcome, UnlockSecondaryTask, UnlockedEvmKey, UnlockedKey, verify_message,
 };
 
 use crate::host_internal::RuntimeHandles;
@@ -434,7 +434,13 @@ impl<K> SlotRuntime<K> {
         }
     }
 
-    fn record_unlock_success(&mut self, key: K, snapshot: KeyFileSnapshot, now_ms: u64, idle_ms: u64) {
+    fn record_unlock_success(
+        &mut self,
+        key: K,
+        snapshot: KeyFileSnapshot,
+        now_ms: u64,
+        idle_ms: u64,
+    ) {
         self.key_snapshot = snapshot;
         self.unlocked = Some(key);
         self.apply_event(signer_unlock_flow::Event::UnlockOk);
@@ -445,11 +451,7 @@ impl<K> SlotRuntime<K> {
         self.cooldown_until_ms = None;
     }
 
-    fn due_lock_reason(
-        &self,
-        key_path: &std::path::Path,
-        now_ms: u64,
-    ) -> Option<LockReason> {
+    fn due_lock_reason(&self, key_path: &std::path::Path, now_ms: u64) -> Option<LockReason> {
         if !self.is_unlocked() {
             return None;
         }
@@ -481,9 +483,10 @@ fn configured_public_identity(
     state: SignerState,
 ) -> Result<SignerSlotIdentity, SignerProtocolError> {
     match slot {
-        SignerKeySlot::SolanaEd25519 => {
-            Ok(SignerSlotIdentity::solana_ed25519(config.public_key.clone(), state))
-        }
+        SignerKeySlot::SolanaEd25519 => Ok(SignerSlotIdentity::solana_ed25519(
+            config.public_key.clone(),
+            state,
+        )),
         SignerKeySlot::EvmEcdsa => {
             let public_key = config
                 .evm_public_key()
@@ -683,24 +686,21 @@ impl UnlockTask {
         }
         let already_unlocked = match slot {
             SignerKeySlot::SolanaEd25519 => engine.solana.is_unlocked(),
-            SignerKeySlot::EvmEcdsa => engine
-                .evm
-                .as_ref()
-                .is_some_and(SlotRuntime::is_unlocked),
+            SignerKeySlot::EvmEcdsa => engine.evm.as_ref().is_some_and(SlotRuntime::is_unlocked),
         };
         if already_unlocked {
             passphrase.zeroize_now();
-            let identity = match configured_public_identity(&engine.config, slot, SignerState::Unlocked)
-            {
-                Ok(identity) => identity,
-                Err(_) => {
-                    let terminal = state
-                        .step(unlock_flow::Event::SlotUnavailable)
-                        .expect("unlock_flow declares SlotUnavailable");
-                    debug_assert_eq!(terminal, unlock_flow::State::Unavailable);
-                    return UnlockOutcome::Unavailable;
-                }
-            };
+            let identity =
+                match configured_public_identity(&engine.config, slot, SignerState::Unlocked) {
+                    Ok(identity) => identity,
+                    Err(_) => {
+                        let terminal = state
+                            .step(unlock_flow::Event::SlotUnavailable)
+                            .expect("unlock_flow declares SlotUnavailable");
+                        debug_assert_eq!(terminal, unlock_flow::State::Unavailable);
+                        return UnlockOutcome::Unavailable;
+                    }
+                };
             let terminal = state
                 .step(unlock_flow::Event::AlreadyUnlocked)
                 .expect("unlock_flow declares AlreadyUnlocked");
@@ -715,9 +715,7 @@ impl UnlockTask {
                 let key_path = engine.config.key_path().clone();
                 let public_key = engine.config.public_key().clone();
                 match UnlockPrimaryTask::new().unlock(&key_path, &public_key, &mut passphrase) {
-                    UnlockPrimaryOutcome::Unlocked(key) => {
-                        Ok(VerifiedUnlockedKey::Primary(key))
-                    }
+                    UnlockPrimaryOutcome::Unlocked(key) => Ok(VerifiedUnlockedKey::Primary(key)),
                     UnlockPrimaryOutcome::Rejected(code) => Err(code),
                 }
             }
@@ -806,11 +804,11 @@ impl UnlockTask {
                 let max_attempts = engine.config.max_unlock_attempts();
                 let cooldown_ms = engine.config.cooldown_ms();
                 match slot {
-                    SignerKeySlot::SolanaEd25519 => engine.solana.record_unlock_failure(
-                        now_ms,
-                        max_attempts,
-                        cooldown_ms,
-                    ),
+                    SignerKeySlot::SolanaEd25519 => {
+                        engine
+                            .solana
+                            .record_unlock_failure(now_ms, max_attempts, cooldown_ms)
+                    }
                     SignerKeySlot::EvmEcdsa => {
                         if let Some(runtime) = engine.evm.as_mut() {
                             runtime.record_unlock_failure(now_ms, max_attempts, cooldown_ms);
@@ -988,10 +986,8 @@ impl LockTask {
                         evm_was_unlocked,
                     );
                 }
-                let _ = RetireEventTask::new().retire(
-                    engine,
-                    RetireEventInput::ServiceEnd { now_ms },
-                );
+                let _ =
+                    RetireEventTask::new().retire(engine, RetireEventInput::ServiceEnd { now_ms });
             }
         }
         let terminal = state
@@ -1315,9 +1311,7 @@ impl GetIdentityV2Task {
                 .step(get_identity_v2_flow::Event::InvalidVersion)
                 .expect("get_identity_v2_flow declares InvalidVersion");
             debug_assert_eq!(terminal, get_identity_v2_flow::State::Rejected);
-            return GetIdentityV2Outcome::Rejected(
-                SignerProtocolError::UnsupportedProtocolVersion,
-            );
+            return GetIdentityV2Outcome::Rejected(SignerProtocolError::UnsupportedProtocolVersion);
         }
         if input.request.capability() != input.request.slot().capability() {
             let terminal = state
@@ -1509,11 +1503,10 @@ impl SignMessageV1Task {
         let mut expected_bytes = [0u8; 32];
         expected_bytes.copy_from_slice(&digest);
         let expected_digest = MessageDigest::from_bytes(expected_bytes);
-        let solana_identity = SignerSlotPublicIdentity::solana_ed25519(
-            engine.config.public_key.clone(),
-        );
-        let authorization = AuthorizeSignatureTask::new().authorize_signature(
-            &AuthorizeSignatureInput {
+        let solana_identity =
+            SignerSlotPublicIdentity::solana_ed25519(engine.config.public_key.clone());
+        let authorization =
+            AuthorizeSignatureTask::new().authorize_signature(&AuthorizeSignatureInput {
                 identity: MatchIdentityInput {
                     slot: SignerKeySlot::SolanaEd25519,
                     scheme: SignatureScheme::Ed25519,
@@ -1527,8 +1520,7 @@ impl SignMessageV1Task {
                 expected_purpose: request.context().to_string(),
                 request_digest: request.message_digest(),
                 expected_digest,
-            },
-        );
+            });
         let authorization_error = match authorization {
             AuthorizeSignatureOutcome::Permitted => None,
             AuthorizeSignatureOutcome::WrongDigest
@@ -1722,9 +1714,7 @@ impl SignMessageV2Task {
                 .step(sign_message_v2_flow::Event::InvalidVersion)
                 .expect("sign_message_v2_flow declares InvalidVersion");
             debug_assert_eq!(terminal, sign_message_v2_flow::State::Rejected);
-            return SignMessageV2Outcome::Rejected(
-                SignerProtocolError::UnsupportedProtocolVersion,
-            );
+            return SignMessageV2Outcome::Rejected(SignerProtocolError::UnsupportedProtocolVersion);
         }
         state = state
             .step(sign_message_v2_flow::Event::Start)
@@ -1764,11 +1754,7 @@ impl SignMessageV2Task {
             let terminal = state
                 .step(sign_message_v2_flow::Event::Rejected)
                 .expect("sign_message_v2_flow declares Rejected");
-            return reject(
-                engine,
-                terminal,
-                SignerProtocolError::UnsupportedCapability,
-            );
+            return reject(engine, terminal, SignerProtocolError::UnsupportedCapability);
         };
         let match_input = MatchIdentityInput {
             slot,
@@ -1806,23 +1792,20 @@ impl SignMessageV2Task {
         } else {
             request.message_digest()
         };
-        let authorization = AuthorizeSignatureTask::new().authorize_signature(
-            &AuthorizeSignatureInput {
+        let authorization =
+            AuthorizeSignatureTask::new().authorize_signature(&AuthorizeSignatureInput {
                 identity: match_input,
                 purpose: request.context().to_string(),
                 expected_purpose: request.context().to_string(),
                 request_digest: request.message_digest(),
                 expected_digest,
-            },
-        );
+            });
         let authorization_error = match authorization {
             AuthorizeSignatureOutcome::Permitted => None,
             AuthorizeSignatureOutcome::WrongDigest
             | AuthorizeSignatureOutcome::WrongPurpose
             | AuthorizeSignatureOutcome::WrongIdentity
-            | AuthorizeSignatureOutcome::SlotMismatch => {
-                Some(SignerProtocolError::InvalidRequest)
-            }
+            | AuthorizeSignatureOutcome::SlotMismatch => Some(SignerProtocolError::InvalidRequest),
         };
         if let Some(error) = authorization_error {
             let terminal = state
@@ -2063,9 +2046,7 @@ impl AllocateEventTask {
                 .step(allocate_event_flow::Event::InvalidVersion)
                 .expect("allocate_event_flow declares InvalidVersion");
             debug_assert_eq!(terminal, allocate_event_flow::State::Rejected);
-            return AllocateEventOutcome::Rejected(
-                SignerProtocolError::UnsupportedProtocolVersion,
-            );
+            return AllocateEventOutcome::Rejected(SignerProtocolError::UnsupportedProtocolVersion);
         }
         if request.protocol_version() != SIGNER_PROTOCOL_VERSION_V2 {
             engine.audit.push(AuditEvent::new_event_account(
@@ -2083,9 +2064,7 @@ impl AllocateEventTask {
                 .step(allocate_event_flow::Event::InvalidVersion)
                 .expect("allocate_event_flow declares InvalidVersion");
             debug_assert_eq!(terminal, allocate_event_flow::State::Rejected);
-            return AllocateEventOutcome::Rejected(
-                SignerProtocolError::UnsupportedProtocolVersion,
-            );
+            return AllocateEventOutcome::Rejected(SignerProtocolError::UnsupportedProtocolVersion);
         }
         if request.step() != BridgeWriteStep::Burn
             || request.chain() != SignerChain::SolanaMainnetBeta
@@ -2324,9 +2303,7 @@ impl SignEventTask {
                 .step(sign_event_flow::Event::InvalidVersion)
                 .expect("sign_event_flow declares InvalidVersion");
             debug_assert_eq!(terminal, sign_event_flow::State::Rejected);
-            return SignEventOutcome::Rejected(
-                SignerProtocolError::UnsupportedProtocolVersion,
-            );
+            return SignEventOutcome::Rejected(SignerProtocolError::UnsupportedProtocolVersion);
         }
         state = state
             .step(sign_event_flow::Event::Start)
@@ -2406,16 +2383,15 @@ impl SignEventTask {
         let entry_state = entry.state;
         let public_key = entry.public_key.clone();
         let expires_at_ms = entry.expires_at_ms;
-        let authorization = AuthorizeEventUseTask::new().authorize_event_use(
-            &AuthorizeEventUseInput {
+        let authorization =
+            AuthorizeEventUseTask::new().authorize_event_use(&AuthorizeEventUseInput {
                 expected: expected_binding,
                 offered: offered_binding,
                 state: use_state,
                 bound_digest,
                 request_digest: request.message_digest(),
                 now_ms,
-            },
-        );
+            });
         match authorization {
             AuthorizeEventUseOutcome::PermittedOnce => {}
             AuthorizeEventUseOutcome::WrongPurpose
@@ -2495,7 +2471,11 @@ impl SignEventTask {
             }
         };
         if verify_message(&public_key, request.message_bytes(), &signature).is_err() {
-            fail(engine, "local_verify_failed", Some(request.message_digest()));
+            fail(
+                engine,
+                "local_verify_failed",
+                Some(request.message_digest()),
+            );
             let terminal = state
                 .step(sign_event_flow::Event::Rejected)
                 .expect("sign_event_flow declares Rejected");
@@ -2683,11 +2663,7 @@ impl RetireEventTask {
         Self
     }
 
-    pub fn retire(
-        &self,
-        engine: &mut SignerEngine,
-        input: RetireEventInput,
-    ) -> RetireEventOutcome {
+    pub fn retire(&self, engine: &mut SignerEngine, input: RetireEventInput) -> RetireEventOutcome {
         let mut state = retire_event_flow::State::Requested;
         match input {
             RetireEventInput::Expire { now_ms } => {
@@ -2849,13 +2825,14 @@ impl RetireEventTask {
                         state = state
                             .step(retire_event_flow::Event::Validated)
                             .expect("retire_event_flow declares Validated");
-                        let key = engine
-                            .event_accounts
-                            .get_mut(request.handle())
-                            .and_then(|entry| {
-                                entry.state = EventAccountState::Retired;
-                                entry.key.take()
-                            });
+                        let key =
+                            engine
+                                .event_accounts
+                                .get_mut(request.handle())
+                                .and_then(|entry| {
+                                    entry.state = EventAccountState::Retired;
+                                    entry.key.take()
+                                });
                         if let Some(key) = key {
                             drop(key);
                             engine.audit.push(AuditEvent::new_event_account(
@@ -3117,11 +3094,7 @@ impl SignerEngine {
     }
 
     pub fn all_locked(&self) -> bool {
-        self.solana.is_locked()
-            && self
-                .evm
-                .as_ref()
-                .is_none_or(SlotRuntime::is_locked)
+        self.solana.is_locked() && self.evm.as_ref().is_none_or(SlotRuntime::is_locked)
     }
 
     pub fn any_unlocked(&self) -> bool {
@@ -3219,10 +3192,7 @@ impl SignerEngine {
             );
             locked = true;
         }
-        let _ = RetireEventTask::new().retire(
-            self,
-            RetireEventInput::Expire { now_ms },
-        );
+        let _ = RetireEventTask::new().retire(self, RetireEventInput::Expire { now_ms });
         locked
     }
 

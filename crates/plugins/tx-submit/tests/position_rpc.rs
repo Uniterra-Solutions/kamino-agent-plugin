@@ -1098,14 +1098,8 @@ fn send_uses_exact_frozen_bytes_flags_and_classifies_duplicate_mismatch_timeout(
             ok_response(json!(signature.to_base58())),
             send_frozen_flow::State::Accepted,
         ),
-        (
-            ok_body(duplicate_body),
-            send_frozen_flow::State::Duplicate,
-        ),
-        (
-            ok_body(preflight_body),
-            send_frozen_flow::State::Rejected,
-        ),
+        (ok_body(duplicate_body), send_frozen_flow::State::Duplicate),
+        (ok_body(preflight_body), send_frozen_flow::State::Rejected),
         (
             ok_body(unknown_rpc_body),
             send_frozen_flow::State::KnownReject,
@@ -1120,7 +1114,11 @@ fn send_uses_exact_frozen_bytes_flags_and_classifies_duplicate_mismatch_timeout(
         let outcome = SendFrozenTask::new(&transport, &cfg).run(&signed);
         assert_eq!(outcome.terminal, terminal);
         let requests = transport.requests();
-        assert_eq!(requests.len(), 1, "SendFrozen must issue exactly one wire call");
+        assert_eq!(
+            requests.len(),
+            1,
+            "SendFrozen must issue exactly one wire call"
+        );
         assert_eq!(requests[0].url, ENDPOINT);
         let body = transport.request_json(0);
         assert_eq!(body["method"], "sendTransaction");

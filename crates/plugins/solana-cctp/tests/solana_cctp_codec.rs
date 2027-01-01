@@ -302,8 +302,8 @@ fn burn_message_encoding_signature_verification_and_frozen_envelope() {
     assert_eq!(&signed[65..129], &event_signature.signature.bytes());
     assert_eq!(&signed[129..], message_bytes);
 
-    let verified = verify_frozen(&envelope, compiled.required_signers())
-        .expect("frozen envelope verifies");
+    let verified =
+        verify_frozen(&envelope, compiled.required_signers()).expect("frozen envelope verifies");
     assert_eq!(verified.message_digest(), compiled.message_digest());
     assert_eq!(verified.unsigned_message().bytes(), message_bytes);
     assert_eq!(verified.signatures().len(), 2);
@@ -312,11 +312,11 @@ fn burn_message_encoding_signature_verification_and_frozen_envelope() {
     // all reject locally.
     let (_other_signing, other) = key(9);
     let error = verify_signature(
-            compiled.unsigned_message(),
-            &other,
-            &owner_signature.signature,
-        )
-        .expect_err("wrong identity");
+        compiled.unsigned_message(),
+        &other,
+        &owner_signature.signature,
+    )
+    .expect_err("wrong identity");
     assert_eq!(error.code().as_str(), "SignerIdentityMismatch");
     let wrong_signed = sign(b"other bytes", &owner_signing, &owner);
     let error = verify_signature(compiled.unsigned_message(), &owner, &wrong_signed.signature)
@@ -375,8 +375,8 @@ fn burn_message_encoding_signature_verification_and_frozen_envelope() {
         compiled.message_digest(),
     )
     .unwrap();
-    let error = verify_frozen(&wrong_chain, compiled.required_signers())
-        .expect_err("wrong chain envelope");
+    let error =
+        verify_frozen(&wrong_chain, compiled.required_signers()).expect_err("wrong chain envelope");
     assert_eq!(error.code().as_str(), "WrongChain");
 }
 
@@ -419,8 +419,7 @@ fn receive_message_compiles_single_signer_and_rejects_bad_blockhash() {
     .expect("assemble receive envelope");
     assert_eq!(envelope.bytes()[0], 1);
     assert_eq!(envelope.bytes().len(), 1 + 64 + message_bytes.len());
-    verify_frozen(&envelope, &[payer])
-        .expect("verify receive envelope");
+    verify_frozen(&envelope, &[payer]).expect("verify receive envelope");
 
     let error = compile(
         &CctpPlan::Receive(plan_receive(&request).unwrap()),

@@ -40,12 +40,15 @@ fn write_confirmation_task_requires_explicit_full_digest_on_tty_and_staged_diges
     assert_eq!(step(flow, Event::AnsweredConfirmed), State::Confirmed);
 
     // Blank/wrong digest and EOF never confirm.
-    assert_eq!(State::Accepted.step(Event::EndOfInput), Some(State::RequiresDigest));
-    assert_eq!(State::Reading.step(Event::EndOfInput), Some(State::RequiresDigest));
-    assert_ne!(
-        step(flow, Event::AnsweredMismatch),
-        State::Confirmed
+    assert_eq!(
+        State::Accepted.step(Event::EndOfInput),
+        Some(State::RequiresDigest)
     );
+    assert_eq!(
+        State::Reading.step(Event::EndOfInput),
+        Some(State::RequiresDigest)
+    );
+    assert_ne!(step(flow, Event::AnsweredMismatch), State::Confirmed);
     assert_eq!(
         State::Accepted.step(Event::AnsweredMismatch),
         Some(State::DigestMismatch)
@@ -61,14 +64,8 @@ fn write_confirmation_task_requires_explicit_full_digest_on_tty_and_staged_diges
     assert_eq!(non_interactive, State::RequiresDigest);
 
     // Prompt and read failures map to the Failed terminal.
-    assert_eq!(
-        step(State::Prompting, Event::PromptFailed),
-        State::Failed
-    );
-    assert_eq!(
-        step(State::Reading, Event::ReadFailed),
-        State::Failed
-    );
+    assert_eq!(step(State::Prompting, Event::PromptFailed), State::Failed);
+    assert_eq!(step(State::Reading, Event::ReadFailed), State::Failed);
     assert_eq!(historical_write_confirmation_flow::SPEC.open.len(), 0);
 }
 

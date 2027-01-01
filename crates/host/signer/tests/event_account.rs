@@ -10,18 +10,17 @@ use uniclaviger_data::bridge::{BridgeTransferId, BridgeWriteStep};
 use uniclaviger_data::shapes::RequestId;
 use uniclaviger_data::signer::{
     SIGNER_PROTOCOL_VERSION_V2, SignMessageRequestV2, SignatureScheme,
-    SignerGetIdentityRequestV2,
     SignerAllocateEventAccountRequest, SignerCapability, SignerChain, SignerEventAccountCapability,
-    SignerEventAccountHandle, SignerEventAccountSignature, SignerKeySlot, SignerProtocolError,
-    SignerResponseV2, SignerRetireEventAccountRequest, SignerSignEventAccountRequest,
-    SignerSlotPublicIdentity, SignerState,
+    SignerEventAccountHandle, SignerEventAccountSignature, SignerGetIdentityRequestV2,
+    SignerKeySlot, SignerProtocolError, SignerResponseV2, SignerRetireEventAccountRequest,
+    SignerSignEventAccountRequest, SignerSlotPublicIdentity, SignerState,
 };
 use uniclaviger_data::write::{MessageDigest, SignerPublicKey};
 use uniclaviger_host_signer::{
     AllocateEventInput, AllocateEventOutcome, AllocateEventTask, GetIdentityV1Input,
     GetIdentityV1Outcome, GetIdentityV1Task, GetIdentityV2Input, GetIdentityV2Outcome,
-    GetIdentityV2Task, LockInput, LockOutcome, LockReason, LockTarget, LockTask, SignChannel,
-    RetireEventInput, RetireEventOutcome, RetireEventTask, SignEventInput, SignEventOutcome,
+    GetIdentityV2Task, LockInput, LockOutcome, LockReason, LockTarget, LockTask, RetireEventInput,
+    RetireEventOutcome, RetireEventTask, SignChannel, SignEventInput, SignEventOutcome,
     SignEventTask, SignMessageV2Input, SignMessageV2Outcome, SignMessageV2Task, SignerEngine,
     StatusInput, StatusOutcome, StatusTarget, StatusTask, UnlockInput, UnlockOutcome, UnlockTask,
     allocate_event_flow, lock_flow, retire_event_flow, sign_event_flow, signer_unlock_flow,
@@ -44,7 +43,9 @@ fn legacy_locked(engine: &SignerEngine) -> bool {
     }
 }
 
-fn v1_identity(engine: &SignerEngine) -> Result<uniclaviger_data::signer::SignerIdentity, uniclaviger_data::write::WriteErrorCode> {
+fn v1_identity(
+    engine: &SignerEngine,
+) -> Result<uniclaviger_data::signer::SignerIdentity, uniclaviger_data::write::WriteErrorCode> {
     match GetIdentityV1Task::new().get_identity(
         engine,
         GetIdentityV1Input {
@@ -232,23 +233,19 @@ fn allocate_event_machine_declares_every_cell_and_rejects_illegal_events() {
         Some(allocate_event_flow::State::Validating)
     );
     assert_eq!(
-        allocate_event_flow::State::Validating
-            .step(allocate_event_flow::Event::Validated),
+        allocate_event_flow::State::Validating.step(allocate_event_flow::Event::Validated),
         Some(allocate_event_flow::State::Allocating)
     );
     assert_eq!(
-        allocate_event_flow::State::Allocating
-            .step(allocate_event_flow::Event::KeyGenerated),
+        allocate_event_flow::State::Allocating.step(allocate_event_flow::Event::KeyGenerated),
         Some(allocate_event_flow::State::IssuingHandle)
     );
     assert_eq!(
-        allocate_event_flow::State::IssuingHandle
-            .step(allocate_event_flow::Event::HandleIssued),
+        allocate_event_flow::State::IssuingHandle.step(allocate_event_flow::Event::HandleIssued),
         Some(allocate_event_flow::State::Registering)
     );
     assert_eq!(
-        allocate_event_flow::State::Registering
-            .step(allocate_event_flow::Event::Registered),
+        allocate_event_flow::State::Registering.step(allocate_event_flow::Event::Registered),
         Some(allocate_event_flow::State::Allocated)
     );
     assert_eq!(
@@ -265,33 +262,27 @@ fn allocate_event_machine_declares_every_cell_and_rejects_illegal_events() {
         Some(sign_event_flow::State::Validating)
     );
     assert_eq!(
-        sign_event_flow::State::Requested
-            .step(sign_event_flow::Event::InvalidChannel),
+        sign_event_flow::State::Requested.step(sign_event_flow::Event::InvalidChannel),
         Some(sign_event_flow::State::Rejected)
     );
     assert_eq!(
-        sign_event_flow::State::Requested
-            .step(sign_event_flow::Event::InvalidVersion),
+        sign_event_flow::State::Requested.step(sign_event_flow::Event::InvalidVersion),
         Some(sign_event_flow::State::Rejected)
     );
     assert_eq!(
-        sign_event_flow::State::Validating
-            .step(sign_event_flow::Event::Validated),
+        sign_event_flow::State::Validating.step(sign_event_flow::Event::Validated),
         Some(sign_event_flow::State::Authorizing)
     );
     assert_eq!(
-        sign_event_flow::State::Validating
-            .step(sign_event_flow::Event::Rejected),
+        sign_event_flow::State::Validating.step(sign_event_flow::Event::Rejected),
         Some(sign_event_flow::State::Rejected)
     );
     assert_eq!(
-        sign_event_flow::State::Authorizing
-            .step(sign_event_flow::Event::Authorized),
+        sign_event_flow::State::Authorizing.step(sign_event_flow::Event::Authorized),
         Some(sign_event_flow::State::Signing)
     );
     assert_eq!(
-        sign_event_flow::State::Authorizing
-            .step(sign_event_flow::Event::Rejected),
+        sign_event_flow::State::Authorizing.step(sign_event_flow::Event::Rejected),
         Some(sign_event_flow::State::Rejected)
     );
     assert_eq!(
@@ -328,28 +319,23 @@ fn allocate_event_machine_declares_every_cell_and_rejects_illegal_events() {
         Some(retire_event_flow::State::Expiring)
     );
     assert_eq!(
-        retire_event_flow::State::Requested
-            .step(retire_event_flow::Event::ServiceEnd),
+        retire_event_flow::State::Requested.step(retire_event_flow::Event::ServiceEnd),
         Some(retire_event_flow::State::Sweeping)
     );
     assert_eq!(
-        retire_event_flow::State::Requested
-            .step(retire_event_flow::Event::InvalidChannel),
+        retire_event_flow::State::Requested.step(retire_event_flow::Event::InvalidChannel),
         Some(retire_event_flow::State::Rejected)
     );
     assert_eq!(
-        retire_event_flow::State::Requested
-            .step(retire_event_flow::Event::InvalidVersion),
+        retire_event_flow::State::Requested.step(retire_event_flow::Event::InvalidVersion),
         Some(retire_event_flow::State::Rejected)
     );
     assert_eq!(
-        retire_event_flow::State::Validating
-            .step(retire_event_flow::Event::Validated),
+        retire_event_flow::State::Validating.step(retire_event_flow::Event::Validated),
         Some(retire_event_flow::State::Retiring)
     );
     assert_eq!(
-        retire_event_flow::State::Validating
-            .step(retire_event_flow::Event::AlreadyRetired),
+        retire_event_flow::State::Validating.step(retire_event_flow::Event::AlreadyRetired),
         Some(retire_event_flow::State::Retired)
     );
     assert_eq!(
@@ -365,8 +351,7 @@ fn allocate_event_machine_declares_every_cell_and_rejects_illegal_events() {
         Some(retire_event_flow::State::ServiceEnded)
     );
     assert_eq!(
-        retire_event_flow::State::Validating
-            .step(retire_event_flow::Event::Start),
+        retire_event_flow::State::Validating.step(retire_event_flow::Event::Start),
         None
     );
     assert_eq!(
@@ -689,11 +674,11 @@ fn retire_expiry_and_process_end_block_signing_and_wipe_key() {
     // Retire after signing is also accepted and still forbids signing.
     let second = allocate(&mut engine, "bridge-event-retire-2", 1_000);
     let second_request = sign_request(&second, "req-retire-2", "bridge-event-retire-2", message);
-    let signed: SignerEventAccountSignature =
-        match sign_event(&mut engine, &second_request, 1_100) {
-            SignerResponseV2::EventAccountSigned(signed) => signed,
-            other => panic!("unexpected sign {other:?}"),
-        };
+    let signed: SignerEventAccountSignature = match sign_event(&mut engine, &second_request, 1_100)
+    {
+        SignerResponseV2::EventAccountSigned(signed) => signed,
+        other => panic!("unexpected sign {other:?}"),
+    };
     verify_message(second.event_public_key(), message, &signed.signature()).unwrap();
     let second_retire = SignerRetireEventAccountRequest::new(
         SIGNER_PROTOCOL_VERSION_V2,

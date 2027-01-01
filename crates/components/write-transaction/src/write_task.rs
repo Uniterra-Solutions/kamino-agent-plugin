@@ -8,11 +8,11 @@
 
 #[cfg(test)]
 pub(crate) mod historical {
-    use uniclaviger_data::shapes::Slot;
-    use uniclaviger_data::write::*;
     use crate::digest::compute_confirmation_digest;
     use crate::intent::historical_write_intent_flow;
     use crate::intent::{instruction_summary, preview_warnings, validate_intent, validate_quote};
+    use uniclaviger_data::shapes::Slot;
+    use uniclaviger_data::write::*;
 
     uniclaviger_kernel::machine! {
         /// Independent historical execution input machine: compile -> simulate -> sign -> submit -> confirm; non-executable validation only.
@@ -347,17 +347,25 @@ pub(crate) mod historical {
 
         /// Advance one declared confirmation event. Non-stage events keep the
         /// current state and record a contract error.
-        pub fn advance(&mut self, event: HistoricalConfirmationEvent) -> historical_write_intent_flow::State {
+        pub fn advance(
+            &mut self,
+            event: HistoricalConfirmationEvent,
+        ) -> historical_write_intent_flow::State {
             if confirmation_terminal(self.state) {
                 self.record_contract_error();
                 return self.state;
             }
             let (machine_event, event_error) = match event {
-                HistoricalConfirmationEvent::IntentValid => (historical_write_intent_flow::Event::IntentValid, None),
-                HistoricalConfirmationEvent::Rejected(code) => (historical_write_intent_flow::Event::Rejected, Some(code)),
-                HistoricalConfirmationEvent::TargetReadFailed(code) => {
-                    (historical_write_intent_flow::Event::TargetReadFailed, Some(code))
+                HistoricalConfirmationEvent::IntentValid => {
+                    (historical_write_intent_flow::Event::IntentValid, None)
                 }
+                HistoricalConfirmationEvent::Rejected(code) => {
+                    (historical_write_intent_flow::Event::Rejected, Some(code))
+                }
+                HistoricalConfirmationEvent::TargetReadFailed(code) => (
+                    historical_write_intent_flow::Event::TargetReadFailed,
+                    Some(code),
+                ),
                 HistoricalConfirmationEvent::Confirmed(digest) => {
                     if self.confirmation_digest == Some(digest) {
                         (historical_write_intent_flow::Event::Confirmed, None)
@@ -368,7 +376,9 @@ pub(crate) mod historical {
                         )
                     }
                 }
-                HistoricalConfirmationEvent::Declined => (historical_write_intent_flow::Event::Declined, None),
+                HistoricalConfirmationEvent::Declined => {
+                    (historical_write_intent_flow::Event::Declined, None)
+                }
                 HistoricalConfirmationEvent::Expired => (
                     historical_write_intent_flow::Event::Expired,
                     Some(WriteErrorCode::ConfirmationExpired),
@@ -377,15 +387,20 @@ pub(crate) mod historical {
                     historical_write_intent_flow::Event::DigestMismatch,
                     Some(WriteErrorCode::ConfirmationDigestMismatch),
                 ),
-                HistoricalConfirmationEvent::TargetMismatch => (historical_write_intent_flow::Event::TargetMismatch, None),
-                HistoricalConfirmationEvent::StateChanged => (historical_write_intent_flow::Event::StateChanged, None),
+                HistoricalConfirmationEvent::TargetMismatch => {
+                    (historical_write_intent_flow::Event::TargetMismatch, None)
+                }
+                HistoricalConfirmationEvent::StateChanged => {
+                    (historical_write_intent_flow::Event::StateChanged, None)
+                }
                 HistoricalConfirmationEvent::BoundsExceeded => (
                     historical_write_intent_flow::Event::BoundsExceeded,
                     Some(WriteErrorCode::BoundsExceeded),
                 ),
-                HistoricalConfirmationEvent::PlanChangedWithinBounds => {
-                    (historical_write_intent_flow::Event::PlanChangedWithinBounds, None)
-                }
+                HistoricalConfirmationEvent::PlanChangedWithinBounds => (
+                    historical_write_intent_flow::Event::PlanChangedWithinBounds,
+                    None,
+                ),
                 HistoricalConfirmationEvent::PlanChangedOutsideBounds => (
                     historical_write_intent_flow::Event::PlanChangedOutsideBounds,
                     Some(WriteErrorCode::BoundsExceeded),
@@ -517,12 +532,16 @@ pub(crate) mod historical {
                 return self.contract_violation();
             }
             let machine_event = match event {
-                HistoricalExecutionEvent::PlanCompiled => historical_write_execution_flow::Event::PlanCompiled,
+                HistoricalExecutionEvent::PlanCompiled => {
+                    historical_write_execution_flow::Event::PlanCompiled
+                }
                 HistoricalExecutionEvent::CompileFailed(code) => {
                     self.last_error = Some(code);
                     historical_write_execution_flow::Event::CompileFailed
                 }
-                HistoricalExecutionEvent::SimulationPassed => historical_write_execution_flow::Event::SimulationPassed,
+                HistoricalExecutionEvent::SimulationPassed => {
+                    historical_write_execution_flow::Event::SimulationPassed
+                }
                 HistoricalExecutionEvent::SimulationRejected(code) => {
                     self.last_error = Some(code);
                     historical_write_execution_flow::Event::SimulationRejected
@@ -539,7 +558,8 @@ pub(crate) mod historical {
                     signature,
                     signer_public_key,
                 } => {
-                    if self.state != historical_write_execution_flow::State::AwaitingSignature || self.signed_once
+                    if self.state != historical_write_execution_flow::State::AwaitingSignature
+                        || self.signed_once
                     {
                         return self.contract_violation();
                     }
@@ -590,13 +610,19 @@ pub(crate) mod historical {
                     self.last_error = Some(code);
                     historical_write_execution_flow::Event::StatusFailed
                 }
-                HistoricalExecutionEvent::StatusAbsent => historical_write_execution_flow::Event::StatusAbsent,
+                HistoricalExecutionEvent::StatusAbsent => {
+                    historical_write_execution_flow::Event::StatusAbsent
+                }
                 HistoricalExecutionEvent::PollTimeout => {
                     self.last_error = Some(WriteErrorCode::SubmitUnknown);
                     historical_write_execution_flow::Event::PollTimeout
                 }
-                HistoricalExecutionEvent::DuplicateAccepted => historical_write_execution_flow::Event::DuplicateAccepted,
-                HistoricalExecutionEvent::ResendSameBytes => historical_write_execution_flow::Event::ResendSameBytes,
+                HistoricalExecutionEvent::DuplicateAccepted => {
+                    historical_write_execution_flow::Event::DuplicateAccepted
+                }
+                HistoricalExecutionEvent::ResendSameBytes => {
+                    historical_write_execution_flow::Event::ResendSameBytes
+                }
                 HistoricalExecutionEvent::ExpiredWithoutStatus => {
                     self.last_error = Some(WriteErrorCode::NotConfirmed);
                     historical_write_execution_flow::Event::ExpiredWithoutStatus
