@@ -335,8 +335,7 @@ fn parse_chain(
 }
 
 fn valid_route_syntax(source: BridgeChain, destination: BridgeChain) -> bool {
-    source != destination
-        && source.evm_chain_id().is_some() != destination.evm_chain_id().is_some()
+    source != destination && source.evm_chain_id().is_some() != destination.evm_chain_id().is_some()
 }
 
 fn parse_route(

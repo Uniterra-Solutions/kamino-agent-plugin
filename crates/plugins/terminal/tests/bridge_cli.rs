@@ -539,9 +539,10 @@ fn all_nine_commands_parse_and_default_to_simulate() {
     assert_eq!(
         routes_filtered.input(),
         &BridgeCommandInput::Routes {
-            route: Some(
-                BridgeRoute::new(BridgeChain::ArbitrumOne, BridgeChain::SolanaMainnetBeta)
-            ),
+            route: Some(BridgeRoute::new(
+                BridgeChain::ArbitrumOne,
+                BridgeChain::SolanaMainnetBeta
+            )),
             mode: Some(BridgeMode::Fast),
         }
     );

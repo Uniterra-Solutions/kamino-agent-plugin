@@ -10,15 +10,15 @@ use uniclaviger_data::bridge::{
 };
 use uniclaviger_data::shapes::{MintId, WalletAddress};
 use uniclaviger_evm::{
-    BuildApprovalInput, BuildApprovalTask, BuildBurnInput, BuildBurnTask,
-    BuildReceiveInput, BuildReceiveTask, DecodeTransactionInput, DecodeTransactionOutcome,
-    DecodeTransactionTask, DecodedEvmTransaction, EncodeTransactionInput, EncodeTransactionTask,
-    EncodedEvmTransaction, EstimateGasTask, EvmCall, EvmError, EvmFeeBound, EvmFeeQuote,
-    EvmHttpRequest, EvmHttpResponse, EvmProfile, EvmProgress, EvmResultClass, EvmRpcTransport,
-    EvmTask, EvmTransaction, EvmTransportError, EvmU256, FrozenEvmTransaction,
-    ReadAllowanceTask, ReadFeeQuoteTask, ReadNonceTask, ValidateCallInput, ValidateCallOutcome,
-    ValidateCallTask, VerifyAndFreezeInput, VerifyAndFreezeTask, VerifySignatureInput,
-    VerifySignatureOutcome, VerifySignatureTask, keccak256, keccak256_hex, resolve_endpoint,
+    BuildApprovalInput, BuildApprovalTask, BuildBurnInput, BuildBurnTask, BuildReceiveInput,
+    BuildReceiveTask, DecodeTransactionInput, DecodeTransactionOutcome, DecodeTransactionTask,
+    DecodedEvmTransaction, EncodeTransactionInput, EncodeTransactionTask, EncodedEvmTransaction,
+    EstimateGasTask, EvmCall, EvmError, EvmFeeBound, EvmFeeQuote, EvmHttpRequest, EvmHttpResponse,
+    EvmProfile, EvmProgress, EvmResultClass, EvmRpcTransport, EvmTask, EvmTransaction,
+    EvmTransportError, EvmU256, FrozenEvmTransaction, ReadAllowanceTask, ReadFeeQuoteTask,
+    ReadNonceTask, ValidateCallInput, ValidateCallOutcome, ValidateCallTask, VerifyAndFreezeInput,
+    VerifyAndFreezeTask, VerifySignatureInput, VerifySignatureOutcome, VerifySignatureTask,
+    keccak256, keccak256_hex, resolve_endpoint,
 };
 
 const SELECTOR_APPROVE: [u8; 4] = [0x09, 0x5e, 0xa7, 0xb3];
@@ -598,10 +598,7 @@ fn validity_checks_reject_arbitrary_calls_and_infinite_or_wrong_asset_approvals(
         .is_ok()
     );
     assert_eq!(
-        verify_and_freeze_checked(
-            eth,
-            &raw_signed_tx(1, usdc_bytes, &infinite, &signature)
-        ),
+        verify_and_freeze_checked(eth, &raw_signed_tx(1, usdc_bytes, &infinite, &signature)),
         Err(EvmError::InfiniteApprovalNotAllowed)
     );
 
@@ -649,8 +646,7 @@ fn local_signature_verification_checks_digest_key_and_role_address() {
     .try_into()
     .unwrap();
     let hash = keccak256(&public_key);
-    let address =
-        EvmAddress::from_bytes(hash[12..32].try_into().unwrap()).unwrap();
+    let address = EvmAddress::from_bytes(hash[12..32].try_into().unwrap()).unwrap();
     let outcome = VerifySignatureTask::new().run(VerifySignatureInput {
         expected_public_key: &public_key,
         expected_address: &address,
@@ -658,7 +654,10 @@ fn local_signature_verification_checks_digest_key_and_role_address() {
         signature: &signature,
     });
     assert_eq!(outcome, VerifySignatureOutcome::Verified);
-    assert_eq!(outcome.terminal_state(), uniclaviger_evm::verify_signature_flow::State::Verified);
+    assert_eq!(
+        outcome.terminal_state(),
+        uniclaviger_evm::verify_signature_flow::State::Verified
+    );
     assert_eq!(outcome.into_result(), Ok(()));
 
     let mut wrong_digest = digest;
@@ -703,8 +702,9 @@ fn local_signature_verification_checks_digest_key_and_role_address() {
     );
 
     let mut high_s = signature;
-    high_s[32..64]
-        .copy_from_slice(&decode_hex("0x8cf5262da28474b35760746fe85537aa4fac560ed4dc600c25264732160e029a"));
+    high_s[32..64].copy_from_slice(&decode_hex(
+        "0x8cf5262da28474b35760746fe85537aa4fac560ed4dc600c25264732160e029a",
+    ));
     assert_eq!(
         VerifySignatureTask::new()
             .run(VerifySignatureInput {
@@ -786,9 +786,7 @@ fn transaction_encoding_and_decoding_are_independently_invertible() {
     let signing_digest = encoded.signing_digest().unwrap();
     assert_ne!(hash, signing_digest);
     assert_eq!(
-        verify_and_freeze_checked(eth, &signed)
-            .unwrap()
-            .signature(),
+        verify_and_freeze_checked(eth, &signed).unwrap().signature(),
         signature
     );
     assert_eq!(
@@ -834,13 +832,22 @@ fn transaction_encoding_and_decoding_are_independently_invertible() {
 
     let mut trailing = signed.clone();
     trailing.push(0);
-    assert_eq!(decode_transaction_checked(&trailing), Err(EvmError::DecodeFailed));
+    assert_eq!(
+        decode_transaction_checked(&trailing),
+        Err(EvmError::DecodeFailed)
+    );
     let mut truncated = signed.clone();
     truncated.pop();
-    assert_eq!(decode_transaction_checked(&truncated), Err(EvmError::DecodeFailed));
+    assert_eq!(
+        decode_transaction_checked(&truncated),
+        Err(EvmError::DecodeFailed)
+    );
     let mut wrong_type = signed.clone();
     wrong_type[0] = 0x01;
-    assert_eq!(decode_transaction_checked(&wrong_type), Err(EvmError::DecodeFailed));
+    assert_eq!(
+        decode_transaction_checked(&wrong_type),
+        Err(EvmError::DecodeFailed)
+    );
     assert_eq!(decode_transaction_checked(&[]), Err(EvmError::DecodeFailed));
     assert_eq!(
         verify_and_freeze_checked(eth, &unsigned),
@@ -869,7 +876,10 @@ fn fee_quote_and_fee_bound_enforce_limits() {
         EvmFeeQuote::from_base_fee_and_priority(0, 10),
         Err(EvmError::FeeUnavailable)
     );
-    assert_eq!(EvmFeeQuote::checked_base_fee(0), Err(EvmError::FeeUnavailable));
+    assert_eq!(
+        EvmFeeQuote::checked_base_fee(0),
+        Err(EvmError::FeeUnavailable)
+    );
     assert_eq!(
         EvmFeeQuote::checked_base_fee(1_000_000_000).unwrap(),
         1_000_000_000

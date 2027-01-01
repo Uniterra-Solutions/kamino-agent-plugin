@@ -376,9 +376,7 @@ impl ResolveEvidenceTask {
             Ok(ResolvedEvidence::Message(resolved)) => {
                 ResolveEvidenceOutcome::Matched(ResolvedEvidence::Message(resolved))
             }
-            Err(JudgedEvidenceError::IdentityMismatch) => {
-                ResolveEvidenceOutcome::IdentityMismatch
-            }
+            Err(JudgedEvidenceError::IdentityMismatch) => ResolveEvidenceOutcome::IdentityMismatch,
             Err(JudgedEvidenceError::InvalidAttestation) => {
                 ResolveEvidenceOutcome::InvalidAttestation
             }
@@ -449,7 +447,9 @@ enum JudgedEvidenceError {
     InvalidAttestation,
 }
 
-fn source_identity(record: &BridgeTransferRecord) -> (Option<BridgeWriteStep>, Option<BridgeTransactionIdentity>) {
+fn source_identity(
+    record: &BridgeTransferRecord,
+) -> (Option<BridgeWriteStep>, Option<BridgeTransactionIdentity>) {
     let burn_tx = record
         .burn_tx()
         .cloned()
@@ -553,7 +553,6 @@ fn judge_observed_evidence(
         message_id: observed.message_id,
     })
 }
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StatusEvidenceClass {
@@ -1270,18 +1269,18 @@ impl InspectTransferOutcome {
 
     pub fn answer(&self) -> Option<&InspectTransferAnswer> {
         match self {
-            Self::Progress(answer)
-            | Self::Partial(answer)
-            | Self::ManualIntervention(answer) => Some(answer),
+            Self::Progress(answer) | Self::Partial(answer) | Self::ManualIntervention(answer) => {
+                Some(answer)
+            }
             Self::NotFound | Self::AmbiguousSource => None,
         }
     }
 
     pub fn into_answer(self) -> Option<InspectTransferAnswer> {
         match self {
-            Self::Progress(answer)
-            | Self::Partial(answer)
-            | Self::ManualIntervention(answer) => Some(answer),
+            Self::Progress(answer) | Self::Partial(answer) | Self::ManualIntervention(answer) => {
+                Some(answer)
+            }
             Self::NotFound | Self::AmbiguousSource => None,
         }
     }
@@ -1388,7 +1387,9 @@ fn judge_status(
     let mut transitions: Vec<RecordTransition> = Vec::new();
     let mut proof_answer: Option<RefreshProofAnswer> = None;
     let (selected_source_step, source_tx) = source_identity(&record);
-    let source_step = source.map(|observation| observation.step).or(selected_source_step);
+    let source_step = source
+        .map(|observation| observation.step)
+        .or(selected_source_step);
     let source_state = source.map(|observation| observation.state);
     let mut destination_tx = record.receive().tx().cloned();
     let mut attestation_field: Option<IrisAttestation> = None;
@@ -1494,7 +1495,10 @@ fn judge_status(
         if let Some(tx) = source_tx.clone()
             && let Some(message_id) = observation.message_id
         {
-            if record.message_id().is_some_and(|recorded| recorded != message_id) {
+            if record
+                .message_id()
+                .is_some_and(|recorded| recorded != message_id)
+            {
                 conflicting = true;
             }
             let needs_reconcile = record.burn().state() != BridgeStepState::Confirmed
@@ -1605,10 +1609,7 @@ fn judge_status(
     let mut proof_request = None;
     if !completed_final
         && !consumed
-        && (matches!(
-            source_state,
-            None | Some(SourceEvidenceState::Confirmed)
-        ))
+        && (matches!(source_state, None | Some(SourceEvidenceState::Confirmed)))
     {
         if let (Some(tx), Some(message_id)) = (source_tx.clone(), effective_message_id(&record)) {
             if record.burn().state() == BridgeStepState::Confirmed
@@ -2354,13 +2355,10 @@ fn resume_terminal(action: BridgeResumeAction, fatal: bool) -> resume_transfer_f
         | BridgeResumeAction::SimulateApprove
         | BridgeResumeAction::SimulateBurn
         | BridgeResumeAction::CheckStatus => resume_transfer_flow::State::Restored,
-        BridgeResumeAction::WaitForAttestation
-        | BridgeResumeAction::RequestReattestationOnly => {
+        BridgeResumeAction::WaitForAttestation | BridgeResumeAction::RequestReattestationOnly => {
             resume_transfer_flow::State::AwaitProof
         }
-        BridgeResumeAction::SimulateReceive => {
-            resume_transfer_flow::State::ReceivePossible
-        }
+        BridgeResumeAction::SimulateReceive => resume_transfer_flow::State::ReceivePossible,
         BridgeResumeAction::Complete => resume_transfer_flow::State::Complete,
         BridgeResumeAction::ManualIntervention | BridgeResumeAction::Failed => {
             resume_transfer_flow::State::ManualIntervention

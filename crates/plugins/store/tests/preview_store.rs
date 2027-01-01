@@ -299,7 +299,10 @@ fn preview_symlink_corrupt_size_version_permissions_and_owner_checks_reject() {
     let backup = temp.path.join("backup.json");
     fs::rename(&file, &backup).unwrap();
     symlink(&backup, &file).unwrap();
-    assert_refused(preview_load(&store, d, now(NOW)), SafeErrorCode::SettingCorrupt);
+    assert_refused(
+        preview_load(&store, d, now(NOW)),
+        SafeErrorCode::SettingCorrupt,
+    );
     assert_eq!(fs::read(&backup).unwrap(), original);
     fs::remove_file(&file).unwrap();
     fs::rename(&backup, &file).unwrap();
@@ -308,13 +311,19 @@ fn preview_symlink_corrupt_size_version_permissions_and_owner_checks_reject() {
     let lock_backup = temp.path.join("lock-backup");
     fs::rename(lock_path(&temp.path), &lock_backup).unwrap();
     symlink(&lock_backup, lock_path(&temp.path)).unwrap();
-    assert_refused(preview_load(&store, d, now(NOW)), SafeErrorCode::SettingCorrupt);
+    assert_refused(
+        preview_load(&store, d, now(NOW)),
+        SafeErrorCode::SettingCorrupt,
+    );
     fs::remove_file(lock_path(&temp.path)).unwrap();
     fs::rename(&lock_backup, lock_path(&temp.path)).unwrap();
 
     // Wrong file mode is rejected and remains unaccepted after restore.
     fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
-    assert_refused(preview_load(&store, d, now(NOW)), SafeErrorCode::SettingCorrupt);
+    assert_refused(
+        preview_load(&store, d, now(NOW)),
+        SafeErrorCode::SettingCorrupt,
+    );
     fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(
         preview_load(&store, d, now(NOW)),
@@ -323,7 +332,10 @@ fn preview_symlink_corrupt_size_version_permissions_and_owner_checks_reject() {
 
     // Wrong directory mode is rejected.
     fs::set_permissions(preview_dir(&temp.path), fs::Permissions::from_mode(0o755)).unwrap();
-    assert_refused(preview_load(&store, d, now(NOW)), SafeErrorCode::SettingCorrupt);
+    assert_refused(
+        preview_load(&store, d, now(NOW)),
+        SafeErrorCode::SettingCorrupt,
+    );
     fs::set_permissions(preview_dir(&temp.path), fs::Permissions::from_mode(0o700)).unwrap();
 
     // Corrupt bytes are rejected with the typed corrupt reason.
@@ -348,7 +360,10 @@ fn preview_symlink_corrupt_size_version_permissions_and_owner_checks_reject() {
         bad_version.terminal_state(),
         load_position_preview_flow::State::BadVersion
     );
-    assert_refused(bad_version.process_result(), SafeErrorCode::SettingInvalidVersion);
+    assert_refused(
+        bad_version.process_result(),
+        SafeErrorCode::SettingInvalidVersion,
+    );
 
     // Non-normalized uppercase digest text is rejected.
     let uppercase_digest = String::from_utf8(original.clone())
@@ -356,7 +371,10 @@ fn preview_symlink_corrupt_size_version_permissions_and_owner_checks_reject() {
         .replace(&d.to_hex(), &d.to_hex().to_uppercase());
     assert_ne!(uppercase_digest.as_bytes(), original.as_slice());
     fs::write(&file, uppercase_digest.as_bytes()).unwrap();
-    assert_refused(preview_load(&store, d, now(NOW)), SafeErrorCode::SettingCorrupt);
+    assert_refused(
+        preview_load(&store, d, now(NOW)),
+        SafeErrorCode::SettingCorrupt,
+    );
 
     // A valid record stored under another digest path is corrupt.
     fs::write(&file, &original).unwrap();
@@ -367,16 +385,25 @@ fn preview_symlink_corrupt_size_version_permissions_and_owner_checks_reject() {
         ProcessResult::Completed(other_record)
     );
     fs::write(record_path(&temp.path, other), &original).unwrap();
-    assert_refused(preview_load(&store, other, now(NOW)), SafeErrorCode::SettingCorrupt);
+    assert_refused(
+        preview_load(&store, other, now(NOW)),
+        SafeErrorCode::SettingCorrupt,
+    );
 
     // Abnormal file size is rejected before decode.
     fs::write(&file, vec![b'x'; 512 * 1024 + 1]).unwrap();
-    assert_refused(preview_load(&store, d, now(NOW)), SafeErrorCode::SettingCorrupt);
+    assert_refused(
+        preview_load(&store, d, now(NOW)),
+        SafeErrorCode::SettingCorrupt,
+    );
 
     // A directory at the record path is not a regular file.
     fs::remove_file(&file).unwrap();
     fs::create_dir(&file).unwrap();
-    assert_refused(preview_load(&store, d, now(NOW)), SafeErrorCode::SettingCorrupt);
+    assert_refused(
+        preview_load(&store, d, now(NOW)),
+        SafeErrorCode::SettingCorrupt,
+    );
 }
 
 #[test]
@@ -484,12 +511,7 @@ fn preview_signature_and_outcome_transitions_are_validated_and_preserve_signatur
         RecordPositionSignatureOutcome::IllegalTransition(_)
     ));
     assert_not_completed(before_claim.process_result());
-    let before_claim_close = task.close(
-        d,
-        Revision::INITIAL,
-        PreviewOutcome::Unknown,
-        now(NOW),
-    );
+    let before_claim_close = task.close(d, Revision::INITIAL, PreviewOutcome::Unknown, now(NOW));
     assert_eq!(
         before_claim_close.terminal_state(),
         close_position_preview_flow::State::IllegalTransition
@@ -508,14 +530,16 @@ fn preview_signature_and_outcome_transitions_are_validated_and_preserve_signatur
     assert_eq!(claimed.revision(), Revision(1));
 
     // Wrong order, wrong revision, wrong signature and backwards clock fail.
-    assert_not_completed(preview_record_signature(&store,
+    assert_not_completed(preview_record_signature(
+        &store,
         d,
         Revision(1),
         sig,
         PreviewSignatureStage::Frozen,
         now(NOW + 100),
     ));
-    assert_not_completed(preview_record_signature(&store,
+    assert_not_completed(preview_record_signature(
+        &store,
         d,
         Revision(1),
         sig,
@@ -594,14 +618,16 @@ fn preview_signature_and_outcome_transitions_are_validated_and_preserve_signatur
         PreviewState::SignedVerified { signature, signed_at }
             if *signature == sig && *signed_at == now(NOW + 100)
     ));
-    assert_not_completed(preview_record_signature(&store,
+    assert_not_completed(preview_record_signature(
+        &store,
         d,
         Revision(2),
         sig,
         PreviewSignatureStage::SignedVerified,
         now(NOW + 150),
     ));
-    assert_not_completed(preview_record_signature(&store,
+    assert_not_completed(preview_record_signature(
+        &store,
         d,
         Revision(2),
         sig,
@@ -689,12 +715,20 @@ fn preview_signature_and_outcome_transitions_are_validated_and_preserve_signatur
         ClosePositionPreviewOutcome::IllegalTransition(_)
     ));
     assert_not_completed(terminal_close.process_result());
-    let conflict_close = task.close(d, Revision::INITIAL, PreviewOutcome::Unknown, now(NOW + 500));
+    let conflict_close = task.close(
+        d,
+        Revision::INITIAL,
+        PreviewOutcome::Unknown,
+        now(NOW + 500),
+    );
     assert_eq!(
         conflict_close.terminal_state(),
         close_position_preview_flow::State::RevisionConflict
     );
-    assert_refused(conflict_close.process_result(), SafeErrorCode::WriteConflict);
+    assert_refused(
+        conflict_close.process_result(),
+        SafeErrorCode::WriteConflict,
+    );
     let terminal_record = RecordPositionSignatureTask::new(&store).record(
         d,
         Revision(5),
@@ -756,7 +790,8 @@ fn preview_signature_and_outcome_transitions_are_validated_and_preserve_signatur
         ProcessResult::Completed(_)
     ));
     assert!(matches!(
-        preview_record_signature(&store,
+        preview_record_signature(
+            &store,
             unknown_digest,
             Revision(1),
             sig,
@@ -766,7 +801,8 @@ fn preview_signature_and_outcome_transitions_are_validated_and_preserve_signatur
         ProcessResult::Completed(_)
     ));
     assert!(matches!(
-        preview_record_signature(&store,
+        preview_record_signature(
+            &store,
             unknown_digest,
             Revision(2),
             sig,
@@ -868,7 +904,8 @@ fn preview_expiry_is_reclaimed_except_unknown_signature_is_retained() {
         ProcessResult::Completed(_)
     ));
     assert!(matches!(
-        preview_record_signature(&store,
+        preview_record_signature(
+            &store,
             unknown_digest,
             Revision(1),
             sig,
@@ -878,7 +915,8 @@ fn preview_expiry_is_reclaimed_except_unknown_signature_is_retained() {
         ProcessResult::Completed(_)
     ));
     assert!(matches!(
-        preview_record_signature(&store,
+        preview_record_signature(
+            &store,
             unknown_digest,
             Revision(2),
             sig,
@@ -925,8 +963,12 @@ fn preview_run_matches_tuple_contract_and_rejects_tampered_immutable_fields() {
         created.terminal_state(),
         create_position_preview_flow::State::Created
     );
-    assert_eq!(created.process_result(), ProcessResult::Completed(available.clone()));
-    let claimed = match preview_claim(&store, d, Revision::INITIAL, now(NOW + 100)).process_result() {
+    assert_eq!(
+        created.process_result(),
+        ProcessResult::Completed(available.clone())
+    );
+    let claimed = match preview_claim(&store, d, Revision::INITIAL, now(NOW + 100)).process_result()
+    {
         ProcessResult::Completed(record) => record,
         other => panic!("claim failed: {other:?}"),
     };
@@ -989,7 +1031,12 @@ fn preview_blocked_namespace_and_unwritable_dir_never_overwrite_existing_record(
     let blocked_store = LocalStore::new(&blocked_root);
     let d = digest(0x71);
     let available = record(d, "nonce-blocked", Revision::INITIAL);
-    assert_not_completed(create(&blocked_store, &available, Revision::INITIAL, now(NOW)));
+    assert_not_completed(create(
+        &blocked_store,
+        &available,
+        Revision::INITIAL,
+        now(NOW),
+    ));
 
     // An insecure directory is refused and leaves the existing record intact.
     let temp = TempDir::new("blocked-write");
@@ -1003,7 +1050,9 @@ fn preview_blocked_namespace_and_unwritable_dir_never_overwrite_existing_record(
     let file = record_path(&temp.path, d);
     let before = fs::read(&file).unwrap();
     fs::set_permissions(preview_dir(&temp.path), fs::Permissions::from_mode(0o500)).unwrap();
-    assert_not_completed(preview_claim(&store, d, Revision::INITIAL, now(NOW + 100)).process_result());
+    assert_not_completed(
+        preview_claim(&store, d, Revision::INITIAL, now(NOW + 100)).process_result(),
+    );
     fs::set_permissions(preview_dir(&temp.path), fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(fs::read(&file).unwrap(), before);
 

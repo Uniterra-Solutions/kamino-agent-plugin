@@ -564,7 +564,6 @@ fn valid_source_domain_for_evm_destination(destination: BridgeChain, source_doma
     }
 }
 
-
 machine! {
     /// DecodeAbiBytes operation: decode one ABI-encoded single dynamic
     /// `bytes` argument (offset 32, length, zero-padded body). Every other cell
@@ -667,7 +666,6 @@ impl DecodeAbiBytesTask {
         }
     }
 }
-
 
 machine! {
     /// ExtractDeposit operation: extract the single matching CCTP V2 event from one
@@ -821,7 +819,6 @@ impl ExtractDepositTask {
     }
 }
 
-
 machine! {
     /// ExtractBurn operation: extract the single matching CCTP V2 event from one
     /// profile-bound receipt. Reverted receipts, missing/removed/mismatched
@@ -974,7 +971,6 @@ impl ExtractBurnTask {
     }
 }
 
-
 machine! {
     /// ExtractReceive operation: extract the single matching CCTP V2 event from one
     /// profile-bound receipt. Reverted receipts, missing/removed/mismatched
@@ -1126,7 +1122,6 @@ impl ExtractReceiveTask {
         }
     }
 }
-
 
 /// One decoded `MessageSent(bytes)` candidate log payload from a receipt.
 #[derive(Debug, Clone, PartialEq, Eq)]

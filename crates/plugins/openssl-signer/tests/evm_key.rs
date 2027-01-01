@@ -49,7 +49,9 @@ fn inspect_snapshot(path: &Path) -> Result<KeyFileSnapshot, WriteErrorCode> {
     InspectKeyTask::new().inspect(path).into_result()
 }
 
-fn probe(input: ProbeInput) -> Result<uniclaviger_openssl_signer::OpenSslCapabilities, WriteErrorCode> {
+fn probe(
+    input: ProbeInput,
+) -> Result<uniclaviger_openssl_signer::OpenSslCapabilities, WriteErrorCode> {
     ProbeTask::new().probe(input).into_result()
 }
 
@@ -257,7 +259,10 @@ fn known_public_vector_address_and_signature_verify() {
     assert_eq!(unlocked.public_key(), &public_key);
     assert_eq!(unlocked.address(), &address);
 
-    let signed = SignDigestTask::new().sign(&unlocked, &digest).into_result().unwrap();
+    let signed = SignDigestTask::new()
+        .sign(&unlocked, &digest)
+        .into_result()
+        .unwrap();
     verify_evm_digest(&public_key, &address, &digest, &signed).unwrap();
     verify_with_independent_openssl(&public_key, &digest, &signed);
 
@@ -286,7 +291,10 @@ fn correct_passphrase_unlocks_evm_signs_verifies_and_zeroizes() {
     assert!(!format!("{unlocked:?}").contains("PRIVATE KEY"));
 
     let digest = MessageDigest::from_bytes([0x5a; 32]);
-    let signature = SignDigestTask::new().sign(&unlocked, &digest).into_result().unwrap();
+    let signature = SignDigestTask::new()
+        .sign(&unlocked, &digest)
+        .into_result()
+        .unwrap();
     assert!(matches!(signature.v(), 27 | 28));
     assert_eq!(signature.bytes().len(), 65);
     verify_evm_digest(&key.public_key, &key.address, &digest, &signature).unwrap();
@@ -294,7 +302,10 @@ fn correct_passphrase_unlocks_evm_signs_verifies_and_zeroizes() {
 
     // A second independent signature over the same digest is also valid and
     // canonical low-S.
-    let second = SignDigestTask::new().sign(&unlocked, &digest).into_result().unwrap();
+    let second = SignDigestTask::new()
+        .sign(&unlocked, &digest)
+        .into_result()
+        .unwrap();
     verify_evm_digest(&key.public_key, &key.address, &digest, &second).unwrap();
     verify_with_independent_openssl(&key.public_key, &digest, &second);
 
@@ -597,7 +608,12 @@ fn probe_reports_secp256k1_and_ed25519_behaviour_is_unchanged() {
         probe(ProbeInput::with_algorithms(MIN_OPENSSL_NUMBER, true, false)).unwrap();
     assert!(!evm_unavailable.secp256k1_supported());
     assert_eq!(
-        probe(ProbeInput::with_algorithms(MIN_OPENSSL_NUMBER - 1, true, true)).err(),
+        probe(ProbeInput::with_algorithms(
+            MIN_OPENSSL_NUMBER - 1,
+            true,
+            true
+        ))
+        .err(),
         Some(WriteErrorCode::OpenSslUnsupported)
     );
     assert_eq!(

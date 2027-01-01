@@ -81,11 +81,7 @@ fn slot_identity(
     }
 }
 
-fn v1_sign(
-    engine: &mut SignerEngine,
-    request: &SignMessageRequest,
-    now_ms: u64,
-) -> SignerResponse {
+fn v1_sign(engine: &mut SignerEngine, request: &SignMessageRequest, now_ms: u64) -> SignerResponse {
     match SignMessageV1Task::new().sign(
         engine,
         SignMessageV1Input {
@@ -158,9 +154,7 @@ fn unlock_legacy(
         },
     ) {
         UnlockOutcome::Unlocked(_) => uniclaviger_openssl_signer::ControlResponse::Unlocked,
-        UnlockOutcome::Rejected(code) => {
-            uniclaviger_openssl_signer::ControlResponse::Error(code)
-        }
+        UnlockOutcome::Rejected(code) => uniclaviger_openssl_signer::ControlResponse::Error(code),
         UnlockOutcome::Unavailable => panic!("legacy Solana slot is always available"),
     }
 }
@@ -179,9 +173,7 @@ fn unlock_for_slot(
             now_ms,
         },
     ) {
-        UnlockOutcome::Unlocked(_) => {
-            Ok(uniclaviger_openssl_signer::ControlResponse::Unlocked)
-        }
+        UnlockOutcome::Unlocked(_) => Ok(uniclaviger_openssl_signer::ControlResponse::Unlocked),
         UnlockOutcome::Rejected(code) => {
             Ok(uniclaviger_openssl_signer::ControlResponse::Error(code))
         }
@@ -381,43 +373,35 @@ fn unlock_machine_declares_every_cell() {
         Some(allocate_event_flow::State::Validating)
     );
     assert_eq!(
-        allocate_event_flow::State::Requested
-            .step(allocate_event_flow::Event::InvalidChannel),
+        allocate_event_flow::State::Requested.step(allocate_event_flow::Event::InvalidChannel),
         Some(allocate_event_flow::State::Rejected)
     );
     assert_eq!(
-        allocate_event_flow::State::Requested
-            .step(allocate_event_flow::Event::InvalidVersion),
+        allocate_event_flow::State::Requested.step(allocate_event_flow::Event::InvalidVersion),
         Some(allocate_event_flow::State::Rejected)
     );
     assert_eq!(
-        allocate_event_flow::State::Requested
-            .step(allocate_event_flow::Event::InvalidPurpose),
+        allocate_event_flow::State::Requested.step(allocate_event_flow::Event::InvalidPurpose),
         Some(allocate_event_flow::State::Rejected)
     );
     assert_eq!(
-        allocate_event_flow::State::Requested
-            .step(allocate_event_flow::Event::SlotUnavailable),
+        allocate_event_flow::State::Requested.step(allocate_event_flow::Event::SlotUnavailable),
         Some(allocate_event_flow::State::Rejected)
     );
     assert_eq!(
-        allocate_event_flow::State::Validating
-            .step(allocate_event_flow::Event::Validated),
+        allocate_event_flow::State::Validating.step(allocate_event_flow::Event::Validated),
         Some(allocate_event_flow::State::Allocating)
     );
     assert_eq!(
-        allocate_event_flow::State::Allocating
-            .step(allocate_event_flow::Event::KeyGenerated),
+        allocate_event_flow::State::Allocating.step(allocate_event_flow::Event::KeyGenerated),
         Some(allocate_event_flow::State::IssuingHandle)
     );
     assert_eq!(
-        allocate_event_flow::State::IssuingHandle
-            .step(allocate_event_flow::Event::HandleIssued),
+        allocate_event_flow::State::IssuingHandle.step(allocate_event_flow::Event::HandleIssued),
         Some(allocate_event_flow::State::Registering)
     );
     assert_eq!(
-        allocate_event_flow::State::Registering
-            .step(allocate_event_flow::Event::Registered),
+        allocate_event_flow::State::Registering.step(allocate_event_flow::Event::Registered),
         Some(allocate_event_flow::State::Allocated)
     );
     assert_eq!(
@@ -429,28 +413,23 @@ fn unlock_machine_declares_every_cell() {
         Some(sign_event_flow::State::Validating)
     );
     assert_eq!(
-        sign_event_flow::State::Requested
-            .step(sign_event_flow::Event::InvalidChannel),
+        sign_event_flow::State::Requested.step(sign_event_flow::Event::InvalidChannel),
         Some(sign_event_flow::State::Rejected)
     );
     assert_eq!(
-        sign_event_flow::State::Requested
-            .step(sign_event_flow::Event::InvalidVersion),
+        sign_event_flow::State::Requested.step(sign_event_flow::Event::InvalidVersion),
         Some(sign_event_flow::State::Rejected)
     );
     assert_eq!(
-        sign_event_flow::State::Validating
-            .step(sign_event_flow::Event::Validated),
+        sign_event_flow::State::Validating.step(sign_event_flow::Event::Validated),
         Some(sign_event_flow::State::Authorizing)
     );
     assert_eq!(
-        sign_event_flow::State::Validating
-            .step(sign_event_flow::Event::Rejected),
+        sign_event_flow::State::Validating.step(sign_event_flow::Event::Rejected),
         Some(sign_event_flow::State::Rejected)
     );
     assert_eq!(
-        sign_event_flow::State::Authorizing
-            .step(sign_event_flow::Event::Authorized),
+        sign_event_flow::State::Authorizing.step(sign_event_flow::Event::Authorized),
         Some(sign_event_flow::State::Signing)
     );
     assert_eq!(
@@ -458,8 +437,7 @@ fn unlock_machine_declares_every_cell() {
         Some(sign_event_flow::State::Signed)
     );
     assert_eq!(
-        sign_event_flow::State::Signing
-            .step(sign_event_flow::Event::Authorized),
+        sign_event_flow::State::Signing.step(sign_event_flow::Event::Authorized),
         None
     );
     assert_eq!(
@@ -479,13 +457,11 @@ fn unlock_machine_declares_every_cell() {
         Some(retire_event_flow::State::Sweeping)
     );
     assert_eq!(
-        retire_event_flow::State::Validating
-            .step(retire_event_flow::Event::Validated),
+        retire_event_flow::State::Validating.step(retire_event_flow::Event::Validated),
         Some(retire_event_flow::State::Retiring)
     );
     assert_eq!(
-        retire_event_flow::State::Validating
-            .step(retire_event_flow::Event::AlreadyRetired),
+        retire_event_flow::State::Validating.step(retire_event_flow::Event::AlreadyRetired),
         Some(retire_event_flow::State::Retired)
     );
     assert_eq!(
@@ -501,8 +477,7 @@ fn unlock_machine_declares_every_cell() {
         Some(retire_event_flow::State::ServiceEnded)
     );
     assert_eq!(
-        retire_event_flow::State::Requested
-            .step(retire_event_flow::Event::Validated),
+        retire_event_flow::State::Requested.step(retire_event_flow::Event::Validated),
         None
     );
     assert_eq!(
@@ -514,8 +489,7 @@ fn unlock_machine_declares_every_cell() {
         Some(get_identity_v1_flow::State::Resolving)
     );
     assert_eq!(
-        get_identity_v1_flow::State::Requested
-            .step(get_identity_v1_flow::Event::InvalidChannel),
+        get_identity_v1_flow::State::Requested.step(get_identity_v1_flow::Event::InvalidChannel),
         Some(get_identity_v1_flow::State::Rejected)
     );
     assert_eq!(
@@ -531,13 +505,11 @@ fn unlock_machine_declares_every_cell() {
         Some(get_identity_v2_flow::State::Resolving)
     );
     assert_eq!(
-        get_identity_v2_flow::State::Requested
-            .step(get_identity_v2_flow::Event::InvalidVersion),
+        get_identity_v2_flow::State::Requested.step(get_identity_v2_flow::Event::InvalidVersion),
         Some(get_identity_v2_flow::State::Rejected)
     );
     assert_eq!(
-        get_identity_v2_flow::State::Requested
-            .step(get_identity_v2_flow::Event::InvalidCapability),
+        get_identity_v2_flow::State::Requested.step(get_identity_v2_flow::Event::InvalidCapability),
         Some(get_identity_v2_flow::State::Rejected)
     );
     assert_eq!(
@@ -549,13 +521,11 @@ fn unlock_machine_declares_every_cell() {
         Some(sign_message_v1_flow::State::Validating)
     );
     assert_eq!(
-        sign_message_v1_flow::State::Validating
-            .step(sign_message_v1_flow::Event::Validated),
+        sign_message_v1_flow::State::Validating.step(sign_message_v1_flow::Event::Validated),
         Some(sign_message_v1_flow::State::Authorizing)
     );
     assert_eq!(
-        sign_message_v1_flow::State::Authorizing
-            .step(sign_message_v1_flow::Event::Authorized),
+        sign_message_v1_flow::State::Authorizing.step(sign_message_v1_flow::Event::Authorized),
         Some(sign_message_v1_flow::State::Signing)
     );
     assert_eq!(
@@ -563,8 +533,7 @@ fn unlock_machine_declares_every_cell() {
         Some(sign_message_v1_flow::State::Signed)
     );
     assert_eq!(
-        sign_message_v1_flow::State::Signing
-            .step(sign_message_v1_flow::Event::Authorized),
+        sign_message_v1_flow::State::Signing.step(sign_message_v1_flow::Event::Authorized),
         None
     );
     assert_eq!(
@@ -572,13 +541,11 @@ fn unlock_machine_declares_every_cell() {
         Some(sign_message_v2_flow::State::Validating)
     );
     assert_eq!(
-        sign_message_v2_flow::State::Validating
-            .step(sign_message_v2_flow::Event::Rejected),
+        sign_message_v2_flow::State::Validating.step(sign_message_v2_flow::Event::Rejected),
         Some(sign_message_v2_flow::State::Rejected)
     );
     assert_eq!(
-        sign_message_v2_flow::State::Authorizing
-            .step(sign_message_v2_flow::Event::Authorized),
+        sign_message_v2_flow::State::Authorizing.step(sign_message_v2_flow::Event::Authorized),
         Some(sign_message_v2_flow::State::Signing)
     );
     assert_eq!(
@@ -1013,7 +980,12 @@ fn dual_slot_separation_unlock_signing_binding_and_audit() {
 
     // Wrong EVM passphrase only increments the EVM failure counter.
     assert_eq!(
-        unlock_for_slot(&mut engine, SignerKeySlot::EvmEcdsa, pass(b"wrong evm pass"), 30_000),
+        unlock_for_slot(
+            &mut engine,
+            SignerKeySlot::EvmEcdsa,
+            pass(b"wrong evm pass"),
+            30_000
+        ),
         Ok(uniclaviger_openssl_signer::ControlResponse::Error(
             WriteErrorCode::WrongPassphrase
         ))
@@ -1314,7 +1286,12 @@ fn dual_slot_independent_timeout_keychange_cooldown_and_missing_slot() {
             && event.detail() == "key_file_changed"
     }));
     assert_eq!(
-        unlock_for_slot(&mut engine, SignerKeySlot::EvmEcdsa, pass(rotated_evm_pass), 32_000),
+        unlock_for_slot(
+            &mut engine,
+            SignerKeySlot::EvmEcdsa,
+            pass(rotated_evm_pass),
+            32_000
+        ),
         Ok(uniclaviger_openssl_signer::ControlResponse::Unlocked)
     );
     assert_eq!(
@@ -1403,7 +1380,12 @@ fn dual_slot_independent_timeout_keychange_cooldown_and_missing_slot() {
         Err(SignerProtocolError::UnsupportedCapability)
     );
     assert_eq!(
-        unlock_for_slot(&mut legacy_engine, SignerKeySlot::EvmEcdsa, pass(b"anything"), 0),
+        unlock_for_slot(
+            &mut legacy_engine,
+            SignerKeySlot::EvmEcdsa,
+            pass(b"anything"),
+            0
+        ),
         Err(SignerProtocolError::UnsupportedCapability)
     );
     assert!(status_locked(&legacy_engine));
@@ -1419,7 +1401,12 @@ fn dual_slot_independent_timeout_keychange_cooldown_and_missing_slot() {
         SignerResponseV2::Error(SignerProtocolError::UnsupportedCapability)
     );
     assert_eq!(
-        unlock_for_slot(&mut legacy_engine, SignerKeySlot::SolanaEd25519, pass(sol_pass), 10_000),
+        unlock_for_slot(
+            &mut legacy_engine,
+            SignerKeySlot::SolanaEd25519,
+            pass(sol_pass),
+            10_000
+        ),
         Ok(uniclaviger_openssl_signer::ControlResponse::Unlocked)
     );
     assert_eq!(

@@ -22,10 +22,10 @@ use uniclaviger_data::write::{SignerPublicKey, WriteErrorCode};
 use uniclaviger_kernel::machine;
 
 use crate::protocol::{
-    ClientFailure, FRAME_VERSION, Frame, KIND_GET_IDENTITY, PrepareRequestInput,
-    PrepareRequestOutcome, PrepareRequestTask, SignReply, ValidateReplyExpectation,
-    ValidateReplyOutcome, ValidateReplyTask, ValidateReplyV2Expectation, ValidateReplyV2Outcome,
-    ValidateReplyV2Task, EncodeRequestV2Outcome, EncodeRequestV2Task, read_frame, write_frame,
+    ClientFailure, EncodeRequestV2Outcome, EncodeRequestV2Task, FRAME_VERSION, Frame,
+    KIND_GET_IDENTITY, PrepareRequestInput, PrepareRequestOutcome, PrepareRequestTask, SignReply,
+    ValidateReplyExpectation, ValidateReplyOutcome, ValidateReplyTask, ValidateReplyV2Expectation,
+    ValidateReplyV2Outcome, ValidateReplyV2Task, read_frame, write_frame,
 };
 
 /// Default socket read/write timeout when none is supplied.
@@ -424,7 +424,9 @@ impl SignerClient {
                     .step(get_identity_v1_flow::Event::Rejected)
                     .expect("get_identity_v1_flow declares Rejected");
                 debug_assert_eq!(terminal, get_identity_v1_flow::State::Rejected);
-                Err(other.error_code().unwrap_or(WriteErrorCode::ContractViolation))
+                Err(other
+                    .error_code()
+                    .unwrap_or(WriteErrorCode::ContractViolation))
             }
         }
     }
@@ -520,7 +522,9 @@ impl SignerClient {
                     .step(sign_message_v1_flow::Event::Rejected)
                     .expect("sign_message_v1_flow declares Rejected");
                 debug_assert_eq!(terminal, sign_message_v1_flow::State::Rejected);
-                Err(other.error_code().unwrap_or(WriteErrorCode::ContractViolation))
+                Err(other
+                    .error_code()
+                    .unwrap_or(WriteErrorCode::ContractViolation))
             }
         }
     }
@@ -545,11 +549,9 @@ impl SignerClient {
     ) -> Result<SignerResponseV2, SignerClientError> {
         match outcome {
             ValidateReplyV2Outcome::Matched(response) => Ok(response),
-            ValidateReplyV2Outcome::BadVersion => {
-                Err(SignerClientError::Protocol(
-                    SignerProtocolError::UnsupportedProtocolVersion,
-                ))
-            }
+            ValidateReplyV2Outcome::BadVersion => Err(SignerClientError::Protocol(
+                SignerProtocolError::UnsupportedProtocolVersion,
+            )),
             ValidateReplyV2Outcome::BadFrame(code) => Err(SignerClientError::Write(code)),
             ValidateReplyV2Outcome::Rejected(error) => Err(SignerClientError::Protocol(error)),
         }
@@ -594,10 +596,9 @@ impl SignerClient {
             .step(get_identity_v2_flow::Event::Start)
             .expect("get_identity_v2_flow accepts Start");
         let expectation = ValidateReplyV2Expectation::GetIdentity(request.clone());
-        let response = match self.exchange_v2_operation(
-            &SignerRequestV2::GetIdentity(request.clone()),
-            &expectation,
-        ) {
+        let response = match self
+            .exchange_v2_operation(&SignerRequestV2::GetIdentity(request.clone()), &expectation)
+        {
             Ok(response) => {
                 state = state
                     .step(get_identity_v2_flow::Event::Received)
@@ -655,10 +656,9 @@ impl SignerClient {
             .step(sign_message_v2_flow::Event::Start)
             .expect("sign_message_v2_flow accepts Start");
         let expectation = ValidateReplyV2Expectation::SignMessage(request.clone());
-        let response = match self.exchange_v2_operation(
-            &SignerRequestV2::SignMessage(request.clone()),
-            &expectation,
-        ) {
+        let response = match self
+            .exchange_v2_operation(&SignerRequestV2::SignMessage(request.clone()), &expectation)
+        {
             Ok(response) => {
                 state = state
                     .step(sign_message_v2_flow::Event::Received)

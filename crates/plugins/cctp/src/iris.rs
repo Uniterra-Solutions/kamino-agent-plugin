@@ -1099,9 +1099,7 @@ pub(crate) fn query_attestation(
                         next_action: Some("simulate_receive".to_string()),
                         diagnostic: None,
                     },
-                    Err(_) => {
-                        AttestationDraft::refused(CctpErrorCode::InvalidAttestationLength)
-                    }
+                    Err(_) => AttestationDraft::refused(CctpErrorCode::InvalidAttestationLength),
                 }
             }
         }

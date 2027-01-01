@@ -32,11 +32,9 @@ use uniclaviger_evm::{
     BuildApprovalInput, BuildApprovalTask, BuildBurnInput, BuildBurnTask, BuildReceiveInput,
     BuildReceiveTask, DecideApprovalInput, DecideApprovalOutcome, DecideApprovalTask,
     EncodeTransactionInput, EncodeTransactionTask, EvmError, EvmOutcomeDiagnostics, EvmProfile,
-    EvmResultClass, EvmTransaction, ExtractBurnInput, ExtractBurnTask, submit_raw_flow,
-    ValidateAssetInput,
-    ValidateAssetTask,
-    ValidateSpenderInput, ValidateSpenderTask, VerifyAndFreezeInput, VerifyAndFreezeTask,
-    VerifySignatureInput, VerifySignatureTask,
+    EvmResultClass, EvmTransaction, ExtractBurnInput, ExtractBurnTask, ValidateAssetInput,
+    ValidateAssetTask, ValidateSpenderInput, ValidateSpenderTask, VerifyAndFreezeInput,
+    VerifyAndFreezeTask, VerifySignatureInput, VerifySignatureTask, submit_raw_flow,
 };
 use uniclaviger_solana_cctp::{
     AssembleBurnInput, AssembleBurnOutcome, AssembleBurnTask, AssembleReceiveInput,
@@ -2103,7 +2101,9 @@ fn broadcast_artifact(
                         Some(
                             SendOutcome::Accepted { signature }
                             | SendOutcome::DuplicateAccepted { signature },
-                        ) => BroadcastOutcome::Accepted(BridgeTransactionIdentity::solana(signature)),
+                        ) => {
+                            BroadcastOutcome::Accepted(BridgeTransactionIdentity::solana(signature))
+                        }
                         _ => BroadcastOutcome::Ambiguous(
                             BridgeTransferIdentityHolder(
                                 tx_identity.clone(),
@@ -3536,15 +3536,9 @@ fn run_receive(
                 })
                 .into_gate_task()?
             {
-                ReceiveGateTask::Execute(task) => execute_receive_task(
-                    deps,
-                    task,
-                    &record,
-                    &mut revision,
-                    &payer,
-                    digest,
-                    now,
-                ),
+                ReceiveGateTask::Execute(task) => {
+                    execute_receive_task(deps, task, &record, &mut revision, &payer, digest, now)
+                }
                 ReceiveGateTask::Reissue(mut task) => {
                     let fresh = simulate_receive_task(
                         deps,

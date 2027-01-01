@@ -165,8 +165,12 @@ uniclaviger_kernel::machine! {
 /// received. Quote fee-bound/cap policy is answered by QuoteTransfer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckProtocolAmountInput {
-    AmountText { text: String },
-    Amount { amount: UsdcAmount },
+    AmountText {
+        text: String,
+    },
+    Amount {
+        amount: UsdcAmount,
+    },
     Terms {
         amount: UsdcAmount,
         fee_bound: UsdcFee,
@@ -215,8 +219,12 @@ impl CheckProtocolAmountTask {
             .expect("check_protocol_amount_flow accepts Start from Requested");
         let outcome = judge_check_protocol_amount(input);
         let event = match outcome.terminal_state() {
-            check_protocol_amount_flow::State::Checked => check_protocol_amount_flow::Event::Checked,
-            check_protocol_amount_flow::State::Refused => check_protocol_amount_flow::Event::Refused,
+            check_protocol_amount_flow::State::Checked => {
+                check_protocol_amount_flow::Event::Checked
+            }
+            check_protocol_amount_flow::State::Refused => {
+                check_protocol_amount_flow::Event::Refused
+            }
             other => panic!("unexpected CheckProtocolAmount terminal {other:?}"),
         };
         let terminal = state
@@ -291,10 +299,7 @@ fn parse_amount_text(text: &str) -> Result<(UsdcAmount, u64), (BridgeErrorCode, 
                 return Err(invalid("amount must be canonical positive decimal"));
             }
             if value.len() > usize::from(MAX_USDC_DECIMALS) {
-                return Err((
-                    BridgeErrorCode::InvalidAmount,
-                    "more than 6 decimal places",
-                ));
+                return Err((BridgeErrorCode::InvalidAmount, "more than 6 decimal places"));
             }
             value
         }
@@ -587,12 +592,12 @@ impl QuoteTransferTask {
                 QuoteTransferStep::NeedsCosts(request)
             }
             Err(outcome) => {
-                let terms_event = if outcome.terminal == quote_transfer_flow::State::WithUnknownCosts
-                {
-                    quote_transfer_flow::Event::TermsUnknown
-                } else {
-                    quote_transfer_flow::Event::TermsRefused
-                };
+                let terms_event =
+                    if outcome.terminal == quote_transfer_flow::State::WithUnknownCosts {
+                        quote_transfer_flow::Event::TermsUnknown
+                    } else {
+                        quote_transfer_flow::Event::TermsRefused
+                    };
                 let terminal = drive_quote_terminal(state, terms_event, outcome.terminal);
                 debug_assert_eq!(terminal, outcome.terminal);
                 QuoteTransferStep::Complete(outcome)
@@ -670,13 +675,13 @@ struct QuoteBounds {
 
 fn quote_terminal_for(failure: QuoteTransferFailure) -> quote_transfer_flow::State {
     match failure {
-        QuoteTransferFailure::InvalidFee
-        | QuoteTransferFailure::AmountOutOfBounds => quote_transfer_flow::State::InvalidAmount,
+        QuoteTransferFailure::InvalidFee | QuoteTransferFailure::AmountOutOfBounds => {
+            quote_transfer_flow::State::InvalidAmount
+        }
         QuoteTransferFailure::NetAmountNotPositive
         | QuoteTransferFailure::InvalidFeeBound
         | QuoteTransferFailure::MaxDebitExceeded => quote_transfer_flow::State::FeeExceeded,
-        QuoteTransferFailure::ProtocolFeeUnknown
-        | QuoteTransferFailure::FastAllowanceUnknown => {
+        QuoteTransferFailure::ProtocolFeeUnknown | QuoteTransferFailure::FastAllowanceUnknown => {
             quote_transfer_flow::State::WithUnknownCosts
         }
         QuoteTransferFailure::CapacityInsufficient => {
@@ -846,11 +851,7 @@ fn judge_quote_terms(
                 ],
                 ..QuoteBounds::default()
             };
-            return Err(quote_failure_outcome(
-                &input,
-                protocol_fee,
-                bounds,
-            ));
+            return Err(quote_failure_outcome(&input, protocol_fee, bounds));
         }
     }
     let bounds = judge_quote_bounds(input.amount, &protocol_fee, input.fee_cap);
@@ -874,8 +875,10 @@ fn judge_quote_terms(
                 );
                 // Overwrite the helper's empty alternatives with the fixed
                 // replenishment/standard choices.
-                outcome.alternatives =
-                    vec!["wait_for_replenishment".to_string(), "use_standard".to_string()];
+                outcome.alternatives = vec![
+                    "wait_for_replenishment".to_string(),
+                    "use_standard".to_string(),
+                ];
                 outcome.re_quote_allowed = true;
                 return Err(outcome);
             }
@@ -1185,7 +1188,8 @@ impl PrepareTransferTask {
             return PrepareTransferStep::Complete(outcome);
         }
         let recipient = recipient.expect("checked recipient exists");
-        if let Err(error) = validate_prepare_preconditions(route, payer.chain(), amount, fee_bound) {
+        if let Err(error) = validate_prepare_preconditions(route, payer.chain(), amount, fee_bound)
+        {
             let outcome = prepare_failure_outcome(
                 prepare_transfer_flow::State::InvalidQuote,
                 route,
@@ -1236,30 +1240,32 @@ impl PrepareTransferTask {
         let mode = request.mode;
         let fee_bound = request.fee_bound;
         let quote = match fact {
-            PrepareTransferQuoteFact::Quoted(quote) => match validate_prepare_quote(&request, &quote) {
-                Ok(()) => quote,
-                Err(error) => {
-                    let outcome = prepare_failure_outcome(
-                        prepare_transfer_flow::State::InvalidQuote,
-                        route,
-                        payer,
-                        Some(recipient),
-                        amount,
-                        mode,
-                        fee_bound,
-                        Some(quote),
-                        Vec::new(),
-                        error,
-                    );
-                    let terminal = drive_prepare_terminal(
-                        state,
-                        prepare_transfer_flow::Event::QuoteInvalid,
-                        outcome.terminal,
-                    );
-                    debug_assert_eq!(terminal, outcome.terminal);
-                    return PrepareTransferStep::Complete(outcome);
+            PrepareTransferQuoteFact::Quoted(quote) => {
+                match validate_prepare_quote(&request, &quote) {
+                    Ok(()) => quote,
+                    Err(error) => {
+                        let outcome = prepare_failure_outcome(
+                            prepare_transfer_flow::State::InvalidQuote,
+                            route,
+                            payer,
+                            Some(recipient),
+                            amount,
+                            mode,
+                            fee_bound,
+                            Some(quote),
+                            Vec::new(),
+                            error,
+                        );
+                        let terminal = drive_prepare_terminal(
+                            state,
+                            prepare_transfer_flow::Event::QuoteInvalid,
+                            outcome.terminal,
+                        );
+                        debug_assert_eq!(terminal, outcome.terminal);
+                        return PrepareTransferStep::Complete(outcome);
+                    }
                 }
-            },
+            }
             PrepareTransferQuoteFact::Unavailable(error) => {
                 let outcome = prepare_failure_outcome(
                     prepare_transfer_flow::State::InvalidQuote,
@@ -1375,10 +1381,8 @@ fn prepare_reason(field: &str, reason: &str) -> BridgeFieldReason {
 }
 
 fn check_prepare_terms(amount: UsdcAmount, fee_bound: UsdcFee) -> Result<(), BridgeError> {
-    let outcome = CheckProtocolAmountTask::new().check(CheckProtocolAmountInput::Terms {
-        amount,
-        fee_bound,
-    });
+    let outcome =
+        CheckProtocolAmountTask::new().check(CheckProtocolAmountInput::Terms { amount, fee_bound });
     match outcome.error_code {
         None => Ok(()),
         Some(BridgeErrorCode::AmountOutOfBounds) => Err(bridge_error(
@@ -1488,7 +1492,7 @@ fn prepare_quote_gaps(quote: &BridgeQuote) -> Vec<BridgeFieldReason> {
 fn prepare_terminal_for(
     approval: &PrepareTransferApproval,
     gaps: &[BridgeFieldReason],
-)-> prepare_transfer_flow::State {
+) -> prepare_transfer_flow::State {
     match approval {
         PrepareTransferApproval::Required { .. } => prepare_transfer_flow::State::ApprovalNeeded,
         _ if !gaps.is_empty() => prepare_transfer_flow::State::Gaps,

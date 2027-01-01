@@ -429,7 +429,6 @@ impl TerminalIo for StdioTerminal {
             .flush()
             .map_err(|_| SafeError::new(SafeErrorCode::OutputFailed, OUTPUT_WRITE_FAILED))
     }
-
 }
 
 /// Remove only a trailing line ending supplied by the terminal; spaces are

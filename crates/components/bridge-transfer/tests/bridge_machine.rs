@@ -8,24 +8,23 @@ use std::path::Path;
 
 use uniclaviger_component_bridge_transfer::task::ClaimStepPreviewAnswer;
 use uniclaviger_component_bridge_transfer::{
-    ApproveInput, ApproveOutcome, ApproveTask, BridgeAttestationSession,
-    BridgeExecutionAuthority, BridgeRequestMode, BridgeResumeAction,
-    BridgeStepBinding, BridgeStepPreview, BridgeTaskRequirement, BridgeTaskStep,
-    BridgeTransferTask, CheckProtocolAmountInput, CheckProtocolAmountTask, ListRoutesInput,
-    ListRoutesOutcome, ListRoutesTask, PrepareRecipientFact, PrepareTransferAllowanceFact,
+    ApproveInput, ApproveOutcome, ApproveTask, BridgeAttestationSession, BridgeExecutionAuthority,
+    BridgeRequestMode, BridgeResumeAction, BridgeStepBinding, BridgeStepPreview,
+    BridgeTaskRequirement, BridgeTaskStep, BridgeTransferTask, CheckProtocolAmountInput,
+    CheckProtocolAmountTask, EvidenceExpectation, InspectTransferInput, InspectTransferTask,
+    ListRoutesInput, ListRoutesOutcome, ListRoutesTask, ObservedMessageEvidence,
+    ObservedProofEvidence, PrepareRecipientFact, PrepareTransferAllowanceFact,
     PrepareTransferApproval, PrepareTransferQuoteFact, PrepareTransferRecipientInput,
-    EvidenceExpectation, InspectTransferInput, InspectTransferTask,
-    ObservedMessageEvidence, ObservedProofEvidence, PrepareTransferStep,
-    PrepareTransferTask, ProofEvidenceState, QuoteTransferCosts, QuoteTransferFailure,
-    QuoteTransferInput, QuoteTransferOutcome, QuoteTransferStep, QuoteTransferTask,
-    RefreshProofInput, RefreshProofTask,
-    ResolveEvidenceInput, ResolveEvidenceOutcome, ResolveEvidenceTask, ResolvedEvidence,
-    ResumeTransferInput, ResumeTransferTask, SelectMessageInput, SelectMessageOutcome, SelectMessageTask, StepDigestInput, StepDigestTask,
-    approve_flow, bridge_attestation_flow, bridge_step_execution_flow,
-    bridge_step_simulation_flow, burn_flow, check_protocol_amount_flow, inspect_transfer_flow,
-    list_routes_flow, prepare_transfer_flow, quote_transfer_flow, receive_flow,
-    refresh_proof_flow, resolve_evidence_flow, resume_transfer_flow, select_message_flow,
-    step_digest_flow,
+    PrepareTransferStep, PrepareTransferTask, ProofEvidenceState, QuoteTransferCosts,
+    QuoteTransferFailure, QuoteTransferInput, QuoteTransferOutcome, QuoteTransferStep,
+    QuoteTransferTask, RefreshProofInput, RefreshProofTask, ResolveEvidenceInput,
+    ResolveEvidenceOutcome, ResolveEvidenceTask, ResolvedEvidence, ResumeTransferInput,
+    ResumeTransferTask, SelectMessageInput, SelectMessageOutcome, SelectMessageTask,
+    StepDigestInput, StepDigestTask, approve_flow, bridge_attestation_flow,
+    bridge_step_execution_flow, bridge_step_simulation_flow, burn_flow, check_protocol_amount_flow,
+    inspect_transfer_flow, list_routes_flow, prepare_transfer_flow, quote_transfer_flow,
+    receive_flow, refresh_proof_flow, resolve_evidence_flow, resume_transfer_flow,
+    select_message_flow, step_digest_flow,
 };
 use uniclaviger_component_bridge_transfer::{
     BurnAllowanceDecision, BurnGateTask, BurnInput, BurnTask, ReceiveGateTask, ReceiveInput,
@@ -949,8 +948,7 @@ fn every_machine_has_full_cells_and_bounded_reachable_paths() {
         resolve_evidence_flow::State::ALL.len()
     );
     assert_eq!(
-        resolve_evidence_flow::State::Requested
-            .step(resolve_evidence_flow::Event::ResolvedMatched),
+        resolve_evidence_flow::State::Requested.step(resolve_evidence_flow::Event::ResolvedMatched),
         None
     );
     assert_eq!(
@@ -3125,13 +3123,11 @@ fn attestation_status_reattest_candidate_selection_and_resume_restore() {
         SelectMessageOutcome::NoCandidate
     );
     assert_eq!(
-        select_message_flow::State::Requested
-            .step(select_message_flow::Event::Start),
+        select_message_flow::State::Requested.step(select_message_flow::Event::Start),
         Some(select_message_flow::State::Selecting)
     );
     assert_eq!(
-        select_message_flow::State::Selecting
-            .step(select_message_flow::Event::SelectionRequired),
+        select_message_flow::State::Selecting.step(select_message_flow::Event::SelectionRequired),
         Some(select_message_flow::State::SelectionRequired)
     );
 
@@ -3179,7 +3175,10 @@ fn attestation_status_reattest_candidate_selection_and_resume_restore() {
         command: BridgeCommand::Resume,
         record: &expired_record,
     });
-    assert_eq!(plan.terminal_state(), resume_transfer_flow::State::AwaitProof);
+    assert_eq!(
+        plan.terminal_state(),
+        resume_transfer_flow::State::AwaitProof
+    );
     assert_eq!(plan.action(), BridgeResumeAction::RequestReattestationOnly);
     assert_eq!(plan.next_step(), BridgeNextStep::RequestReattestation);
     assert!(plan.restores(BridgeWriteStep::Burn));
@@ -4505,7 +4504,10 @@ fn receive_operation_owns_intent_gate_and_reissue_report() {
         payer: &payer,
         message_id: None,
     });
-    assert_eq!(wrong_destination.terminal_state(), receive_flow::State::Refused);
+    assert_eq!(
+        wrong_destination.terminal_state(),
+        receive_flow::State::Refused
+    );
     let error = wrong_destination.into_intent().unwrap_err();
     assert_eq!(error.code(), BridgeErrorCode::WrongChain);
     assert_eq!(error.stage(), BridgeStage::Receive);
@@ -4620,7 +4622,6 @@ fn receive_operation_owns_intent_gate_and_reissue_report() {
     let outcome = ReceiveOutcome::Intent(intent);
     assert!(outcome.into_preview_task().is_err());
 }
-
 
 #[test]
 fn resolve_evidence_owns_record_observation_status_and_proof_answers() {
@@ -4813,10 +4814,7 @@ fn resolve_evidence_owns_credit_evidence_and_consumed_without_credit_stays_pendi
         BridgeTransferStatus::Completed
     );
     assert_eq!(credited_resolution.next_step, BridgeNextStep::Complete);
-    assert_eq!(
-        credited_resolution.step_result,
-        BridgeStepResult::Completed
-    );
+    assert_eq!(credited_resolution.step_result, BridgeStepResult::Completed);
     assert_eq!(credited_resolution.submitted, SubmittedState::True);
     assert_eq!(
         credited_resolution.destination_tx,
@@ -4963,7 +4961,10 @@ fn resolve_evidence_owns_credit_evidence_and_consumed_without_credit_stays_pendi
     else {
         panic!("confirmed receive completion must match");
     };
-    assert_eq!(own_resolution.report_status, BridgeTransferStatus::Completed);
+    assert_eq!(
+        own_resolution.report_status,
+        BridgeTransferStatus::Completed
+    );
     assert_eq!(own_resolution.next_step, BridgeNextStep::Complete);
     assert_eq!(own_resolution.destination_tx, Some(own_receive_tx));
     assert!(own_resolution.warnings.is_empty());
@@ -5043,7 +5044,11 @@ fn inspect_transfer_and_refresh_proof_share_progress_status_recommendation_and_p
         BridgeTransferStatus::AttestationPending
     );
     assert_eq!(
-        pending.answer().receive_error.as_ref().map(BridgeError::code),
+        pending
+            .answer()
+            .receive_error
+            .as_ref()
+            .map(BridgeError::code),
         Some(BridgeErrorCode::AttestationPending)
     );
 
@@ -5063,7 +5068,11 @@ fn inspect_transfer_and_refresh_proof_share_progress_status_recommendation_and_p
         BridgeNextStep::RequestReattestation
     );
     assert_eq!(
-        expired.answer().receive_error.as_ref().map(BridgeError::code),
+        expired
+            .answer()
+            .receive_error
+            .as_ref()
+            .map(BridgeError::code),
         Some(BridgeErrorCode::AttestationExpired)
     );
 
@@ -5082,7 +5091,11 @@ fn inspect_transfer_and_refresh_proof_share_progress_status_recommendation_and_p
         refresh_proof_flow::State::RateLimited
     );
     assert_eq!(
-        rate_limited.answer().report_error.as_ref().map(BridgeError::code),
+        rate_limited
+            .answer()
+            .report_error
+            .as_ref()
+            .map(BridgeError::code),
         Some(BridgeErrorCode::AttestationRateLimited)
     );
     assert_eq!(
@@ -5110,7 +5123,11 @@ fn inspect_transfer_and_refresh_proof_share_progress_status_recommendation_and_p
     );
     assert!(invalid.answer().conflicting);
     assert_eq!(
-        invalid.answer().receive_error.as_ref().map(BridgeError::code),
+        invalid
+            .answer()
+            .receive_error
+            .as_ref()
+            .map(BridgeError::code),
         Some(BridgeErrorCode::InvalidAttestation)
     );
 
@@ -5152,10 +5169,7 @@ fn inspect_transfer_and_refresh_proof_share_progress_status_recommendation_and_p
     );
     let answer = inspected.answer().expect("progress answer");
     assert!(answer.complete);
-    assert_eq!(
-        answer.report_status,
-        BridgeTransferStatus::AttestationReady
-    );
+    assert_eq!(answer.report_status, BridgeTransferStatus::AttestationReady);
     assert_eq!(answer.next_step, BridgeNextStep::Receive);
     assert_eq!(
         answer.proof.as_ref().map(|proof| proof.proof_state),

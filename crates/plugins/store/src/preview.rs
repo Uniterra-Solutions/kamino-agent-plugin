@@ -339,10 +339,9 @@ fn illegal_transition(
 fn load_fault(fault: FileFault) -> LoadPositionPreviewOutcome {
     match fault {
         FileFault::InvalidVersion => LoadPositionPreviewOutcome::BadVersion(fault_error(fault)),
-        FileFault::Unreadable => illegal_transition(
-            LoadPositionPreviewReason::Unreadable,
-            fault_error(fault),
-        ),
+        FileFault::Unreadable => {
+            illegal_transition(LoadPositionPreviewReason::Unreadable, fault_error(fault))
+        }
         FileFault::Corrupt => {
             illegal_transition(LoadPositionPreviewReason::Corrupt, fault_error(fault))
         }
@@ -456,7 +455,9 @@ impl<'a> ClaimPositionPreviewTask<'a> {
             State::IllegalTransition => Event::IllegalTransition,
             State::CompareClaim => unreachable!("claim operation must terminate"),
         };
-        let reached = State::CompareClaim.step(event).expect("declared claim cell");
+        let reached = State::CompareClaim
+            .step(event)
+            .expect("declared claim cell");
         debug_assert_eq!(reached, terminal);
         outcome
     }
@@ -467,20 +468,21 @@ impl<'a> ClaimPositionPreviewTask<'a> {
         expected_revision: Revision,
         now: Timestamp,
     ) -> ClaimPositionPreviewOutcome {
-        let applied = apply_proposed_result(self.store, digest, expected_revision, now, |current| {
-            let Some(current) = current else {
-                return Err(SafeError::new(
-                    SafeErrorCode::SettingUnreadable,
-                    PREVIEW_UNAVAILABLE,
-                ));
-            };
-            let next_revision = next_revision(current.revision())?;
-            rebuild_record(
-                current,
-                next_revision,
-                PreviewState::Claimed { claimed_at: now },
-            )
-        });
+        let applied =
+            apply_proposed_result(self.store, digest, expected_revision, now, |current| {
+                let Some(current) = current else {
+                    return Err(SafeError::new(
+                        SafeErrorCode::SettingUnreadable,
+                        PREVIEW_UNAVAILABLE,
+                    ));
+                };
+                let next_revision = next_revision(current.revision())?;
+                rebuild_record(
+                    current,
+                    next_revision,
+                    PreviewState::Claimed { claimed_at: now },
+                )
+            });
         match applied {
             Ok(claimed) => ClaimPositionPreviewOutcome::Claimed(claimed),
             Err(ApplyError::Change(fault)) => match fault {
@@ -602,30 +604,31 @@ impl<'a> RecordPositionSignatureTask<'a> {
         stage: PreviewSignatureStage,
         now: Timestamp,
     ) -> RecordPositionSignatureOutcome {
-        let applied = apply_proposed_result(self.store, digest, expected_revision, now, |current| {
-            let Some(current) = current else {
-                return Err(SafeError::new(
-                    SafeErrorCode::SettingUnreadable,
-                    PREVIEW_UNAVAILABLE,
-                ));
-            };
-            let next_revision = next_revision(current.revision())?;
-            let state = match stage {
-                PreviewSignatureStage::SignedVerified => PreviewState::SignedVerified {
-                    signature,
-                    signed_at: now,
-                },
-                PreviewSignatureStage::Frozen => PreviewState::Frozen {
-                    signature,
-                    frozen_at: now,
-                },
-                PreviewSignatureStage::Submitted => PreviewState::Submitted {
-                    signature,
-                    submitted_at: now,
-                },
-            };
-            rebuild_record(current, next_revision, state)
-        });
+        let applied =
+            apply_proposed_result(self.store, digest, expected_revision, now, |current| {
+                let Some(current) = current else {
+                    return Err(SafeError::new(
+                        SafeErrorCode::SettingUnreadable,
+                        PREVIEW_UNAVAILABLE,
+                    ));
+                };
+                let next_revision = next_revision(current.revision())?;
+                let state = match stage {
+                    PreviewSignatureStage::SignedVerified => PreviewState::SignedVerified {
+                        signature,
+                        signed_at: now,
+                    },
+                    PreviewSignatureStage::Frozen => PreviewState::Frozen {
+                        signature,
+                        frozen_at: now,
+                    },
+                    PreviewSignatureStage::Submitted => PreviewState::Submitted {
+                        signature,
+                        submitted_at: now,
+                    },
+                };
+                rebuild_record(current, next_revision, state)
+            });
         match applied {
             Ok(record) => RecordPositionSignatureOutcome::Recorded(record),
             Err(ApplyError::Change(ChangeFault::Conflict)) => {
@@ -742,40 +745,41 @@ impl<'a> ClosePositionPreviewTask<'a> {
         outcome: PreviewOutcome,
         now: Timestamp,
     ) -> ClosePositionPreviewOutcome {
-        let applied = apply_proposed_result(self.store, digest, expected_revision, now, |current| {
-            let Some(current) = current else {
-                return Err(SafeError::new(
-                    SafeErrorCode::SettingUnreadable,
-                    PREVIEW_UNAVAILABLE,
-                ));
-            };
-            let next_revision = next_revision(current.revision())?;
-            let existing_signature = state_signature(current.state());
-            let state = match outcome {
-                PreviewOutcome::Confirmed { slot } => {
-                    let Some(signature) = existing_signature else {
-                        return Err(SafeError::new(
-                            SafeErrorCode::ContractViolation,
-                            PREVIEW_INVALID_TRANSITION,
-                        ));
-                    };
-                    PreviewState::Confirmed {
-                        signature,
-                        slot,
-                        confirmed_at: now,
+        let applied =
+            apply_proposed_result(self.store, digest, expected_revision, now, |current| {
+                let Some(current) = current else {
+                    return Err(SafeError::new(
+                        SafeErrorCode::SettingUnreadable,
+                        PREVIEW_UNAVAILABLE,
+                    ));
+                };
+                let next_revision = next_revision(current.revision())?;
+                let existing_signature = state_signature(current.state());
+                let state = match outcome {
+                    PreviewOutcome::Confirmed { slot } => {
+                        let Some(signature) = existing_signature else {
+                            return Err(SafeError::new(
+                                SafeErrorCode::ContractViolation,
+                                PREVIEW_INVALID_TRANSITION,
+                            ));
+                        };
+                        PreviewState::Confirmed {
+                            signature,
+                            slot,
+                            confirmed_at: now,
+                        }
                     }
-                }
-                PreviewOutcome::Failed => PreviewState::Failed {
-                    signature: existing_signature,
-                    failed_at: now,
-                },
-                PreviewOutcome::Unknown => PreviewState::Unknown {
-                    signature: existing_signature,
-                    observed_at: now,
-                },
-            };
-            rebuild_record(current, next_revision, state)
-        });
+                    PreviewOutcome::Failed => PreviewState::Failed {
+                        signature: existing_signature,
+                        failed_at: now,
+                    },
+                    PreviewOutcome::Unknown => PreviewState::Unknown {
+                        signature: existing_signature,
+                        observed_at: now,
+                    },
+                };
+                rebuild_record(current, next_revision, state)
+            });
         match applied {
             Ok(record) => ClosePositionPreviewOutcome::Closed(record),
             Err(ApplyError::Change(ChangeFault::Conflict)) => {
@@ -815,9 +819,7 @@ impl ChangeFault {
             }
             Self::Conflict => SafeError::new(SafeErrorCode::WriteConflict, PREVIEW_CONFLICT),
             Self::Exists => SafeError::new(SafeErrorCode::WriteConflict, PREVIEW_EXISTS),
-            Self::Backwards => {
-                SafeError::new(SafeErrorCode::ContractViolation, PREVIEW_BACKWARDS)
-            }
+            Self::Backwards => SafeError::new(SafeErrorCode::ContractViolation, PREVIEW_BACKWARDS),
             Self::Expired => SafeError::new(SafeErrorCode::ContractViolation, PREVIEW_EXPIRED),
             Self::ClockOrder => {
                 SafeError::new(SafeErrorCode::ContractViolation, PREVIEW_CLOCK_ORDER)
@@ -1347,11 +1349,14 @@ enum FileFault {
 
 fn fault_error(fault: FileFault) -> SafeError {
     match fault {
-        FileFault::Unreadable => SafeError::new(SafeErrorCode::SettingUnreadable, PREVIEW_UNREADABLE),
-        FileFault::Corrupt => SafeError::new(SafeErrorCode::SettingCorrupt, PREVIEW_CORRUPT),
-        FileFault::InvalidVersion => {
-            SafeError::new(SafeErrorCode::SettingInvalidVersion, PREVIEW_INVALID_VERSION)
+        FileFault::Unreadable => {
+            SafeError::new(SafeErrorCode::SettingUnreadable, PREVIEW_UNREADABLE)
         }
+        FileFault::Corrupt => SafeError::new(SafeErrorCode::SettingCorrupt, PREVIEW_CORRUPT),
+        FileFault::InvalidVersion => SafeError::new(
+            SafeErrorCode::SettingInvalidVersion,
+            PREVIEW_INVALID_VERSION,
+        ),
         FileFault::Insecure => SafeError::new(SafeErrorCode::SettingCorrupt, PREVIEW_INSECURE),
     }
 }

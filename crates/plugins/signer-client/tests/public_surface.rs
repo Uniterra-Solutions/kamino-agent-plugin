@@ -141,8 +141,14 @@ fn signer_client_public_surface_matches_frozen_allowlist() {
         ("protocol.rs", "pub enum ValidateReplyV2Expectation {"),
         ("protocol.rs", "pub enum ValidateReplyV2Outcome {"),
         ("protocol.rs", "pub fn body(&self) -> &[u8] {"),
-        ("protocol.rs", "pub fn decode_request("),
-        ("protocol.rs", "pub fn decode_request(&self, version: u16, kind: u8, body: &[u8]) -> DecodeRequestOutcome {"),
+        (
+            "protocol.rs",
+            "pub fn decode_request(&self, version: u16, kind: u8, body: &[u8]) -> DecodeRequestOutcome {",
+        ),
+        (
+            "protocol.rs",
+            "pub fn decode_request(&self, version: u16, kind: u8, body: &[u8]) -> DecodeRequestV2Outcome {",
+        ),
         ("protocol.rs", "pub fn encode_reply("),
         ("protocol.rs", "pub fn encode_reply(&self, reply: &SignReply, max_frame_bytes: u32) -> EncodeReplyOutcome {"),
         ("protocol.rs", "pub fn encode_request("),

@@ -1205,4 +1205,3 @@ pub(crate) fn verify_evm_digest_task(
 ) -> Result<(), WriteErrorCode> {
     verify_evm_digest_bytes(public_key, address, digest, signature)
 }
-

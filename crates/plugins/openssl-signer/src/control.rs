@@ -228,8 +228,8 @@ impl RequestUnlockTask {
         };
         let passphrase = match read {
             Ok(mut raw) => {
-                let passphrase = PassphraseBytes::from_bytes(&raw)
-                    .map_err(|_| WriteErrorCode::UnlockFailed);
+                let passphrase =
+                    PassphraseBytes::from_bytes(&raw).map_err(|_| WriteErrorCode::UnlockFailed);
                 raw.clear();
                 drop(raw);
                 passphrase

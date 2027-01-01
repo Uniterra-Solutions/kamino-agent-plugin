@@ -8,11 +8,11 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 use uniclaviger_cctp::{
-    CctpErrorCode, IRIS_USER_AGENT, IrisAttestationRequest, IrisAttestationResultClass,
-    IrisConfig, IrisFailureCategory, IrisHttpRequest, IrisHttpResponse, IrisHttpTransport,
-    IrisTransportError, ReadAttestationTask, ReadFastAllowanceTask, ReadFeesTask,
-    ResolveEndpointInput, ResolveEndpointOutcome, ResolveEndpointTask, read_attestation_flow,
-    read_fast_allowance_flow, read_fees_flow,
+    CctpErrorCode, IRIS_USER_AGENT, IrisAttestationRequest, IrisAttestationResultClass, IrisConfig,
+    IrisFailureCategory, IrisHttpRequest, IrisHttpResponse, IrisHttpTransport, IrisTransportError,
+    ReadAttestationTask, ReadFastAllowanceTask, ReadFeesTask, ResolveEndpointInput,
+    ResolveEndpointOutcome, ResolveEndpointTask, read_attestation_flow, read_fast_allowance_flow,
+    read_fees_flow,
 };
 use uniclaviger_data::bridge::{
     BridgeChain, BridgeRoute, BridgeSimulationDiagnosticCategory, CctpDomain, MessageId,
@@ -141,10 +141,7 @@ fn every_iris_query_request_carries_explicit_user_agent_and_accept_headers() {
 fn iris_http_403_cloudflare_1010_is_structured_retryable_and_not_unsupported_format() {
     let (response, entry) = capture("iris.cloudflare-block-403-1010");
     let transport = RecordingTransport::new(Ok(response));
-    let task = ReadAttestationTask::new(
-        &transport,
-        config_for("https://iris-api.circle.com"),
-    );
+    let task = ReadAttestationTask::new(&transport, config_for("https://iris-api.circle.com"));
     let outcome = task.run(
         &request(entry["query"]["transactionHash"].as_str().unwrap(), None),
         Timestamp::from_millis(OBSERVED_AT),
@@ -154,10 +151,7 @@ fn iris_http_403_cloudflare_1010_is_structured_retryable_and_not_unsupported_for
         outcome.result_class,
         IrisAttestationResultClass::Unavailable
     );
-    assert_eq!(
-        outcome.terminal,
-        read_attestation_flow::State::HttpError
-    );
+    assert_eq!(outcome.terminal, read_attestation_flow::State::HttpError);
     assert_eq!(outcome.error_code, Some(CctpErrorCode::SourceUnavailable));
     let reason = outcome.reason.as_ref().expect("reason");
     assert_eq!(reason.code(), UnknownReasonCode::SourceUnavailable);
@@ -200,10 +194,7 @@ fn iris_non_json_html_and_json_shape_mismatch_are_distinct_fail_closed_classes()
         outcome.result_class,
         IrisAttestationResultClass::Unavailable
     );
-    assert_eq!(
-        outcome.terminal,
-        read_attestation_flow::State::NonJson
-    );
+    assert_eq!(outcome.terminal, read_attestation_flow::State::NonJson);
     assert_eq!(outcome.error_code, Some(CctpErrorCode::InvalidAttestation));
     assert_eq!(
         outcome.reason.as_ref().unwrap().code(),
@@ -318,10 +309,7 @@ fn iris_timeout_rate_limit_and_server_error_keep_fixed_decision_paths() {
         outcome.result_class,
         IrisAttestationResultClass::RateLimited
     );
-    assert_eq!(
-        outcome.terminal,
-        read_attestation_flow::State::RateLimited
-    );
+    assert_eq!(outcome.terminal, read_attestation_flow::State::RateLimited);
     assert_eq!(outcome.error_code, Some(CctpErrorCode::RateLimited));
     assert_eq!(outcome.retry_after_seconds, Some(300));
     assert!(outcome.diagnostic.is_none());
@@ -413,10 +401,7 @@ fn real_ready_capture_replays_as_ready_with_zero_expiration_block() {
     let message_id =
         MessageId::parse_hex(entry["expected"]["messageId"].as_str().unwrap()).unwrap();
     let transport = RecordingTransport::new(Ok(response));
-    let task = ReadAttestationTask::new(
-        &transport,
-        config_for("https://iris-api.circle.com"),
-    );
+    let task = ReadAttestationTask::new(&transport, config_for("https://iris-api.circle.com"));
     let outcome = task.run(
         &request(TX, Some(message_id)),
         Timestamp::from_millis(OBSERVED_AT),
@@ -447,10 +432,7 @@ fn real_pending_capture_replays_as_pending_without_fake_message_bytes() {
         MessageId::parse_hex("1026d38e703aff90454d0a74bb803a21fefe139eae97a6a950d3b05248207e05")
             .unwrap();
     let transport = RecordingTransport::new(Ok(response));
-    let task = ReadAttestationTask::new(
-        &transport,
-        config_for("https://iris-api.circle.com"),
-    );
+    let task = ReadAttestationTask::new(&transport, config_for("https://iris-api.circle.com"));
     let outcome = task.run(
         &request(pending_tx, Some(message_id)),
         Timestamp::from_millis(OBSERVED_AT),

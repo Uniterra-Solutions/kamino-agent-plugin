@@ -12,7 +12,8 @@
 use serde_json::{Value, json};
 use uniclaviger_data::bridge::{
     BRIDGE_DIAGNOSTIC_MAX_ERROR_DATA_CHARS, BRIDGE_DIAGNOSTIC_MAX_MESSAGE_CHARS, BridgeChain,
-    BridgeSimulationDiagnosticCategory, BridgeSimulationDiagnostics, EvmAddress, EvmTransactionHash,
+    BridgeSimulationDiagnosticCategory, BridgeSimulationDiagnostics, EvmAddress,
+    EvmTransactionHash,
 };
 use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::shapes::{SafeError, SafeErrorCode};
@@ -26,9 +27,7 @@ use crate::encode::{
 };
 use crate::endpoint::ResolvedEndpoint;
 use crate::nonce_gas::EvmFeeQuote;
-use crate::receipt::{
-    EvmReceipt, ParseReceiptInput, ParseReceiptOutcome, ParseReceiptTask,
-};
+use crate::receipt::{EvmReceipt, ParseReceiptInput, ParseReceiptOutcome, ParseReceiptTask};
 use crate::{
     EvmError, EvmErrorDetail, EvmHttpRequest, EvmHttpResponse, EvmProfile, EvmRpcTransport,
     EvmTransportError,
@@ -1074,18 +1073,14 @@ fn project_bridge_diagnostics(
         .and_then(|value| value.message.as_deref())
         .and_then(|text| sanitize_diagnostic_text(text, BRIDGE_DIAGNOSTIC_MAX_MESSAGE_CHARS))
         .or_else(|| sanitize_diagnostic_text(fallback, BRIDGE_DIAGNOSTIC_MAX_MESSAGE_CHARS));
-    let rpc_code = detail
-        .and_then(|value| value.rpc_code)
-        .or(match error {
-            Some(EvmError::JsonRpcError { code }) => Some(code),
-            _ => None,
-        });
-    let http_status = detail
-        .and_then(|value| value.http_status)
-        .or(match error {
-            Some(EvmError::HttpRejected { status }) => Some(status),
-            _ => None,
-        });
+    let rpc_code = detail.and_then(|value| value.rpc_code).or(match error {
+        Some(EvmError::JsonRpcError { code }) => Some(code),
+        _ => None,
+    });
+    let http_status = detail.and_then(|value| value.http_status).or(match error {
+        Some(EvmError::HttpRejected { status }) => Some(status),
+        _ => None,
+    });
     let mut diagnostics =
         BridgeSimulationDiagnostics::new(category, rpc_code, message, Vec::new(), None).ok()?;
     if let Some(status) = http_status {
@@ -1303,9 +1298,9 @@ fn read_allowance_step(
     state: read_allowance_flow::State,
     event: read_allowance_flow::Event,
 ) -> read_allowance_flow::State {
-    state.step(event).unwrap_or_else(|| {
-        panic!("read_allowance_flow has no cell from {state:?} on {event:?}")
-    })
+    state
+        .step(event)
+        .unwrap_or_else(|| panic!("read_allowance_flow has no cell from {state:?} on {event:?}"))
 }
 
 fn read_allowance_validation_event(error: EvmError) -> read_allowance_flow::Event {
@@ -1472,11 +1467,7 @@ impl<'a> ReadAllowanceTask<'a> {
     }
 
     /// Read and decode the native USDC allowance for the designated spender.
-    pub fn run(
-        &self,
-        owner: &EvmAddress,
-        spender: &EvmAddress,
-    ) -> ReadAllowanceOutcome {
+    pub fn run(&self, owner: &EvmAddress, spender: &EvmAddress) -> ReadAllowanceOutcome {
         let profile = self.profile;
         let chain = profile.chain();
         let mut state = read_allowance_step(
@@ -1598,27 +1589,29 @@ impl<'a> ReadAllowanceTask<'a> {
                 );
             }
         };
-        let observation = match result.as_str().ok_or(EvmError::MalformedResponse).and_then(
-            |text| {
-                let allowance = decode_allowance_result(text)?;
-                AllowanceObservation::new(profile, owner.clone(), spender.clone(), allowance)
-            },
-        ) {
-            Ok(observation) => observation,
-            Err(error) => {
-                state = read_allowance_step(state, read_allowance_flow::Event::DecodeFailed);
-                let class = class_for_error(error);
-                return finish_read_allowance(
-                    state,
-                    class,
-                    chain,
-                    progress,
-                    None,
-                    Some(error),
-                    local_validation_detail(error),
-                );
-            }
-        };
+        let observation =
+            match result
+                .as_str()
+                .ok_or(EvmError::MalformedResponse)
+                .and_then(|text| {
+                    let allowance = decode_allowance_result(text)?;
+                    AllowanceObservation::new(profile, owner.clone(), spender.clone(), allowance)
+                }) {
+                Ok(observation) => observation,
+                Err(error) => {
+                    state = read_allowance_step(state, read_allowance_flow::Event::DecodeFailed);
+                    let class = class_for_error(error);
+                    return finish_read_allowance(
+                        state,
+                        class,
+                        chain,
+                        progress,
+                        None,
+                        Some(error),
+                        local_validation_detail(error),
+                    );
+                }
+            };
         state = read_allowance_step(state, read_allowance_flow::Event::DecodeOk);
         finish_read_allowance(
             state,
@@ -1710,9 +1703,7 @@ macro_rules! evm_exchange_operation_helpers {
             }
         }
 
-        fn $http(
-            response: &EvmHttpResponse,
-        ) -> Option<($flow::Event, EvmResultClass, EvmError)> {
+        fn $http(response: &EvmHttpResponse) -> Option<($flow::Event, EvmResultClass, EvmError)> {
             use $flow::Event;
             let (class, error) = classify_http_failure(response)?;
             let event = match class {
@@ -1734,9 +1725,7 @@ macro_rules! evm_exchange_operation_helpers {
                 EvmResultClass::ServerError
                 | EvmResultClass::TimedOut
                 | EvmResultClass::ConnectionFailed
-                | EvmResultClass::ConnectionReset => {
-                    (Event::ReachUnavailable, State::Unavailable)
-                }
+                | EvmResultClass::ConnectionReset => (Event::ReachUnavailable, State::Unavailable),
                 EvmResultClass::InvalidRequest
                 | EvmResultClass::EndpointRejected
                 | EvmResultClass::EndpointProfileMismatch
@@ -2124,15 +2113,7 @@ impl<'a> ReadNonceTask<'a> {
             Ok(value) => value,
             Err((class, error, detail)) => {
                 state = read_nonce_step(state, read_nonce_flow::Event::DecodeFailed);
-                return finish_read_nonce(
-                    state,
-                    class,
-                    chain,
-                    progress,
-                    None,
-                    Some(error),
-                    detail,
-                );
+                return finish_read_nonce(state, class, chain, progress, None, Some(error), detail);
             }
         };
         let nonce = match value
@@ -2447,7 +2428,13 @@ impl<'a> EstimateGasTask<'a> {
         );
         let from_text = from.as_str().to_string();
         let call_clone = call.clone();
-        let prepared = validate_call_parts(profile, call_clone.to(), call_clone.data(), call_clone.value()).map(|()| {
+        let prepared = validate_call_parts(
+            profile,
+            call_clone.to(),
+            call_clone.data(),
+            call_clone.value(),
+        )
+        .map(|()| {
             let params = json!([
                 {
                     "from": from_text,
@@ -2741,10 +2728,7 @@ impl<'a> ReadReceiptTask<'a> {
     }
 }
 
-fn run_submit_raw(
-    task: &EvmTask<'_>,
-    signed_bytes: &[u8],
-) -> EvmOutcome<EvmTransactionHash> {
+fn run_submit_raw(task: &EvmTask<'_>, signed_bytes: &[u8]) -> EvmOutcome<EvmTransactionHash> {
     let profile = task.profile;
     let freeze = || {
         VerifyAndFreezeTask::new()

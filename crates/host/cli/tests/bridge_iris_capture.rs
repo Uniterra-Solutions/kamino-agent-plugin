@@ -193,7 +193,11 @@ fn real_ready_capture_rebinds_solana_event_template_message_id_and_reports_ready
     assert_eq!(h.signer.stats().sign_calls, 0);
     assert_eq!(h.solana.count_method("sendTransaction"), 0);
     // The rebound canonical message id is persisted for later receive steps.
-    let stored = BridgeRecordTask::new(&h.root.store()).load(&transfer_id, now, LegacyCleanupPermission::Permitted);
+    let stored = BridgeRecordTask::new(&h.root.store()).load(
+        &transfer_id,
+        now,
+        LegacyCleanupPermission::Permitted,
+    );
     let record = match stored {
         uniclaviger_data::contracts::ProcessResult::Completed((_, record)) => record,
         other => panic!("unexpected load result: {other:?}"),

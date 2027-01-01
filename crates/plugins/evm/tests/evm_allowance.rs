@@ -21,7 +21,12 @@ fn decode_hex(text: &str) -> Vec<u8> {
         .collect()
 }
 
-fn validate_token(profile: &'static EvmProfile, address: EvmAddress, symbol: &str, decimals: u8) -> Result<(), EvmError> {
+fn validate_token(
+    profile: &'static EvmProfile,
+    address: EvmAddress,
+    symbol: &str,
+    decimals: u8,
+) -> Result<(), EvmError> {
     ValidateAssetTask::new()
         .run(ValidateAssetInput::Token {
             profile,
@@ -199,27 +204,15 @@ fn sufficient_allowance_skips_approve_and_shortfall_approves_only_required_amoun
     assert_ne!(approve.data()[36..68], [0xff; 32]);
 
     let one_less = UsdcAmount::new(99_999_999).unwrap();
-    let short = decide(
-        spender.clone(),
-        one_less,
-        EvmU256::from_u64(100_000_000),
-    );
+    let short = decide(spender.clone(), one_less, EvmU256::from_u64(100_000_000));
     assert!(!short.approval_required());
     assert!(short.approve_call().is_none());
     assert_eq!(short.required(), EvmU256::from_u64(99_999_999));
 
-    let exact = decide(
-        spender.clone(),
-        required,
-        EvmU256::from_u64(100_000_000),
-    );
+    let exact = decide(spender.clone(), required, EvmU256::from_u64(100_000_000));
     assert!(!exact.approval_required());
 
-    let more = decide(
-        spender.clone(),
-        required,
-        EvmU256::from_u64(500_000_000),
-    );
+    let more = decide(spender.clone(), required, EvmU256::from_u64(500_000_000));
     assert!(!more.approval_required());
 
     let infinite_existing = decide(

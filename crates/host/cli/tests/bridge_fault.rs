@@ -1073,11 +1073,7 @@ fn approve_write_step_and_broadcast_operations_own_host_boundaries() {
             "broadcast_artifact must consume only the plugin single-operation classification: {required}"
         );
     }
-    for removed in [
-        "EvmResultClass",
-        "outcome.result_class",
-        "TxSubmitError",
-    ] {
+    for removed in ["EvmResultClass", "outcome.result_class", "TxSubmitError"] {
         assert!(
             !broadcast.contains(removed),
             "broadcast_artifact must not infer provider disposition from result/error types: {removed}"
@@ -1197,8 +1193,7 @@ fn receive_write_step_operation_owns_intent_gate_and_no_auto_receive() {
     // The typed broadcast classification stays owned by the EVM SubmitRaw
     // operation (accepted, rejected, possibly-sent).
     let evm = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../plugins/evm/src/task.rs"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/evm/src/task.rs"),
     );
     if let Ok(evm) = evm {
         for required in [
@@ -1271,10 +1266,7 @@ fn bridge_diagnostics_are_owned_by_adapters_and_host_only_carries_them() {
         "host/bridge_read.rs must carry the Iris adapter diagnosis unchanged"
     );
 
-    let evm = std::fs::read_to_string(
-        manifest_dir.join("../../plugins/evm/src/task.rs"),
-    )
-    .unwrap();
+    let evm = std::fs::read_to_string(manifest_dir.join("../../plugins/evm/src/task.rs")).unwrap();
     for required in [
         "pub trait EvmOutcomeDiagnostics",
         "fn bridge_diagnostics(&self) -> Option<BridgeSimulationDiagnostics>",
@@ -1292,10 +1284,8 @@ fn bridge_diagnostics_are_owned_by_adapters_and_host_only_carries_them() {
             "evm adapter must own bounded EVM diagnostics projection: {required}"
         );
     }
-    let tx_submit = std::fs::read_to_string(
-        manifest_dir.join("../../plugins/tx-submit/src/task.rs"),
-    )
-    .unwrap();
+    let tx_submit =
+        std::fs::read_to_string(manifest_dir.join("../../plugins/tx-submit/src/task.rs")).unwrap();
     for required in [
         "pub fn bridge_diagnostics(&self) -> Option<BridgeSimulationDiagnostics>",
         "fn sanitize_diagnostic_text(",
@@ -1314,14 +1304,10 @@ fn bridge_diagnostics_are_owned_by_adapters_and_host_only_carries_them() {
             "tx-submit adapter must own bounded Solana diagnostics projection: {required}"
         );
     }
-    let cctp_iris = std::fs::read_to_string(
-        manifest_dir.join("../../plugins/cctp/src/iris.rs"),
-    )
-    .unwrap();
-    let cctp_task = std::fs::read_to_string(
-        manifest_dir.join("../../plugins/cctp/src/task.rs"),
-    )
-    .unwrap();
+    let cctp_iris =
+        std::fs::read_to_string(manifest_dir.join("../../plugins/cctp/src/iris.rs")).unwrap();
+    let cctp_task =
+        std::fs::read_to_string(manifest_dir.join("../../plugins/cctp/src/task.rs")).unwrap();
     for required in [
         "pub(crate) fn diagnostic_to_bridge(",
         "use BridgeSimulationDiagnosticCategory as C;",
@@ -1337,7 +1323,8 @@ fn bridge_diagnostics_are_owned_by_adapters_and_host_only_carries_them() {
         );
     }
     assert!(
-        cctp_task.contains("pub fn bridge_diagnostics(&self) -> Option<BridgeSimulationDiagnostics>"),
+        cctp_task
+            .contains("pub fn bridge_diagnostics(&self) -> Option<BridgeSimulationDiagnostics>"),
         "cctp Iris diagnostic must expose the owner projection"
     );
 }
@@ -1363,19 +1350,15 @@ fn select_message_operation_owns_candidate_selection_and_host_does_not_guess() {
             "bridge-transfer SelectMessage operation must own candidate selection: {required}"
         );
     }
-    for forbidden in [
-        "BridgeCandidateSelection",
-        "pub fn requires_selection",
-    ] {
+    for forbidden in ["BridgeCandidateSelection", "pub fn requires_selection"] {
         assert!(
             !status.contains(forbidden),
             "bridge-transfer must withdraw old candidate selection entry: {forbidden:?}"
         );
     }
-    let task = std::fs::read_to_string(
-        manifest_dir.join("../../components/bridge-transfer/src/task.rs"),
-    )
-    .unwrap();
+    let task =
+        std::fs::read_to_string(manifest_dir.join("../../components/bridge-transfer/src/task.rs"))
+            .unwrap();
     assert!(
         task.contains("SelectMessageTask::new()"),
         "receive write intent must validate explicit message selection through SelectMessageTask"
@@ -1539,10 +1522,9 @@ fn credit_evidence_judgement_is_owned_once_by_resolve_evidence_and_removes_dupli
     let read = std::fs::read_to_string(manifest_dir.join("src/host/bridge_read.rs")).unwrap();
     let store =
         std::fs::read_to_string(manifest_dir.join("../../plugins/store/src/bridge.rs")).unwrap();
-    let task = std::fs::read_to_string(
-        manifest_dir.join("../../components/bridge-transfer/src/task.rs"),
-    )
-    .unwrap();
+    let task =
+        std::fs::read_to_string(manifest_dir.join("../../components/bridge-transfer/src/task.rs"))
+            .unwrap();
     for (label, source) in [
         ("Host bridge_read", read.as_str()),
         ("store bridge", store.as_str()),
@@ -1685,10 +1667,7 @@ fn inspect_transfer_and_refresh_proof_operations_own_status_progress_proof_and_r
             "bridge-transfer InspectTransfer/RefreshProof must own status and proof answers: {required:?}"
         );
     }
-    for forbidden in [
-        "fn proof_status_from_state(",
-        "fn status_resolution(",
-    ] {
+    for forbidden in ["fn proof_status_from_state(", "fn status_resolution("] {
         assert!(
             !status.contains(forbidden),
             "bridge-transfer must withdraw duplicate proof/status derivation: {forbidden:?}"
@@ -1743,10 +1722,8 @@ fn inspect_transfer_and_refresh_proof_operations_own_status_progress_proof_and_r
             "Host bridge_write must not keep duplicate receive proof-state mapping: {forbidden:?}"
         );
     }
-    let cctp_message = std::fs::read_to_string(
-        manifest_dir.join("../../plugins/cctp/src/message.rs"),
-    )
-    .unwrap();
+    let cctp_message =
+        std::fs::read_to_string(manifest_dir.join("../../plugins/cctp/src/message.rs")).unwrap();
     assert!(
         cctp_message.contains("pub(crate) fn verify_proof("),
         "cctp must keep protocol proof binding on the same message"

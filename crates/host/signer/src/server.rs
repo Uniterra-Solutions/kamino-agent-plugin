@@ -26,8 +26,8 @@ use uniclaviger_openssl_signer::{
 };
 use uniclaviger_signer_client::{
     DecodeRequestOutcome, DecodeRequestTask, DecodeRequestV2Outcome, DecodeRequestV2Task,
-    EncodeReplyOutcome, EncodeReplyTask, EncodeReplyV2Outcome, EncodeReplyV2Task, Frame, SignReply,
-    SIGN_KIND_GET_IDENTITY,
+    EncodeReplyOutcome, EncodeReplyTask, EncodeReplyV2Outcome, EncodeReplyV2Task, Frame,
+    SIGN_KIND_GET_IDENTITY, SignReply,
 };
 use zeroize::Zeroizing;
 
@@ -36,12 +36,11 @@ pub use uniclaviger_signer_client::{SIGN_FRAME_VERSION, SIGN_FRAME_VERSION_V2};
 use crate::engine::{
     AllocateEventInput, AllocateEventOutcome, AllocateEventTask, GetIdentityV1Input,
     GetIdentityV1Outcome, GetIdentityV1Task, GetIdentityV2Input, GetIdentityV2Outcome,
-    GetIdentityV2Task, LockInput, LockOutcome, LockReason, LockTarget, LockTask, SignChannel,
-    RetireEventInput, RetireEventOutcome, RetireEventTask, SignEventInput, SignEventOutcome,
-    SignEventTask, SignMessageV1Input, SignMessageV1Outcome,
-    SignMessageV1Task, SignMessageV2Input, SignMessageV2Outcome, SignMessageV2Task, SignerEngine,
-    SignerHostConfig, StatusInput, StatusOutcome, StatusTarget, StatusTask, UnlockInput,
-    UnlockOutcome, UnlockTask,
+    GetIdentityV2Task, LockInput, LockOutcome, LockReason, LockTarget, LockTask, RetireEventInput,
+    RetireEventOutcome, RetireEventTask, SignChannel, SignEventInput, SignEventOutcome,
+    SignEventTask, SignMessageV1Input, SignMessageV1Outcome, SignMessageV1Task, SignMessageV2Input,
+    SignMessageV2Outcome, SignMessageV2Task, SignerEngine, SignerHostConfig, StatusInput,
+    StatusOutcome, StatusTarget, StatusTask, UnlockInput, UnlockOutcome, UnlockTask,
 };
 use crate::host_internal::{
     PollSet, bind_private_socket, effective_uid, ensure_private_dir, install_signal_handlers,
@@ -142,11 +141,7 @@ fn encode_error(code: WriteErrorCode) -> Vec<u8> {
     serde_json::to_vec(&code).unwrap_or_else(|_| b"\"ContractViolation\"".to_vec())
 }
 
-fn write_sign_reply_v1(
-    stream: &mut UnixStream,
-    max_frame_bytes: u32,
-    reply: &SignReply,
-) {
+fn write_sign_reply_v1(stream: &mut UnixStream, max_frame_bytes: u32, reply: &SignReply) {
     if let EncodeReplyOutcome::Frame(frame) =
         EncodeReplyTask::new().encode_reply(reply, max_frame_bytes)
     {
@@ -154,11 +149,7 @@ fn write_sign_reply_v1(
     }
 }
 
-fn write_sign_reply_v2(
-    stream: &mut UnixStream,
-    max_frame_bytes: u32,
-    response: &SignerResponseV2,
-) {
+fn write_sign_reply_v2(stream: &mut UnixStream, max_frame_bytes: u32, response: &SignerResponseV2) {
     if let EncodeReplyV2Outcome::Frame(frame) =
         EncodeReplyV2Task::new().encode_reply(response, max_frame_bytes)
     {
@@ -238,11 +229,7 @@ fn handle_sign_connection_v1(
             },
         ) {
             GetIdentityV1Outcome::Identity(identity) => {
-                write_sign_reply_v1(
-                    &mut stream,
-                    max_frame_bytes,
-                    &SignReply::Identity(identity),
-                );
+                write_sign_reply_v1(&mut stream, max_frame_bytes, &SignReply::Identity(identity));
             }
             GetIdentityV1Outcome::Rejected(code) => {
                 write_sign_reply_v1(&mut stream, max_frame_bytes, &SignReply::Error(code));
@@ -250,20 +237,17 @@ fn handle_sign_connection_v1(
         }
         return;
     }
-    let request = match DecodeRequestTask::new().decode_request(
-        SIGN_FRAME_VERSION,
-        kind,
-        body.as_slice(),
-    ) {
-        DecodeRequestOutcome::Request(request) => request,
-        other => {
-            let code = other
-                .error_code()
-                .unwrap_or(WriteErrorCode::ContractViolation);
-            write_sign_reply_v1(&mut stream, max_frame_bytes, &SignReply::Error(code));
-            return;
-        }
-    };
+    let request =
+        match DecodeRequestTask::new().decode_request(SIGN_FRAME_VERSION, kind, body.as_slice()) {
+            DecodeRequestOutcome::Request(request) => request,
+            other => {
+                let code = other
+                    .error_code()
+                    .unwrap_or(WriteErrorCode::ContractViolation);
+                write_sign_reply_v1(&mut stream, max_frame_bytes, &SignReply::Error(code));
+                return;
+            }
+        };
     match SignMessageV1Task::new().sign(
         engine,
         SignMessageV1Input {
@@ -274,11 +258,7 @@ fn handle_sign_connection_v1(
         },
     ) {
         SignMessageV1Outcome::Signed(signed) => {
-            write_sign_reply_v1(
-                &mut stream,
-                max_frame_bytes,
-                &SignReply::Signed(signed),
-            );
+            write_sign_reply_v1(&mut stream, max_frame_bytes, &SignReply::Signed(signed));
         }
         SignMessageV1Outcome::Rejected(code) => {
             write_sign_reply_v1(&mut stream, max_frame_bytes, &SignReply::Error(code));
@@ -592,11 +572,8 @@ fn handle_control_connection_v2(
                 },
             ) {
                 UnlockOutcome::Unlocked(identity) => {
-                    let _ = write_control_identity_v2(
-                        &mut stream,
-                        CONTROL_KIND_UNLOCKED,
-                        &identity,
-                    );
+                    let _ =
+                        write_control_identity_v2(&mut stream, CONTROL_KIND_UNLOCKED, &identity);
                 }
                 UnlockOutcome::Rejected(code) => {
                     let _ = write_control_error_v2(&mut stream, SlotControlError::Write(code));
@@ -633,8 +610,7 @@ fn handle_control_connection_v2(
                 },
             ) {
                 LockOutcome::Locked(identity) => {
-                    let _ =
-                        write_control_identity_v2(&mut stream, CONTROL_KIND_LOCKED, &identity);
+                    let _ = write_control_identity_v2(&mut stream, CONTROL_KIND_LOCKED, &identity);
                 }
                 LockOutcome::Unavailable => {
                     let _ = write_control_error_v2(
@@ -996,9 +972,8 @@ impl SignerServeSession {
             }
         };
         self.sign_listener = Some(sign_listener);
-        self.resources.push(ServiceResource::SignSocket {
-            path: sign_socket,
-        });
+        self.resources
+            .push(ServiceResource::SignSocket { path: sign_socket });
         self.step(serve_flow::Event::SignBound);
         let control_listener = match bind_private_socket(Path::new(&control_socket)) {
             Ok(listener) => listener,
@@ -1161,7 +1136,12 @@ pub fn serve(config: SignerHostConfig) -> Result<(), WriteErrorCode> {
                         if stream.set_nonblocking(false).is_err() {
                             continue;
                         }
-                        handle_sign_connection(stream, session.engine_mut(), now_ms, socket_timeout);
+                        handle_sign_connection(
+                            stream,
+                            session.engine_mut(),
+                            now_ms,
+                            socket_timeout,
+                        );
                         flush_audit(session.engine(), &mut printed_audit);
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
@@ -1312,9 +1292,7 @@ pub fn unlock_command(
                         return Err(WriteErrorCode::ContractViolation);
                     }
                     let identity = decode_slot_identity(&response_body)?;
-                    if identity.slot() != slot
-                        || identity.unlock_state() != SignerState::Unlocked
-                    {
+                    if identity.slot() != slot || identity.unlock_state() != SignerState::Unlocked {
                         return Err(WriteErrorCode::ContractViolation);
                     }
                     Ok(UnlockCommandOutcome::Unlocked {
@@ -1465,4 +1443,3 @@ fn control_roundtrip_v2(
 fn decode_slot_identity(body: &Zeroizing<Vec<u8>>) -> Result<SignerSlotIdentity, WriteErrorCode> {
     serde_json::from_slice(body).map_err(|_| WriteErrorCode::ContractViolation)
 }
-

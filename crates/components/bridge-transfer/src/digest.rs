@@ -206,9 +206,10 @@ impl StepDigestTask {
             .step(step_digest_flow::Event::Begin)
             .expect("step_digest_flow accepts Begin from Requested");
         let (outcome, event) = match judge_step_digest(input) {
-            Ok(JudgedStepDigest::Bound(binding)) => {
-                (StepDigestOutcome::Bound(binding), step_digest_flow::Event::Bound)
-            }
+            Ok(JudgedStepDigest::Bound(binding)) => (
+                StepDigestOutcome::Bound(binding),
+                step_digest_flow::Event::Bound,
+            ),
             Ok(JudgedStepDigest::Preview(preview)) => (
                 StepDigestOutcome::Preview(preview),
                 step_digest_flow::Event::Preview,
@@ -225,10 +226,9 @@ impl StepDigestTask {
                 StepDigestOutcome::ClockRegressed,
                 step_digest_flow::Event::ClockRegressed,
             ),
-            Ok(JudgedStepDigest::Expired) => (
-                StepDigestOutcome::Expired,
-                step_digest_flow::Event::Expired,
-            ),
+            Ok(JudgedStepDigest::Expired) => {
+                (StepDigestOutcome::Expired, step_digest_flow::Event::Expired)
+            }
             Err(error) => (
                 StepDigestOutcome::Refused(error),
                 step_digest_flow::Event::Refused,
@@ -514,10 +514,7 @@ impl BridgeStepBinding {
         }
         judge_message_binding(step, message_id, MessageContext::PresenceOnly)?;
         if crate::policy::CheckProtocolAmountTask::new()
-            .check(crate::policy::CheckProtocolAmountInput::Terms {
-                amount,
-                fee_bound,
-            })
+            .check(crate::policy::CheckProtocolAmountInput::Terms { amount, fee_bound })
             .error_code
             .is_some()
         {
@@ -1089,8 +1086,12 @@ fn judge_verify_preview(
     expected: &BridgeStepBinding,
 ) -> Result<(), BridgeError> {
     verify_record_payload(record)?;
-    let recomputed =
-        canonical_payload(expected, record.nonce(), record.issued_at(), record.expires_at());
+    let recomputed = canonical_payload(
+        expected,
+        record.nonce(),
+        record.issued_at(),
+        record.expires_at(),
+    );
     let payload_matches = match recomputed {
         Ok(payload) => payload == record.canonical_payload(),
         Err(_) => false,
@@ -1121,11 +1122,7 @@ fn judge_verify_stored_preview(
     verify_record_payload(record)
 }
 
-fn clock_regressed(
-    issued_at: Timestamp,
-    now: Timestamp,
-    last_observed: Option<Timestamp>,
-) -> bool {
+fn clock_regressed(issued_at: Timestamp, now: Timestamp, last_observed: Option<Timestamp>) -> bool {
     last_observed.is_some_and(|last| now.as_millis() < last.as_millis())
         || now.as_millis() < issued_at.as_millis()
 }

@@ -766,7 +766,6 @@ fn _json_string(value: &str) -> String {
     json_string(value)
 }
 
-
 #[cfg(test)]
 mod historical_tests {
     use super::*;
@@ -785,11 +784,7 @@ mod historical_tests {
 
     fn intent(create: bool) -> WriteIntent {
         let resolution = if create {
-            ObligationResolution::create_new_vanilla(
-                AccountId::new(PDA),
-                true,
-            )
-            .unwrap()
+            ObligationResolution::create_new_vanilla(AccountId::new(PDA), true).unwrap()
         } else {
             ObligationResolution::use_existing(AccountId::new(OBLIGATION)).unwrap()
         };
@@ -813,16 +808,9 @@ mod historical_tests {
     }
 
     fn preview(create: bool) -> Preview {
-        let quote = CollateralQuote::deposit(
-            1_000_001,
-            1_000_000,
-            333_333,
-            6,
-            6,
-            1_000_000,
-            1_000_000,
-        )
-        .unwrap();
+        let quote =
+            CollateralQuote::deposit(1_000_001, 1_000_000, 333_333, 6, 6, 1_000_000, 1_000_000)
+                .unwrap();
         let rent = if create {
             vec![
                 RentEstimate::new(1_000_000, 1_032, Slot(42)).unwrap(),
@@ -866,16 +854,9 @@ mod historical_tests {
     }
 
     fn report(created: bool) -> WriteReport {
-        let quote = CollateralQuote::deposit(
-            1_000_001,
-            1_000_000,
-            333_333,
-            6,
-            6,
-            1_000_000,
-            1_000_000,
-        )
-        .unwrap();
+        let quote =
+            CollateralQuote::deposit(1_000_001, 1_000_000, 333_333, 6, 6, 1_000_000, 1_000_000)
+                .unwrap();
         let rent = if created {
             vec![
                 RentEstimate::new(1_000_000, 1_032, Slot(42)).unwrap(),
@@ -899,14 +880,7 @@ mod historical_tests {
             AmountSpec::LiquidityBaseUnits(1_000_001),
             Some(quote),
             if created {
-                WriteObligationAction::created(
-                    AccountId::new(PDA),
-                    0,
-                    0,
-                    true,
-                    3_500_000,
-                )
-                .unwrap()
+                WriteObligationAction::created(AccountId::new(PDA), 0, 0, true, 3_500_000).unwrap()
             } else {
                 WriteObligationAction::existing(AccountId::new(OBLIGATION)).unwrap()
             },

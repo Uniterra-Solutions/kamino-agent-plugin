@@ -641,10 +641,7 @@ impl PositionTask {
         }
         if execute && self.authority == PositionExecutionAuthority::Disabled {
             let error = PositionError::ExecutionDisabled;
-            self.advance_execution(
-                position_execution_flow::Event::AdmissionDenied,
-                Some(error),
-            )?;
+            self.advance_execution(position_execution_flow::Event::AdmissionDenied, Some(error))?;
             self.advance_confirmation(
                 position_confirmation_flow::Event::PolicyRefused,
                 Some(error),
@@ -661,14 +658,20 @@ impl PositionTask {
         }
         match self.request.mode() {
             PositionMode::Simulate => {
-                self.advance_confirmation(position_confirmation_flow::Event::PolicyPermitted, None)?;
+                self.advance_confirmation(
+                    position_confirmation_flow::Event::PolicyPermitted,
+                    None,
+                )?;
                 Ok(PositionTaskStep::NextTask(
                     PositionTaskRequirement::PlanPosition,
                 ))
             }
             PositionMode::Execute(digest) => {
                 self.advance_execution(position_execution_flow::Event::StartOriginalLoad, None)?;
-                self.advance_confirmation(position_confirmation_flow::Event::PolicyPermitted, None)?;
+                self.advance_confirmation(
+                    position_confirmation_flow::Event::PolicyPermitted,
+                    None,
+                )?;
                 Ok(PositionTaskStep::NextTask(
                     PositionTaskRequirement::LoadOriginalPreview { digest },
                 ))

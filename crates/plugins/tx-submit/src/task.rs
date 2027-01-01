@@ -8,8 +8,8 @@
 //! empty success.
 
 use uniclaviger_data::bridge::{
-    BRIDGE_DIAGNOSTIC_MAX_ERROR_DATA_CHARS, BRIDGE_DIAGNOSTIC_MAX_LOGS,
-    BRIDGE_DIAGNOSTIC_MAX_LOG_CHARS, BRIDGE_DIAGNOSTIC_MAX_LOG_TOTAL_CHARS,
+    BRIDGE_DIAGNOSTIC_MAX_ERROR_DATA_CHARS, BRIDGE_DIAGNOSTIC_MAX_LOG_CHARS,
+    BRIDGE_DIAGNOSTIC_MAX_LOG_TOTAL_CHARS, BRIDGE_DIAGNOSTIC_MAX_LOGS,
     BRIDGE_DIAGNOSTIC_MAX_MESSAGE_CHARS, BridgeSimulationDiagnosticCategory,
     BridgeSimulationDiagnostics,
 };
@@ -17,7 +17,7 @@ use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::position::{PositionAccountSnapshot, SimulationReceipt};
 use uniclaviger_data::shapes::Slot;
 use uniclaviger_data::write::{
-    MessageDigest, SignatureBytes, SimulationOutcome, SignedTransaction, UnsignedMessage,
+    MessageDigest, SignatureBytes, SignedTransaction, SimulationOutcome, UnsignedMessage,
     WriteErrorCode,
 };
 use uniclaviger_kernel::machine;
@@ -757,9 +757,15 @@ impl<'a> QuerySignatureTask<'a> {
             move |root| crate::rpc::parse_signature_statuses(root, expected),
         );
         let (event, terminal) = if outcome.result.is_some() {
-            (query_signature_flow::Event::Queried, query_signature_flow::State::Queried)
+            (
+                query_signature_flow::Event::Queried,
+                query_signature_flow::State::Queried,
+            )
         } else {
-            (query_signature_flow::Event::Failed, query_signature_flow::State::ChainFailed)
+            (
+                query_signature_flow::Event::Failed,
+                query_signature_flow::State::ChainFailed,
+            )
         };
         let terminal_state = state
             .step(event)

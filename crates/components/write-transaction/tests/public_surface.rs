@@ -67,7 +67,7 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
         "position_execution.rs: pub enum PositionExecutionAuthority {",
         "position_task.rs: pub fn claim_result(",
         "position_task.rs: pub fn check_limits(",
-        "position_task.rs: pub fn validate_measured_limits(", 
+        "position_task.rs: pub fn validate_measured_limits(",
     ] {
         assert!(
             public_lines.iter().any(|line| line
@@ -136,8 +136,7 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
     let lib_source = fs::read_to_string(root.join("src/lib.rs")).expect("read lib.rs");
     let write_task_source =
         fs::read_to_string(root.join("src/write_task.rs")).expect("read write_task.rs");
-    let intent_source =
-        fs::read_to_string(root.join("src/intent.rs")).expect("read intent.rs");
+    let intent_source = fs::read_to_string(root.join("src/intent.rs")).expect("read intent.rs");
     assert!(lib_source.contains("#[cfg(test)]\nmod write_task;"));
     assert!(!lib_source.contains("mod execute;"));
     assert!(!root.join("src/execute.rs").exists());

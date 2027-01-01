@@ -6,9 +6,7 @@
 //! or has the wrong owner, mint, token program or state.
 
 use solana_pubkey::Pubkey;
-use uniclaviger_data::bridge::{
-    BridgeError, BridgeErrorCode, BridgeStage, SolanaUsdcRecipient,
-};
+use uniclaviger_data::bridge::{BridgeError, BridgeErrorCode, BridgeStage, SolanaUsdcRecipient};
 use uniclaviger_data::shapes::{MintId, WalletAddress};
 
 use crate::program::{self, bridge_error};
@@ -351,12 +349,7 @@ pub(crate) fn resolve_observed_recipient(
         Some(owner) => {
             let expected_ata =
                 program::pubkey_to_wallet(derive_associated_token_address(owner, &usdc_mint));
-            validate_usdc_ata_account(
-                &expected_ata,
-                owner,
-                &usdc_mint,
-                recipient_token_account,
-            )?;
+            validate_usdc_ata_account(&expected_ata, owner, &usdc_mint, recipient_token_account)?;
             owner.clone()
         }
         None => validate_ownerless_usdc_ata_account(&usdc_mint, recipient_token_account)?,

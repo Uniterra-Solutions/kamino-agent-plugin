@@ -8,11 +8,10 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 use uniclaviger_cctp::{
-    CctpErrorCode, IrisAttestationRequest, IrisAttestationResultClass, IrisConfig,
-    IrisHttpRequest, IrisHttpResponse, IrisHttpTransport, IrisTransportError, ReadAttestationTask,
-    ResolveEndpointInput, ResolveEndpointOutcome, ResolveEndpointTask,
+    CctpErrorCode, IrisAttestationRequest, IrisAttestationResultClass, IrisConfig, IrisHttpRequest,
+    IrisHttpResponse, IrisHttpTransport, IrisTransportError, ReadAttestationTask,
+    ResolveEndpointInput, ResolveEndpointOutcome, ResolveEndpointTask, read_attestation_flow,
     read_fast_allowance_flow, read_fees_flow, resolve_endpoint_flow,
-    read_attestation_flow,
 };
 use uniclaviger_data::bridge::{CctpDomain, IrisAttestationStatus, MessageId};
 use uniclaviger_data::shapes::Timestamp;
@@ -128,9 +127,7 @@ fn terminal_for_class(class: &str, expected: &Value) -> read_attestation_flow::S
         "fast_expired" => read_attestation_flow::State::FastExpired,
         "rate_limited" => read_attestation_flow::State::RateLimited,
         "unavailable" => match expected["missingReasons"][0]["reason"].as_str() {
-            Some(text) if text.contains("expirationBlock") => {
-                read_attestation_flow::State::Expired
-            }
+            Some(text) if text.contains("expirationBlock") => read_attestation_flow::State::Expired,
             _ => read_attestation_flow::State::Unavailable,
         },
         other => panic!("unknown iris classification {other}"),
@@ -492,10 +489,7 @@ fn iris_transport_errors_timeouts_and_invalid_requests_fail_closed() {
     );
     assert_eq!(empty_hash.result_class, IrisAttestationResultClass::Refused);
     assert_eq!(empty_hash.error_code, Some(CctpErrorCode::InvalidInput));
-    assert_eq!(
-        empty_hash.terminal,
-        read_attestation_flow::State::Refused
-    );
+    assert_eq!(empty_hash.terminal, read_attestation_flow::State::Refused);
 
     let zero_time = task.run(
         &IrisAttestationRequest {

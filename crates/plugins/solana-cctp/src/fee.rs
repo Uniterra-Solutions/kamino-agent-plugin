@@ -31,10 +31,8 @@ fn unknown_fact_message(code: UnknownReasonCode, message: &'static str) -> Unkno
 pub(crate) fn account_bytes(account: &SolanaFeeAccount) -> u64 {
     match account {
         SolanaFeeAccount::BurnEvent { amount, fee_bound } => {
-            let message_bytes = crate::message::burn_message_len(
-                amount.base_units(),
-                fee_bound.base_units(),
-            );
+            let message_bytes =
+                crate::message::burn_message_len(amount.base_units(), fee_bound.base_units());
             crate::event::message_sent_account_size(message_bytes) as u64
         }
         SolanaFeeAccount::UsedNonce => USED_NONCE_ACCOUNT_BYTES,
