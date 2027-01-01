@@ -5,7 +5,7 @@ license: "MIT"
 compatibility: "macOS and Linux; requires the uniclaviger CLI on PATH. No signer is needed for routes, quote, or prepare."
 metadata:
   author: "Uniterra Solutions"
-  version: "0.2.0"
+  version: "0.3.0"
   tags: "uniclaviger, bridge, cctp, quote, precheck, usdc, read-only, simulate-only"
   related-skills: "uniclaviger-bridge-approve, uniclaviger-bridge-burn, uniclaviger-bridge-status, uniclaviger-bridge-resume, uniclaviger-bridge-receive, uniclaviger-signer"
 ---

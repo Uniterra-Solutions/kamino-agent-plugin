@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.0] - 2027-01-02
+
+Architecture refactor release following 0.2.0: the full repository was consolidated onto single-owner closed task state machines, with Host layers acting only as assembly and adapters, and the workspace now contains 23 crates after retiring the shared `task-contract` crate. No new user-facing functionality was added, and the public CLI commands, JSON output, wire protocols, and frozen contracts/schemas remain unchanged from 0.2.0.
+
+### Changed
+
+- Consolidated decision ownership into closed single-owner task operations across components, plugins, and Host adapters; Host runtime assembles ports, I/O, retry tables, clocks, and persistence boundaries and forwards typed inputs/outcomes without duplicate judgement.
+- Retired the `uniclaviger-component-task-contract` crate and centralized task-contract registry, reducing the workspace from 24 to 23 crates while keeping Host task-order tracking and operation-specific effect owners.
+- No new commands, routes, assets, output fields, or persisted/wire format changes were introduced; `tx-output/v2`, `bridge-output/v1`, `cli-output/v1`, `position-previews/v2`, `bridge-previews/v1`, and `bridge-transfers/v1` remain unchanged.
+
 ## [0.2.0] - 2026-12-29
 
 First stable minor release of the 0.2 series: Circle CCTP V2 native-USDC cross-chain bridge between Ethereum Mainnet, Arbitrum One, and Solana mainnet-beta; dual-slot Solana/EVM signer; project rename from kamino-agent-plugin to uniclaviger; and the bridge fixes listed below since `0.2.0-beta.1`.

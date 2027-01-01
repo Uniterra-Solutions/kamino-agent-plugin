@@ -5,7 +5,7 @@ license: "MIT"
 compatibility: "macOS and Linux; requires the uniclaviger CLI on PATH. Real execution additionally requires an unlocked EVM or Solana slot on the independent uniclaviger-signer."
 metadata:
   author: "Uniterra Solutions"
-  version: "0.2.0"
+  version: "0.3.0"
   tags: "uniclaviger, bridge, cctp, burn, evm, solana, usdc, simulate-only"
   related-skills: "uniclaviger-bridge-precheck, uniclaviger-bridge-approve, uniclaviger-bridge-status, uniclaviger-bridge-resume, uniclaviger-bridge-receive, uniclaviger-signer"
 ---

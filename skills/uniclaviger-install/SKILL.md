@@ -5,7 +5,7 @@ license: "MIT"
 compatibility: "macOS and Linux; requires git, a shell, and a stable Rust toolchain with Rust 2024 edition support (rustc >= 1.85)."
 metadata:
   author: "Uniterra Solutions"
-  version: "0.2.0"
+  version: "0.3.0"
   tags: "install, cli, rust, uniclaviger, uniclaviger-signer"
   related-skills: "uniclaviger-account-binding, uniclaviger-portfolio, uniclaviger-collateral, uniclaviger-debt, uniclaviger-signer"
 ---
@@ -125,10 +125,10 @@ To persist it, add the `export PATH="$HOME/.local/bin:$PATH"` line to `~/.zshrc`
 
 ```sh
 uniclaviger --version
-# Expected form: uniclaviger 0.2.0
+# Expected form: uniclaviger 0.3.0
 
 uniclaviger-signer --version
-# Expected form: uniclaviger-signer 0.2.0 (signer_unlock_flow)
+# Expected form: uniclaviger-signer 0.3.0 (signer_unlock_flow)
 
 uniclaviger --help
 # Expected: usage lines listing bind, view, show, unbind, clear, query plus
