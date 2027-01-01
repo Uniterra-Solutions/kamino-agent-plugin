@@ -5,7 +5,7 @@ license: "MIT"
 compatibility: "macOS and Linux; requires the uniclaviger CLI on PATH and an existing local wallet binding."
 metadata:
   author: "Uniterra Solutions"
-  version: "0.2.0"
+  version: "0.3.0"
   tags: "uniclaviger, portfolio, positions, read-only, query, json"
   related-skills: "uniclaviger-account-binding, uniclaviger-collateral, uniclaviger-debt"
 ---

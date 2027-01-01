@@ -5,7 +5,7 @@ license: "MIT"
 compatibility: "macOS and Linux; requires the uniclaviger-signer binary and OpenSSL 1.1.1+ with Ed25519 support; local Unix sockets only."
 metadata:
   author: "Uniterra Solutions"
-  version: "0.2.0"
+  version: "0.3.0"
   tags: "uniclaviger-signer, signer, unlock, lock, ed25519, security, macos-keychain"
   related-skills: "uniclaviger-collateral, uniclaviger-debt, uniclaviger-install"
 ---
@@ -34,7 +34,7 @@ Use this skill to operate the independent `uniclaviger-signer` process and to gu
 
 ## Prechecks
 
-1. Install binaries with `uniclaviger-install` so both `uniclaviger` and `uniclaviger-signer` are on PATH. `uniclaviger-signer --version` should print `uniclaviger-signer 0.2.0 (signer_unlock_flow)` (or the current version string).
+1. Install binaries with `uniclaviger-install` so both `uniclaviger` and `uniclaviger-signer` are on PATH. `uniclaviger-signer --version` should print `uniclaviger-signer 0.3.0 (signer_unlock_flow)` (or the current version string).
 2. Signer binary prerequisites: OpenSSL 1.1.1 or newer with Ed25519. Startup probes OpenSSL capability and fails closed (`OpenSslUnsupported`/`OpenSslUnavailable`) if unsupported.
 3. Key file requirements (see `docs/signing/key-generation.md`):
    - Absolute path, regular file (not a symlink), owned by the signer's effective UID, mode `0600`, parent directory owner-only `0700` and not a symlink, size <= 64 KiB.
