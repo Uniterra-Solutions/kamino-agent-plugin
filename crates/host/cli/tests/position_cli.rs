@@ -32,7 +32,6 @@ use std::time::Duration;
 use base64::Engine as _;
 
 use serde_json::{Value, json};
-use uniclaviger_component_task_contract::contracts::TaskContract;
 use uniclaviger_data::contracts::{AddressCandidate, ProcessResult, RenderedOutput};
 use uniclaviger_data::position::{
     PositionError, PositionStatus, PositionTaskResult, WithdrawAmount,
@@ -46,9 +45,7 @@ use uniclaviger_host::{
 use uniclaviger_rpc::PositionReadEndpoint;
 use uniclaviger_terminal::parse_position_argv;
 
-use position_cli::{
-    CliTerminal, HostDependencies, KlendPlannerAdapter, run_with, run_with_env,
-};
+use position_cli::{CliTerminal, HostDependencies, KlendPlannerAdapter, run_with, run_with_env};
 use position_support::rpc::{
     fixture_plan_evidence, fixture_post_accounts, observed_position_fixture,
     push_observed_read_preamble,
@@ -430,22 +427,9 @@ fn assert_simulated_report(run: &CliCapture, json_output: bool, _simulate_only: 
     assert!(methods.iter().any(|method| method == "getLatestBlockhash"));
     assert!(methods.iter().any(|method| method == "getFeeForMessage"));
     assert!(methods.iter().any(|method| method == "simulateTransaction"));
-    assert!(
-        run.outcome.task_order.contains(
-            &uniclaviger_component_task_contract::contracts::ReadPositionSnapshotTask::descriptor()
-                .kind
-        )
-    );
-    assert!(run.outcome.task_order.contains(
-        &uniclaviger_component_task_contract::contracts::PositionPlannerTask::descriptor().kind
-    ));
-    assert!(
-        run.outcome.task_order.contains(
-            &uniclaviger_component_task_contract::contracts::ProjectPositionOutputTask::descriptor(
-            )
-            .kind
-        )
-    );
+    assert!(run.outcome.task_order.contains(&"read_position_snapshot"));
+    assert!(run.outcome.task_order.contains(&"plan_position"));
+    assert!(run.outcome.task_order.contains(&"project_position_output"));
 }
 
 #[test]

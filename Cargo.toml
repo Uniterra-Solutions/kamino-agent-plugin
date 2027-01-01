@@ -13,7 +13,6 @@ uniclaviger-cctp = { path = "crates/plugins/cctp" }
 uniclaviger-component-bridge-transfer = { path = "crates/components/bridge-transfer" }
 uniclaviger-component-position-reconcile = { path = "crates/components/position-reconcile" }
 uniclaviger-component-positions-query = { path = "crates/components/positions-query" }
-uniclaviger-component-task-contract = { path = "crates/components/task-contract" }
 uniclaviger-component-wallet-binding = { path = "crates/components/wallet-binding" }
 uniclaviger-component-write-transaction = { path = "crates/components/write-transaction" }
 uniclaviger-data = { path = "crates/data/shared" }

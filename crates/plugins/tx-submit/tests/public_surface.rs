@@ -26,11 +26,7 @@ fn dependency_edges_are_allowlisted_and_no_network_or_key_crates_are_used() {
     let cargo = fs::read_to_string(root.join("Cargo.toml")).expect("read Cargo.toml");
     for line in cargo.lines().map(str::trim) {
         if line.starts_with("uniclaviger-") {
-            let allowed = [
-                "uniclaviger-data",
-                "uniclaviger-kernel",
-                "uniclaviger-component-task-contract",
-            ];
+            let allowed = ["uniclaviger-data", "uniclaviger-kernel"];
             assert!(
                 allowed
                     .iter()

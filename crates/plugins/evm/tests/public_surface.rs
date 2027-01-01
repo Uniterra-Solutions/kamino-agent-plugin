@@ -433,9 +433,8 @@ fn public_surface_exports_every_declared_contract_type() {
             "lib.rs must not keep bare export {removed}"
         );
     }
-    let task_file =
-        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/task.rs"))
-            .expect("read task.rs");
+    let task_file = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/task.rs"))
+        .expect("read task.rs");
     assert!(
         task_file.contains("pub trait EvmOutcomeDiagnostics {"),
         "task.rs must own the bounded EVM diagnostics projection trait"
@@ -448,12 +447,13 @@ fn public_surface_exports_every_declared_contract_type() {
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/receipt.rs"))
             .expect("read receipt.rs");
     assert!(
-        !receipt_file.lines().any(|line| line.starts_with("pub fn parse_receipt(")),
+        !receipt_file
+            .lines()
+            .any(|line| line.starts_with("pub fn parse_receipt(")),
         "receipt.rs must not keep bare parse_receipt entry"
     );
-    let event_file =
-        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/event.rs"))
-            .expect("read event.rs");
+    let event_file = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/event.rs"))
+        .expect("read event.rs");
     for removed in [
         "pub fn extract_deposit_for_burn(",
         "pub fn extract_burn_message(",
@@ -464,9 +464,8 @@ fn public_surface_exports_every_declared_contract_type() {
             "event.rs must not keep bare event entry {removed}"
         );
     }
-    let encode =
-        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/encode.rs"))
-            .expect("read encode.rs");
+    let encode = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/encode.rs"))
+        .expect("read encode.rs");
     for removed in [
         "pub fn encode_unsigned_transaction(",
         "pub fn encode_signed_transaction(",
@@ -566,14 +565,13 @@ fn manifest_has_only_injected_transport_and_data_dependencies() {
     assert_eq!(
         normal,
         vec![
-            "uniclaviger-component-task-contract.workspace = true",
             "uniclaviger-data.workspace = true",
             "uniclaviger-kernel.workspace = true",
             "serde.workspace = true",
             "serde_json.workspace = true",
             "sha3.workspace = true",
         ],
-        "EVM plugin dependencies are frozen to data/kernel/task-contract plus codec/serde/sha3"
+        "EVM plugin dependencies are frozen to data/kernel plus codec/serde/sha3"
     );
     for forbidden in [
         "ureq",

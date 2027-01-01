@@ -290,11 +290,7 @@ fn public_surface_and_layer_dependencies_are_allowlisted() {
     }
 
     let cargo = fs::read_to_string(root.join("Cargo.toml")).expect("read Cargo.toml");
-    let allowed = [
-        "uniclaviger-component-task-contract",
-        "uniclaviger-data",
-        "uniclaviger-kernel",
-    ];
+    let allowed = ["uniclaviger-data", "uniclaviger-kernel"];
     for line in cargo.lines().map(str::trim) {
         if !line.starts_with("uniclaviger-") {
             continue;

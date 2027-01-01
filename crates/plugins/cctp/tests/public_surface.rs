@@ -470,7 +470,6 @@ fn source_has_no_direct_network_clock_signing_key_or_plugin_dependency() {
     for required in [
         "uniclaviger-data.workspace = true",
         "uniclaviger-kernel.workspace = true",
-        "uniclaviger-component-task-contract.workspace = true",
     ] {
         assert!(cargo.contains(required), "manifest missing {required}");
     }
@@ -480,11 +479,7 @@ fn source_has_no_direct_network_clock_signing_key_or_plugin_dependency() {
 fn layer_dependencies_are_allowlisted() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let cargo = fs::read_to_string(manifest_dir.join("Cargo.toml")).expect("read Cargo.toml");
-    let allowed_uniclaviger = [
-        "uniclaviger-data",
-        "uniclaviger-kernel",
-        "uniclaviger-component-task-contract",
-    ];
+    let allowed_uniclaviger = ["uniclaviger-data", "uniclaviger-kernel"];
     for line in cargo.lines().map(str::trim) {
         if !line.starts_with("uniclaviger-") {
             continue;

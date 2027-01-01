@@ -20,7 +20,6 @@ use uniclaviger_component_positions_query::query_task::{
     QueryTaskInput, QueryTaskOutcome, RequiredField, SealReportInput, SealReportOutcome,
     SealReportSession, SealReportStart, freeze_target_flow, seal_report_flow,
 };
-use uniclaviger_component_task_contract::contracts::*;
 use uniclaviger_component_wallet_binding::binding_task::{
     BindingTaskInput, BindingTaskOutcome, ResolveWalletInput, ResolveWalletOutcome,
     ResolveWalletSession, ResolveWalletStart, UnbindBindingInput, UnbindBindingOutcome,
@@ -1347,8 +1346,8 @@ impl HostTasks for RacingTasks {
         self.inner.unbind_binding(input)
     }
 
-    fn query_task(&mut self, task: TaskDescriptor, input: QueryTaskInput) -> QueryTaskOutcome {
-        self.inner.query_task(task, input)
+    fn query_task(&mut self, input: QueryTaskInput) -> QueryTaskOutcome {
+        self.inner.query_task(input)
     }
 
     fn validate_address(&mut self, input: ValidateAddressInput) -> ValidateAddressOutcome {
@@ -1383,20 +1382,16 @@ impl HostTasks for RacingTasks {
         self.inner.collect_portfolio(input)
     }
 
-    fn collect_klend(&mut self, task: TaskDescriptor, input: KlendReadRequest) -> ExternalEvidence {
-        self.inner.collect_klend(task, input)
+    fn collect_klend(&mut self, input: KlendReadRequest) -> ExternalEvidence {
+        self.inner.collect_klend(input)
     }
 
     fn collect_metrics(&mut self, input: MetricsReadRequest) -> ExternalEvidence {
         self.inner.collect_metrics(input)
     }
 
-    fn project_output(
-        &mut self,
-        task: TaskDescriptor,
-        input: OutputRequest,
-    ) -> ProcessResult<RenderedOutput> {
-        self.inner.project_output(task, input)
+    fn project_output(&mut self, input: OutputRequest) -> ProcessResult<RenderedOutput> {
+        self.inner.project_output(input)
     }
 }
 
@@ -2433,8 +2428,8 @@ impl HostTasks for SwitchingTasks {
         self.inner.unbind_binding(input)
     }
 
-    fn query_task(&mut self, task: TaskDescriptor, input: QueryTaskInput) -> QueryTaskOutcome {
-        self.inner.query_task(task, input)
+    fn query_task(&mut self, input: QueryTaskInput) -> QueryTaskOutcome {
+        self.inner.query_task(input)
     }
 
     fn validate_address(&mut self, input: ValidateAddressInput) -> ValidateAddressOutcome {
@@ -2459,20 +2454,16 @@ impl HostTasks for SwitchingTasks {
         evidence
     }
 
-    fn collect_klend(&mut self, task: TaskDescriptor, input: KlendReadRequest) -> ExternalEvidence {
-        self.inner.collect_klend(task, input)
+    fn collect_klend(&mut self, input: KlendReadRequest) -> ExternalEvidence {
+        self.inner.collect_klend(input)
     }
 
     fn collect_metrics(&mut self, input: MetricsReadRequest) -> ExternalEvidence {
         self.inner.collect_metrics(input)
     }
 
-    fn project_output(
-        &mut self,
-        task: TaskDescriptor,
-        input: OutputRequest,
-    ) -> ProcessResult<RenderedOutput> {
-        self.inner.project_output(task, input)
+    fn project_output(&mut self, input: OutputRequest) -> ProcessResult<RenderedOutput> {
+        self.inner.project_output(input)
     }
 }
 
@@ -4450,16 +4441,26 @@ fn expected_event_sequences_drive_public_declared_machines_and_host_routes() {
     }
     assert!(host_mod_source.contains("fn freeze_target("));
     assert!(host_mod_source.contains("self.call_freeze_target("));
-    assert!(host_tasks_source.contains("FreezeTargetSession::new().advance(input)"));
+    assert!(host_mod_source.contains("FreezeTargetSession::new().advance(input)"));
     assert!(host_machine_source.contains("FreezeTarget"));
     for source in [&host_mod_source, &host_tasks_source, &host_machine_source] {
-        for forbidden in ["create_query_target", "QueryTargetRequest", "AcquireTarget"] {
+        for forbidden in [
+            "fn create_query_target",
+            "QueryTargetRequest",
+            "AcquireTarget",
+        ] {
             assert!(
                 !source.contains(forbidden),
                 "Host must not keep target re-judgement or private target refetch: {forbidden}"
             );
         }
     }
+    assert_eq!(
+        host_mod_source.matches("create_query_target").count(),
+        1,
+        "only the Host task-order record may name create_query_target"
+    );
+    assert!(host_mod_source.contains("task_order.push(\"create_query_target\")"));
 
     // SealReport is its own closed machine: Requested --Start--> private
     // coverage/empty/gap/ordering judgement -> Complete / Partial / Error or
@@ -4627,7 +4628,7 @@ fn expected_event_sequences_drive_public_declared_machines_and_host_routes() {
     assert!(host_mod_source.contains("fn seal_report("));
     assert!(host_mod_source.contains("SealReportSession::new().advance"));
     assert!(host_mod_source.contains("QueryDispatch::Seal"));
-    assert!(host_mod_source.contains("TaskKind::SealReport"));
+    assert!(host_mod_source.contains("task_order.push(\"seal_report\")"));
     for source in [&host_mod_source, &host_tasks_source] {
         for forbidden in [
             "may_claim_no_positions",

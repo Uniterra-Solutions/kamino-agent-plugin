@@ -251,7 +251,6 @@ fn cli_and_signer_client_dependency_trees_exclude_openssl_key_parsers_and_contro
     let root = workspace_root();
     for relative in [
         "crates/data/shared/Cargo.toml",
-        "crates/components/task-contract/Cargo.toml",
         "crates/components/write-transaction/Cargo.toml",
         "crates/components/wallet-binding/Cargo.toml",
         "crates/components/positions-query/Cargo.toml",
@@ -302,7 +301,6 @@ fn cli_facing_sources_have_no_secret_fields_or_control_protocol_types() {
     let root = workspace_root();
     let source_dirs = [
         "crates/data/shared/src",
-        "crates/components/task-contract/src",
         "crates/components/write-transaction/src",
         "crates/components/wallet-binding/src",
         "crates/components/positions-query/src",
@@ -441,8 +439,7 @@ fn cli_facing_sources_have_no_secret_fields_or_control_protocol_types() {
             && !signer_client_lib_code.contains("pub mod control"),
         "signer-client must keep no control protocol module"
     );
-    let signer_server =
-        fs::read_to_string(root.join("crates/host/signer/src/server.rs")).unwrap();
+    let signer_server = fs::read_to_string(root.join("crates/host/signer/src/server.rs")).unwrap();
     for required in [
         "DecodeRequestTask::new()",
         "EncodeReplyTask::new()",
@@ -470,8 +467,7 @@ fn cli_facing_sources_have_no_secret_fields_or_control_protocol_types() {
             "Signer Host must not duplicate the sign codec frame/kind mapping: {removed}"
         );
     }
-    let host_bridge =
-        fs::read_to_string(root.join("crates/host/cli/src/host/bridge.rs")).unwrap();
+    let host_bridge = fs::read_to_string(root.join("crates/host/cli/src/host/bridge.rs")).unwrap();
     assert!(
         !host_bridge.contains("SignerClientPort"),
         "Host bridge must not keep the forwarding-only SignerClientPort wrapper"
@@ -485,7 +481,8 @@ fn cli_facing_sources_have_no_secret_fields_or_control_protocol_types() {
     assert!(
         !host_execution.contains("identity.protocol_version() != SIGNER_PROTOCOL_VERSION")
             && !host_execution.contains("identity.scheme() != SignatureScheme::Ed25519")
-            && !host_execution.contains("identity.network_supported().contains(&Network::MainnetBeta)"),
+            && !host_execution
+                .contains("identity.network_supported().contains(&Network::MainnetBeta)"),
         "Host execution must not duplicate the signer-client identity validation"
     );
     assert!(
@@ -719,8 +716,8 @@ fn signer_host_source_owns_both_slots_and_event_account_capability_while_cli_doe
             "Signer Host engine missing sign operation evidence {required}"
         );
     }
-    let openssl_lib = fs::read_to_string(root.join("crates/plugins/openssl-signer/src/lib.rs"))
-        .unwrap();
+    let openssl_lib =
+        fs::read_to_string(root.join("crates/plugins/openssl-signer/src/lib.rs")).unwrap();
     for removed in [
         "pub fn sign_message(",
         "pub fn sign_evm_digest(",
@@ -733,8 +730,8 @@ fn signer_host_source_owns_both_slots_and_event_account_capability_while_cli_doe
             "openssl-signer must withdraw the raw entry {removed}"
         );
     }
-    let openssl_task = fs::read_to_string(root.join("crates/plugins/openssl-signer/src/task.rs"))
-        .unwrap();
+    let openssl_task =
+        fs::read_to_string(root.join("crates/plugins/openssl-signer/src/task.rs")).unwrap();
     for required in [
         "pub generate_event_key_flow {",
         "pub struct GenerateEventKeyTask;",
@@ -760,8 +757,8 @@ fn signer_host_source_owns_both_slots_and_event_account_capability_while_cli_doe
             "openssl-signer key store must not keep the raw key signing method {removed}"
         );
     }
-    let signer_client = fs::read_to_string(root.join("crates/plugins/signer-client/src/client.rs"))
-        .unwrap();
+    let signer_client =
+        fs::read_to_string(root.join("crates/plugins/signer-client/src/client.rs")).unwrap();
     for required in [
         "allocate_event_account_flow {",
         "sign_event_account_flow {",

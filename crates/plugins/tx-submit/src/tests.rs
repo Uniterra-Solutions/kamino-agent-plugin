@@ -5,7 +5,6 @@ use std::fs;
 use std::path::Path;
 
 use serde_json::{Value, json};
-use uniclaviger_component_task_contract::contracts::TaskKind;
 use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::shapes::{Network, Slot};
 use uniclaviger_data::write::{
@@ -16,11 +15,11 @@ use uniclaviger_kernel::{IGNORE_TARGET, MachineSpec, REJECT_TARGET, validate_mac
 
 use crate::task::TxSubmitResultClass;
 use crate::{
-    CHECK_SIGNATURE_STATUS_TASK_KIND, Commitment, QuoteFeeRequest, QuoteFeeTask, QuoteRentRequest,
-    QuoteRentTask, ReadBlockhashRequest, ReadBlockhashTask, RpcHttpRequest, RpcHttpResponse,
-    RpcTransportError, SUBMIT_TRANSACTION_TASK_KIND, SendOutcome, SignatureStatus, SimulateRequest,
-    SimulateTask, SolanaRpcTransport, TxSubmitConfig, TxSubmitError, TxSubmitTask, quote_fee_flow,
-    quote_rent_flow, read_blockhash_flow, simulate_flow, tx_submit_flow,
+    Commitment, QuoteFeeRequest, QuoteFeeTask, QuoteRentRequest, QuoteRentTask,
+    ReadBlockhashRequest, ReadBlockhashTask, RpcHttpRequest, RpcHttpResponse, RpcTransportError,
+    SendOutcome, SignatureStatus, SimulateRequest, SimulateTask, SolanaRpcTransport,
+    TxSubmitConfig, TxSubmitError, TxSubmitTask, quote_fee_flow, quote_rent_flow,
+    read_blockhash_flow, simulate_flow, tx_submit_flow,
 };
 
 fn simulate(
@@ -1188,11 +1187,6 @@ fn task_machine_and_error_mappings_are_consistent() {
     assert_eq!(
         simulate_flow::State::Finalizing.step(simulate_flow::Event::ReachChainFailed),
         Some(simulate_flow::State::ChainFailed)
-    );
-    assert_eq!(SUBMIT_TRANSACTION_TASK_KIND, TaskKind::SubmitTransaction);
-    assert_eq!(
-        CHECK_SIGNATURE_STATUS_TASK_KIND,
-        TaskKind::CheckSignatureStatus
     );
     assert_eq!(
         TxSubmitError::UnsupportedNetwork.write_error_code(),

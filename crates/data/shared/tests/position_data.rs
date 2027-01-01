@@ -5,8 +5,8 @@
 use uniclaviger_data::oracle::*;
 use uniclaviger_data::position::*;
 use uniclaviger_data::shapes::{
-    AccountId, ExactDecimal, FormatVersion, MintId, Network, Revision, Scope, Slot, Timestamp,
-    WalletAddress,
+    AccountId, ExactDecimal, FormatVersion, MintId, Network, Revision, SafeError, Scope, Slot,
+    Timestamp, WalletAddress,
 };
 use uniclaviger_data::write::*;
 use uniclaviger_kernel::{BoundaryData, FieldVisibility, validate_data};
@@ -4003,4 +4003,480 @@ fn catalog_contracts_and_version_constants_are_frozen() {
     assert_eq!(CONFIG_VERSION, "binding-config/v1");
     assert_eq!(JSON_SCHEMA_VERSION, "cli-output/v1");
     assert_eq!(REFERENCE_DATE, "2026-12-18");
+}
+
+// ---------------------------------------------------------------------------
+// Migrated task-contract (I32) position contract/data tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn negative_boundary_shapes_are_rejected_before_they_can_cross_tasks() {
+    // Preview records cannot be issued with a wrong TTL, bad nonce or
+    // non-initial revision shape smuggled through deserialization.
+    assert!(
+        PreviewRecord::new(
+            ConfirmationDigest::from_bytes([2u8; 32]),
+            b"{}".to_vec(),
+            "nonce",
+            Timestamp::from_millis(1_000),
+            Timestamp::from_millis(300_999),
+            Revision::INITIAL,
+            PreviewState::Available,
+        )
+        .is_err()
+    );
+    assert!(
+        PreviewRecord::new(
+            ConfirmationDigest::from_bytes([2u8; 32]),
+            b"{}".to_vec(),
+            "bad/nonce",
+            Timestamp::from_millis(1_000),
+            Timestamp::from_millis(301_000),
+            Revision::INITIAL,
+            PreviewState::Available,
+        )
+        .is_err()
+    );
+    assert!(
+        PreviewRecord::new(
+            ConfirmationDigest::from_bytes([2u8; 32]),
+            Vec::new(),
+            "nonce",
+            Timestamp::from_millis(1_000),
+            Timestamp::from_millis(301_000),
+            Revision::INITIAL,
+            PreviewState::Available,
+        )
+        .is_err()
+    );
+
+    // A snapshot cannot claim completeness with a mismatched account count or
+    // duplicate account addresses.
+    let chain = PositionChainContext::new(
+        Network::MainnetBeta,
+        addr(8),
+        Slot(42),
+        Some(100),
+        Some(Timestamp::from_millis(1_700_000_000_000)),
+        Timestamp::from_millis(1_700_000_000_000),
+    )
+    .unwrap();
+    let evidence = PositionCompletenessEvidence::new(
+        AccountId::new(KLEND_PROGRAM),
+        Slot(40),
+        1,
+        2,
+        true,
+        true,
+    )
+    .unwrap();
+    assert!(
+        PositionSnapshot::new(
+            scope(),
+            chain.clone(),
+            evidence.clone(),
+            wallet(),
+            addr(1),
+            Some(addr(2)),
+            addr(3),
+            vec![PositionAccountSnapshot::new(addr(3), addr(1), 1, vec![1]).unwrap()],
+        )
+        .is_err()
+    );
+    assert!(
+        PositionSnapshot::new(
+            scope(),
+            chain,
+            evidence,
+            wallet(),
+            addr(1),
+            Some(addr(2)),
+            addr(3),
+            vec![
+                PositionAccountSnapshot::new(addr(3), addr(1), 1, vec![1]).unwrap(),
+                PositionAccountSnapshot::new(addr(3), addr(1), 1, vec![2]).unwrap(),
+            ],
+        )
+        .is_err()
+    );
+
+    // Simulation receipts reject duplicate account diffs.
+    assert!(
+        SimulationReceipt::new(
+            UnsignedMessage::new(vec![0x80, 1, 2, 3, 4]).unwrap(),
+            MessageDigest::from_bytes([1u8; 32]),
+            Slot(42),
+            SimulationOutcome::passed(None),
+            vec![
+                SimulatedAccountDiff::new(addr(3), addr(1), 1, 2, vec![1], vec![2]).unwrap(),
+                SimulatedAccountDiff::new(addr(3), addr(1), 1, 2, vec![1], vec![2]).unwrap(),
+            ],
+        )
+        .is_err()
+    );
+
+    // A signed execution handle cannot bind a signature to another digest.
+    let message = UnsignedMessage::new(vec![0x80, 1, 2, 3, 4]).unwrap();
+    let signed = SignedTransaction::new(
+        vec![1, 2, 3, 4],
+        SignatureBytes::from_bytes([1u8; 64]),
+        MessageDigest::from_bytes([2u8; 32]),
+    )
+    .unwrap();
+    assert!(
+        PositionExecution::new(
+            message.clone(),
+            MessageDigest::from_bytes([1u8; 32]),
+            Some(signed),
+            Some(100),
+        )
+        .is_err()
+    );
+    assert!(
+        PositionExecution::new(message, MessageDigest::from_bytes([1u8; 32]), None, None).is_ok()
+    );
+
+    // A fee split must equal its origination total.
+    assert!(PositionFeeBreakdown::new(Some(5_000), 0, 3, 2, 2, 0).is_err());
+    assert!(PositionFeeBreakdown::new(Some(5_000), 0, 3, 2, 1, 0).is_ok());
+
+    // Policy bounds cannot exceed the frozen ceilings.
+    assert!(
+        PositionPolicy::new(FeeBound::new(5_001).unwrap(), RentBound::new(1).unwrap()).is_err()
+    );
+    assert!(
+        PositionPolicy::new(
+            FeeBound::new(1).unwrap(),
+            RentBound::new(10_000_001).unwrap()
+        )
+        .is_err()
+    );
+
+    // Reports cannot pair simulated status with a signature or execute mode.
+    assert!(
+        PositionReport::new(
+            PolicyVersion(POSITION_POLICY_VERSION),
+            PositionMode::Simulate,
+            PositionStatus::Simulated,
+            Some(false),
+            Some(SignatureBytes::from_bytes([1u8; 64])),
+            wallet(),
+            wallet(),
+            addr(1),
+            Some(addr(2)),
+            PositionAction::deposit(100).unwrap(),
+            addr(3),
+            mint(),
+            vec![meta(addr(7), true, true)],
+            None,
+            None,
+            Vec::new(),
+            Some(risk()),
+            Some(receipt()),
+            Vec::new(),
+            Some(ConfirmationDigest::from_bytes([3u8; 32])),
+            Some(Timestamp::from_millis(1_700_000_300_000)),
+            None,
+            None,
+            Vec::new(),
+        )
+        .is_err()
+    );
+
+    // A plan with a mismatched quote variant is rejected.
+    let wrong_quote = PositionQuote::Repay(
+        PositionRepayQuote::new(
+            40,
+            ExactDecimal::parse("40").unwrap(),
+            40,
+            0,
+            QuoteBounds::new(40, 40).unwrap(),
+            target(1, "100", Some(1_000)),
+            target(1, "60", Some(960)),
+            PositionFeeBreakdown::new(Some(5_000), 0, 0, 0, 0, 0).unwrap(),
+        )
+        .unwrap(),
+    );
+    assert!(
+        PositionPlan::new(
+            scope(),
+            wallet(),
+            wallet(),
+            wallet(),
+            addr(1),
+            Some(addr(2)),
+            addr(3),
+            mint(),
+            PositionAction::deposit(100).unwrap(),
+            uniclaviger_data::write::ObligationResolution::use_existing(addr(2)).unwrap(),
+            vec![instruction(
+                InstructionKind::DepositCollateralV2,
+                KLEND_PROGRAM,
+                vec![meta(addr(7), true, true)],
+                vec![1, 2, 3],
+            )],
+            400_000,
+            Vec::new(),
+            false,
+            wrong_quote,
+            risk(),
+            policy(),
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn positive_task_kind_names_and_roundtrip_are_stable() {
+    // I32 withdrew the centralized TaskKind and WriteAuthority registration;
+    // those names no longer exist (absence is verified by Host boundaries).
+    // The remaining position data shapes keep their frozen serialization.
+
+    // Positive shape samples used to build the descriptors remain constructible
+    // with private construction and serializable across boundaries.
+    let record = preview_record();
+    assert_eq!(record.digest(), ConfirmationDigest::from_bytes([2u8; 32]));
+    assert_eq!(record.revision(), Revision::INITIAL);
+    assert!(matches!(record.state(), PreviewState::Available));
+
+    let plan = deposit_plan();
+    assert_eq!(plan.action(), PositionAction::deposit(100).unwrap());
+    assert_eq!(plan.total_rent_lamports(), 2_000_000);
+    let encoded = serde_json::to_string(&plan).unwrap();
+    let decoded: PositionPlan = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded, plan);
+
+    let report = report_status_simulate();
+    assert_eq!(report.status(), PositionStatus::Simulated);
+    assert_eq!(report.submitted(), Some(false));
+    assert!(report.signature().is_none());
+    let encoded = serde_json::to_string(&report).unwrap();
+    let decoded: PositionReport = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded, report);
+
+    // Negative guard: illegal JSON cannot bypass the constructors.
+    let bad_report = encoded.replace("\"simulated\"", "\"confirmed\"");
+    assert!(serde_json::from_str::<PositionReport>(&bad_report).is_err());
+
+    // Legacy v1 types still coexist untouched with the v2 declarations.
+    let _: Option<TransactionPlan> = None;
+    let _: Option<WriteIntent> = None;
+    let _: Option<WriteReport> = None;
+    let _: Option<SignerPublicKey> = None;
+    let _: Result<(), SafeError> = Ok(());
+}
+
+#[test]
+fn t21_typed_task_result_and_failure_codes_roundtrip_without_text_parsing() {
+    for error in [
+        PositionError::ExecutionDisabled,
+        PositionError::InvalidRpcUrl,
+        PositionError::SnapshotIncomplete,
+        PositionError::UnsupportedConfiguration,
+        PositionError::PriceInvalid,
+        PositionError::NoDebt,
+        PositionError::RepayExceedsDebt,
+        PositionError::RepayCapExceeded,
+        PositionError::BorrowTooSmall,
+        PositionError::BorrowLimitExceeded,
+        PositionError::BorrowDisabled,
+        PositionError::FeeUnavailable,
+        PositionError::FeeExceeded,
+        PositionError::PreviewUnavailable,
+        PositionError::PreviewConsumed,
+        PositionError::InvalidSignature,
+        PositionError::from_write(WriteErrorCode::SubmitUnknown),
+        PositionError::from_write(WriteErrorCode::SimulationFailed),
+    ] {
+        let failure = PositionFailure::new(error);
+        assert_eq!(failure.error(), error);
+        assert_eq!(failure.code(), error.code());
+        assert_eq!(failure.stage(), error.stage());
+        assert_eq!(failure.retryable(), error.retryable());
+        assert_eq!(failure.next_action(), error.next_action());
+        let json = serde_json::to_string(&failure).unwrap();
+        assert!(json.contains(&format!("\"error\":\"{}\"", error.code())));
+        let decoded: PositionFailure = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, failure);
+
+        let result: PositionTaskResult<PositionPlan> = PositionTaskResult::Failed(failure);
+        assert!(!result.is_completed());
+        assert_eq!(result.failure().unwrap().code(), error.code());
+        let result_json = serde_json::to_string(&result).unwrap();
+        let decoded: PositionTaskResult<PositionPlan> = serde_json::from_str(&result_json).unwrap();
+        assert_eq!(decoded, result);
+    }
+
+    let completed: PositionTaskResult<PositionPlan> = PositionTaskResult::Completed(deposit_plan());
+    assert!(completed.is_completed());
+    assert!(completed.failure().is_none());
+    let decoded: PositionTaskResult<PositionPlan> =
+        serde_json::from_str(&serde_json::to_string(&completed).unwrap()).unwrap();
+    assert_eq!(decoded, completed);
+
+    let from_ok: PositionTaskResult<u64> = PositionTaskResult::from_result(Ok(7));
+    assert_eq!(from_ok.completed(), Some(7));
+    let from_err: PositionTaskResult<u64> =
+        PositionTaskResult::from_result(Err(PositionError::FeeExceeded));
+    assert_eq!(from_err.failure().unwrap().code(), "FeeExceeded");
+    assert_eq!(from_err.failure().unwrap().stage(), PositionStage::Simulate);
+
+    // Stage/retry tampering and unknown codes are rejected.
+    let failure = PositionFailure::new(PositionError::ExecutionDisabled);
+    let mut value = serde_json::to_value(failure).unwrap();
+    value["stage"] = serde_json::json!("submit");
+    assert!(serde_json::from_value::<PositionFailure>(value).is_err());
+    let mut value = serde_json::to_value(failure).unwrap();
+    value["retryable"] = serde_json::json!(true);
+    assert!(serde_json::from_value::<PositionFailure>(value).is_err());
+    let mut value = serde_json::to_value(failure).unwrap();
+    value["error"] = serde_json::json!("NotACode");
+    assert!(serde_json::from_value::<PositionFailure>(value).is_err());
+}
+
+#[test]
+fn t21_schema_allows_early_refusal_nulls_with_reasons_only_and_requires_planned_identity() {
+    let schema: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../contracts/position/tx-output-v2.schema.json"
+    ))
+    .unwrap();
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/transactions/position-output.json"
+    ))
+    .unwrap();
+    t21_validate_schema(&fixture, &schema, &schema).expect("fixture must satisfy tx-output/v2");
+
+    let required = schema["required"].as_array().unwrap();
+    for field in [
+        "schemaVersion",
+        "policyVersion",
+        "command",
+        "mode",
+        "status",
+        "submitted",
+        "signature",
+        "network",
+        "wallet",
+        "expectedSigner",
+        "market",
+        "obligation",
+        "action",
+        "reserve",
+        "mint",
+        "amount",
+        "accounts",
+        "quote",
+        "fees",
+        "rent",
+        "risk",
+        "simulation",
+        "warnings",
+        "confirmationDigest",
+        "expiresAt",
+        "error",
+        "nextAction",
+        "missingReasons",
+    ] {
+        assert!(
+            required.iter().any(|entry| entry == field),
+            "schema must require {field}"
+        );
+    }
+    for field in ["wallet", "expectedSigner", "market", "reserve", "mint"] {
+        let types = schema["properties"][field]["type"].as_array().unwrap();
+        assert!(
+            types.iter().any(|entry| entry == "null"),
+            "{field} nullable"
+        );
+        assert!(
+            types.iter().any(|entry| entry == "string"),
+            "{field} string"
+        );
+    }
+    assert!(
+        schema["properties"]["action"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|branch| branch["type"] == "null")
+    );
+    assert!(
+        schema["properties"]["amount"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|branch| branch["type"] == "null")
+    );
+    let all_of = schema["allOf"].as_array().unwrap();
+    assert!(
+        all_of
+            .iter()
+            .any(|entry| entry["then"]["properties"]["wallet"]["type"] == "string")
+    );
+    assert!(
+        all_of
+            .iter()
+            .any(|entry| entry["then"]["properties"]["mint"]["type"] == "string")
+    );
+
+    let early = t21_early_refusal_report();
+    assert!(early.wallet_opt().is_none());
+    assert!(early.mint_opt().is_none());
+    assert_eq!(early.status(), PositionStatus::Refused);
+    assert_eq!(early.submitted(), Some(false));
+    let early_json = serde_json::to_value(&early).unwrap();
+    assert_eq!(early_json["wallet"], serde_json::Value::Null);
+    assert_eq!(early_json["mint"], serde_json::Value::Null);
+    assert_eq!(early_json["command"], "repay");
+    t21_validate_schema(&early_json, &schema, &schema).expect("early refusal must satisfy schema");
+    assert_eq!(
+        serde_json::from_value::<PositionReport>(early_json.clone()).unwrap(),
+        early
+    );
+
+    // Positive schema negative: missing reason for a null field fails both schema and Rust.
+    let missing_reason = {
+        let mut value = early_json.clone();
+        let reasons = value["missingReasons"].as_array_mut().unwrap();
+        reasons.retain(|entry| entry["field"] != "wallet");
+        value
+    };
+    assert!(t21_validate_schema(&missing_reason, &schema, &schema).is_err());
+    assert!(serde_json::from_value::<PositionReport>(missing_reason).is_err());
+
+    // A simulated report with null wallet is rejected by schema and Rust.
+    let mut simulated_null_wallet = fixture.clone();
+    simulated_null_wallet["wallet"] = serde_json::Value::Null;
+    assert!(t21_validate_schema(&simulated_null_wallet, &schema, &schema).is_err());
+    assert!(serde_json::from_value::<PositionReport>(simulated_null_wallet).is_err());
+
+    // A simulated report with signature or wrong submission is rejected.
+    let mut simulated_signature = fixture.clone();
+    simulated_signature["signature"] = serde_json::json!("00".repeat(64));
+    assert!(t21_validate_schema(&simulated_signature, &schema, &schema).is_err());
+    let mut simulated_submitted = fixture.clone();
+    simulated_submitted["submitted"] = serde_json::json!(true);
+    assert!(t21_validate_schema(&simulated_submitted, &schema, &schema).is_err());
+
+    // Missing required key and extra key are rejected by schema.
+    let mut missing_error = fixture.clone();
+    missing_error.as_object_mut().unwrap().remove("error");
+    assert!(t21_validate_schema(&missing_error, &schema, &schema).is_err());
+    let mut extra = fixture.clone();
+    extra["unexpected"] = serde_json::json!(1);
+    assert!(t21_validate_schema(&extra, &schema, &schema).is_err());
+    let mut missing_reason_entry = fixture.clone();
+    missing_reason_entry["missingReasons"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|entry| entry["field"] != "signature");
+    assert!(t21_validate_schema(&missing_reason_entry, &schema, &schema).is_err());
+
+    // Early refusal cannot smuggle plan fields through Rust deserialization.
+    let mut with_plan = early_json.clone();
+    with_plan["quote"] = fixture["quote"].clone();
+    assert!(serde_json::from_value::<PositionReport>(with_plan).is_err());
+    let mut with_success = early_json.clone();
+    with_success["status"] = serde_json::json!("simulated");
+    assert!(serde_json::from_value::<PositionReport>(with_success).is_err());
 }

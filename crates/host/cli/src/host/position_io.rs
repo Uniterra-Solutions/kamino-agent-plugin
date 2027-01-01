@@ -11,7 +11,6 @@
 //! transport. All protocol validation stays with the KLend plugin; this module
 //! never decodes KLend data, reads secrets, or opens a second endpoint.
 
-use uniclaviger_component_task_contract::contracts::{TaskDescriptor, TaskKind};
 use uniclaviger_component_wallet_binding::{
     ResolveWalletInput, ResolveWalletOutcome, ResolveWalletSession, ResolveWalletStart,
 };
@@ -78,10 +77,10 @@ pub(super) fn with_wallet(
 pub(super) fn read_position_snapshot(
     transports: &HostPositionTransports,
     planner: &mut dyn PositionPlannerPort,
-    descriptor: TaskDescriptor,
+    operation: super::PositionPlannerOperation,
     request: &PositionRequest,
     observed_at: Timestamp,
-    on_batch: &mut dyn FnMut(TaskKind),
+    on_batch: &mut dyn FnMut(&'static str),
 ) -> PositionTaskResult<PositionSnapshot> {
     let genesis = match transports.reader().genesis_hash() {
         Ok(genesis) => genesis,
@@ -98,11 +97,11 @@ pub(super) fn read_position_snapshot(
     let mut source = transports.account_source();
     let mut batch_reader = transports.batch_source();
     let mut batch = |input: PositionBatchInput| {
-        on_batch(TaskKind::ReadPositionBatch);
+        on_batch("read_position_batch");
         batch_reader.read_batch(input)
     };
     planner.read_position_snapshot(
-        descriptor,
+        operation,
         &mut source,
         &mut batch,
         input,

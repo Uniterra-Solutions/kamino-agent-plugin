@@ -392,19 +392,14 @@ fn workspace_has_no_secret_material_in_fixtures_or_repository_files() {
         !host_manifest.contains("sha3.workspace = true"),
         "CLI Host must keep no unused sha3 Cargo edge"
     );
-    let write_manifest = fs::read_to_string(
-        root.join("crates/components/write-transaction/Cargo.toml"),
-    )
-    .unwrap();
+    let write_manifest =
+        fs::read_to_string(root.join("crates/components/write-transaction/Cargo.toml")).unwrap();
     assert!(
         !write_manifest.contains("uniclaviger-component-task-contract"),
         "write-transaction keeps no unused task-contract Cargo edge"
     );
-    let task_contract =
-        fs::read_to_string(root.join("crates/components/task-contract/src/contracts.rs")).unwrap();
-    assert_eq!(task_contract.matches("pub struct SignMessageTask;").count(), 1);
-    assert_eq!(
-        task_contract.matches("pub struct SubmitTransactionTask;").count(),
-        1
+    assert!(
+        !root.join("crates/components/task-contract").exists(),
+        "the shared task-contract crate is withdrawn"
     );
 }

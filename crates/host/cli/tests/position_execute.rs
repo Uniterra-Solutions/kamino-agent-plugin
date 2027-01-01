@@ -28,9 +28,6 @@ use std::rc::Rc;
 
 use base64::Engine as _;
 use serde_json::{Value, json};
-use uniclaviger_component_task_contract::contracts::{
-    PreviewStoreTask, TaskContract, TaskDescriptor, TaskKind,
-};
 use uniclaviger_component_wallet_binding::binding_task::{
     BindingTaskInput, BindingTaskOutcome, UnbindBindingInput, UnbindBindingOutcome,
     ViewBindingInput, ViewBindingOutcome,
@@ -48,25 +45,23 @@ use uniclaviger_data::position::{
     PreviewState,
 };
 use uniclaviger_data::shapes::{
-    AccountId, RequestId, RequestId as Rid, Revision, Scope, Slot, Timestamp,
-    WalletAddress,
+    AccountId, RequestId, RequestId as Rid, Revision, Scope, Slot, Timestamp, WalletAddress,
 };
 use uniclaviger_data::signer::{SignMessageRequest, SignedMessage};
 use uniclaviger_data::write::{
-    ConfirmationDigest, SignatureBytes, SignedTransaction, SignerPublicKey,
-    SignerSocketPath, UnsignedMessage,
+    ConfirmationDigest, SignatureBytes, SignedTransaction, SignerPublicKey, SignerSocketPath,
+    UnsignedMessage,
 };
 use uniclaviger_host::{
-    HostPositionSession, HostRetryPolicy, HostStatus, HostTasks, PositionHostOutcome,
-    PositionHostRequest, PositionNonceSource, PositionPlannerPort, RealTaskRunner,
+    HostPositionSession, HostRetryPolicy, HostStatus, HostTasks, PLANNER_OPERATION_PLAN,
+    PositionHostOutcome, PositionHostRequest, PositionNonceSource, PositionPlannerOperation,
+    PositionPlannerPort, RealTaskRunner,
 };
 use uniclaviger_rpc::PositionReadEndpoint;
 use uniclaviger_store::{LoadPositionPreviewTask, LocalStore, StoreTaskOutcome};
 use uniclaviger_tx_submit::SendOutcome;
 
-use position_cli::{
-    CliTerminal, ProductionHostDependencies, run_production_with,
-};
+use position_cli::{CliTerminal, ProductionHostDependencies, run_production_with};
 use position_support::rpc::{
     fixture_plan_evidence, fixture_post_accounts, observed_position_fixture,
     scripted_observed_snapshot, scripted_post_accounts,
@@ -241,7 +236,7 @@ fn push_confirmed_status(rpc: &ScriptedRpc, status: &str) {
 
 struct ScriptedPlanner {
     plan: PositionPlan,
-    descriptors: Rc<RefCell<Vec<TaskDescriptor>>>,
+    descriptors: Rc<RefCell<Vec<PositionPlannerOperation>>>,
 }
 
 impl ScriptedPlanner {
@@ -256,26 +251,26 @@ impl ScriptedPlanner {
 impl PositionPlannerPort for ScriptedPlanner {
     fn describe_prices(
         &mut self,
-        task: TaskDescriptor,
+        operation: PositionPlannerOperation,
         request: &PositionRequest,
         snapshot: &PositionSnapshot,
     ) -> PositionTaskResult<uniclaviger_data::oracle::PriceDemand> {
-        scripted_describe_prices(task, request, snapshot)
+        scripted_describe_prices(operation, request, snapshot)
     }
 
     fn decode_scope_prices(
         &mut self,
-        task: TaskDescriptor,
+        operation: PositionPlannerOperation,
         input: uniclaviger_data::oracle::OracleDecodeInput,
     ) -> PositionTaskResult<uniclaviger_data::oracle::OracleDecodeAnswer> {
-        scripted_decode_scope_prices(task, input)
+        scripted_decode_scope_prices(operation, input)
     }
     fn plan_position_input(
         &mut self,
-        task: TaskDescriptor,
+        operation: PositionPlannerOperation,
         _input: PositionPlanningInput,
     ) -> PositionTaskResult<PlannedPosition> {
-        self.descriptors.borrow_mut().push(task);
+        self.descriptors.borrow_mut().push(operation);
         PositionTaskResult::Completed(planned_repay(
             self.plan.clone(),
             PositionPlanUsage::ExecuteAllowed,
@@ -284,7 +279,7 @@ impl PositionPlannerPort for ScriptedPlanner {
 
     fn read_position_snapshot(
         &mut self,
-        _task: TaskDescriptor,
+        _operation: PositionPlannerOperation,
         _source: &mut dyn uniclaviger_klend::KlendAccountSource,
         _batch: &mut dyn FnMut(
             uniclaviger_data::position::PositionBatchInput,
@@ -304,7 +299,7 @@ impl PositionPlannerPort for ScriptedPlanner {
 
     fn describe_post_accounts(
         &mut self,
-        _task: TaskKind,
+        _operation: PositionPlannerOperation,
         _plan: &PositionPlan,
         snapshot: &PositionSnapshot,
         _selection_review_slot: Option<uniclaviger_data::shapes::Slot>,
@@ -318,7 +313,7 @@ impl PositionPlannerPort for ScriptedPlanner {
 
     fn validate_simulation(
         &mut self,
-        _task: TaskKind,
+        _operation: PositionPlannerOperation,
         _plan: &PositionPlan,
         _snapshot: &PositionSnapshot,
         _selection_review_slot: Option<uniclaviger_data::shapes::Slot>,
@@ -373,7 +368,6 @@ impl AuthorizedTasks {
             engine: execution::PositionExecutionState::new(),
         }
     }
-
 }
 
 impl HostTasks for AuthorizedTasks {
@@ -388,10 +382,9 @@ impl HostTasks for AuthorizedTasks {
     }
     fn query_task(
         &mut self,
-        task: TaskDescriptor,
         input: uniclaviger_component_positions_query::query_task::QueryTaskInput,
     ) -> uniclaviger_component_positions_query::query_task::QueryTaskOutcome {
-        self.inner.query_task(task, input)
+        self.inner.query_task(input)
     }
     fn validate_address(&mut self, input: ValidateAddressInput) -> ValidateAddressOutcome {
         self.inner.validate_address(input)
@@ -408,18 +401,14 @@ impl HostTasks for AuthorizedTasks {
     fn collect_portfolio(&mut self, input: PortfolioReadRequest) -> ExternalEvidence {
         self.inner.collect_portfolio(input)
     }
-    fn collect_klend(&mut self, task: TaskDescriptor, input: KlendReadRequest) -> ExternalEvidence {
-        self.inner.collect_klend(task, input)
+    fn collect_klend(&mut self, input: KlendReadRequest) -> ExternalEvidence {
+        self.inner.collect_klend(input)
     }
     fn collect_metrics(&mut self, input: MetricsReadRequest) -> ExternalEvidence {
         self.inner.collect_metrics(input)
     }
-    fn project_output(
-        &mut self,
-        task: TaskDescriptor,
-        input: OutputRequest,
-    ) -> ProcessResult<RenderedOutput> {
-        self.inner.project_output(task, input)
+    fn project_output(&mut self, input: OutputRequest) -> ProcessResult<RenderedOutput> {
+        self.inner.project_output(input)
     }
 
     fn position_execution_authority(&self) -> PositionExecutionAuthority {
@@ -427,22 +416,22 @@ impl HostTasks for AuthorizedTasks {
     }
     fn position_load_preview(
         &mut self,
-        task: TaskDescriptor,
+        effect: &'static str,
         digest: ConfirmationDigest,
         now: Timestamp,
     ) -> Result<uniclaviger_data::position::PreviewRecord, PositionError> {
-        execution::load_preview(&self.store, task, digest, now, &mut self.engine)
+        execution::load_preview(&self.store, effect, digest, now, &mut self.engine)
     }
     fn position_claim_preview(
         &mut self,
-        task: TaskDescriptor,
+        effect: &'static str,
         digest: ConfirmationDigest,
         expected_revision: Revision,
         now: Timestamp,
     ) -> Result<uniclaviger_data::position::PreviewRecord, PositionError> {
         execution::claim_preview(
             &self.store,
-            task,
+            effect,
             digest,
             expected_revision,
             now,
@@ -451,36 +440,36 @@ impl HostTasks for AuthorizedTasks {
     }
     fn position_signer_identity(
         &mut self,
-        task: TaskDescriptor,
+        effect: &'static str,
     ) -> Result<SignerPublicKey, PositionError> {
-        execution::signer_identity(task, Some(&self.socket))
+        execution::signer_identity(effect, Some(&self.socket))
     }
     fn position_signer_request(
         &mut self,
-        task: TaskKind,
+        effect: &'static str,
         input: (UnsignedMessage, Rid, String),
     ) -> Result<SignMessageRequest, PositionError> {
-        execution::prepare_signer_request(task, input)
+        execution::prepare_signer_request(effect, input)
     }
     fn position_sign_message(
         &mut self,
-        task: TaskDescriptor,
+        effect: &'static str,
         request: SignMessageRequest,
         expected_signer: &SignerPublicKey,
     ) -> Result<SignedMessage, PositionError> {
-        execution::sign_message(task, Some(&self.socket), request, expected_signer)
+        execution::sign_message(effect, Some(&self.socket), request, expected_signer)
     }
     fn position_assemble_signed(
         &mut self,
-        task: TaskDescriptor,
+        effect: &'static str,
         message: &UnsignedMessage,
         signed: &SignedMessage,
     ) -> Result<SignedTransaction, PositionError> {
-        execution::assemble_signed(task, message, signed, &mut self.engine)
+        execution::assemble_signed(effect, message, signed, &mut self.engine)
     }
     fn position_record_signature(
         &mut self,
-        task: TaskDescriptor,
+        effect: &'static str,
         digest: ConfirmationDigest,
         expected_revision: Revision,
         signature: SignatureBytes,
@@ -489,7 +478,7 @@ impl HostTasks for AuthorizedTasks {
     ) -> Result<uniclaviger_data::position::PreviewRecord, PositionError> {
         execution::record_signature(
             &self.store,
-            task,
+            effect,
             digest,
             expected_revision,
             signature,
@@ -500,13 +489,13 @@ impl HostTasks for AuthorizedTasks {
     }
     fn position_broadcast(
         &mut self,
-        task: TaskDescriptor,
+        effect: &'static str,
         signed: &SignedTransaction,
     ) -> Result<SendOutcome, PositionError> {
         execution::broadcast(
             &mut self.engine,
             &self.store,
-            task,
+            effect,
             signed,
             &self.transport,
             Some(&self.endpoint),
@@ -514,20 +503,20 @@ impl HostTasks for AuthorizedTasks {
     }
     fn position_delivery(
         &mut self,
-        task: TaskDescriptor,
+        effect: &'static str,
         signature: &SignatureBytes,
     ) -> Result<PositionStatus, PositionError> {
         execution::position_delivery(
             &mut self.engine,
             &self.store,
-            task,
+            effect,
             signature,
             &self.transport,
             Some(&self.endpoint),
         )
     }
-    fn position_block_height(&mut self, task: TaskDescriptor) -> Result<u64, PositionError> {
-        execution::block_height(task, &self.transport, Some(&self.endpoint))
+    fn position_block_height(&mut self, effect: &'static str) -> Result<u64, PositionError> {
+        execution::block_height(effect, &self.transport, Some(&self.endpoint))
     }
 }
 
@@ -834,14 +823,14 @@ fn formal_configuration_stays_closed_without_runtime_elevation() {
     let now = Timestamp::from_millis(FIXED_NOW_MILLIS);
     let message = UnsignedMessage::new(vec![0x80, 1, 2, 3]).unwrap();
     assert_eq!(
-        HostTasks::position_load_preview(&mut runner, PreviewStoreTask::descriptor(), digest, now)
+        HostTasks::position_load_preview(&mut runner, "position_load_preview", digest, now)
             .unwrap_err(),
         PositionError::ExecutionDisabled
     );
     assert_eq!(
         HostTasks::position_claim_preview(
             &mut runner,
-            PreviewStoreTask::descriptor(),
+            "position_claim_preview",
             digest,
             Revision::INITIAL,
             now
@@ -850,17 +839,13 @@ fn formal_configuration_stays_closed_without_runtime_elevation() {
         PositionError::ExecutionDisabled
     );
     assert_eq!(
-        HostTasks::position_signer_identity(
-            &mut runner,
-            uniclaviger_component_task_contract::contracts::SignMessageTask::descriptor()
-        )
-        .unwrap_err(),
+        HostTasks::position_signer_identity(&mut runner, "position_signer_identity").unwrap_err(),
         PositionError::ExecutionDisabled
     );
     assert_eq!(
         HostTasks::position_signer_request(
             &mut runner,
-            uniclaviger_component_task_contract::contracts::TaskKind::PrepareSignRequest,
+            "position_prepare_sign_request",
             (
                 message,
                 Rid(FIXED_REQUEST_ID.to_string()),
@@ -871,15 +856,9 @@ fn formal_configuration_stays_closed_without_runtime_elevation() {
         PositionError::ExecutionDisabled
     );
     assert_eq!(
-        HostTasks::position_block_height(
-            &mut runner,
-            uniclaviger_component_task_contract::contracts::ReadPositionBlockHeightTask::descriptor(
-            )
-        )
-        .unwrap_err(),
+        HostTasks::position_block_height(&mut runner, "position_block_height").unwrap_err(),
         PositionError::ExecutionDisabled
     );
-
 }
 
 #[test]

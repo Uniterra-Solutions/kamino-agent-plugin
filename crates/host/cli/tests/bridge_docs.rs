@@ -1016,7 +1016,7 @@ fn architecture_crate_map_knowledge_base_and_honest_limits_are_synchronized() {
     let public = format!("{bridge}\n{security}\n{cli}\n{readme}");
 
     for text in [&architecture, &root_agents] {
-        assert!(text.contains("24 crates"), "crate count not updated to 24");
+        assert!(text.contains("23 crates"), "crate count not updated to 23");
     }
     for crate_name in [
         "crates/components/bridge-transfer",
@@ -1035,7 +1035,6 @@ fn architecture_crate_map_knowledge_base_and_honest_limits_are_synchronized() {
     }
     for stale_path in [
         "crates/data/shared/AGENTS.md",
-        "crates/components/task-contract/AGENTS.md",
         "crates/components/bridge-transfer/AGENTS.md",
         "crates/plugins/terminal/AGENTS.md",
         "crates/plugins/cctp/AGENTS.md",
@@ -1060,12 +1059,17 @@ fn architecture_crate_map_knowledge_base_and_honest_limits_are_synchronized() {
             "development guide must state generated bridge tables are stale/pending"
         );
     }
-    assert!(!root_agents.contains("All 24 workspace members have `AGENTS.md`"));
+    assert!(
+        !root_agents.contains("crates/components/task-contract"),
+        "root AGENTS must not list the withdrawn task-contract crate"
+    );
+    assert!(!root_agents.contains("All 23 workspace members have `AGENTS.md`"));
     assert!(!kb_index.contains("all 20 members have `AGENTS.md`"));
     let terminal_agents = read_repo("crates/plugins/terminal/AGENTS.md");
     assert!(terminal_agents.contains("bridge_input.rs"));
     assert!(terminal_agents.contains("bridge_output.rs"));
-    assert!(terminal_agents.contains("278"));
+    assert!(terminal_agents.contains("650 branch rows / 81 test rows"));
+    assert!(!terminal_agents.contains("278 added candidates"));
     assert!(terminal_agents.contains("stale"));
     assert!(terminal_agents.contains("Generated branch-table status"));
 

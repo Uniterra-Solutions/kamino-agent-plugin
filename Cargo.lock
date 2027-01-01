@@ -973,7 +973,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "uniclaviger-component-task-contract",
  "uniclaviger-data",
  "uniclaviger-kernel",
 ]
@@ -985,7 +984,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "uniclaviger-component-task-contract",
  "uniclaviger-data",
  "uniclaviger-kernel",
 ]
@@ -1003,17 +1001,6 @@ dependencies = [
 name = "uniclaviger-component-positions-query"
 version = "0.2.0"
 dependencies = [
- "serde_json",
- "uniclaviger-component-task-contract",
- "uniclaviger-data",
- "uniclaviger-kernel",
-]
-
-[[package]]
-name = "uniclaviger-component-task-contract"
-version = "0.2.0"
-dependencies = [
- "serde",
  "serde_json",
  "uniclaviger-data",
  "uniclaviger-kernel",
@@ -1055,7 +1042,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha3",
- "uniclaviger-component-task-contract",
  "uniclaviger-data",
  "uniclaviger-kernel",
 ]
@@ -1074,7 +1060,6 @@ dependencies = [
  "uniclaviger-component-bridge-transfer",
  "uniclaviger-component-position-reconcile",
  "uniclaviger-component-positions-query",
- "uniclaviger-component-task-contract",
  "uniclaviger-component-wallet-binding",
  "uniclaviger-component-write-transaction",
  "uniclaviger-data",
@@ -1103,7 +1088,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "uniclaviger-component-task-contract",
  "uniclaviger-component-write-transaction",
  "uniclaviger-data",
  "uniclaviger-kernel",
@@ -1181,7 +1165,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "uniclaviger-component-task-contract",
  "uniclaviger-data",
  "uniclaviger-kernel",
 ]
@@ -1198,7 +1181,6 @@ dependencies = [
  "sha2",
  "solana-message",
  "solana-pubkey",
- "uniclaviger-component-task-contract",
  "uniclaviger-data",
  "uniclaviger-kernel",
 ]
@@ -1242,7 +1224,6 @@ version = "0.2.0"
 dependencies = [
  "base64",
  "serde_json",
- "uniclaviger-component-task-contract",
  "uniclaviger-data",
  "uniclaviger-kernel",
 ]

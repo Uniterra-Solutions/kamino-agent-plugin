@@ -1630,31 +1630,16 @@ fn host_query_attribution_uses_reconcile_owner_and_seal_has_no_duplicate_ownersh
         !lib_source.contains("attribute_query_dataset"),
         "retired query attribution helper must not remain in doctests"
     );
-    let task_contract =
-        fs::read_to_string(root.join("crates/components/task-contract/src/contracts.rs"))
-            .expect("read task-contract declarations");
     assert!(
-        !task_contract.contains("pub struct ReconcilePositionsTask;"),
-        "ReconcilePositionsTask descriptor must be withdrawn into the owner"
-    );
-    assert!(
-        task_contract.contains("ReconcilePositions,"),
-        "Host task-order TaskKind::ReconcilePositions remains until I32"
-    );
-    assert!(
-        !task_contract.contains("pub struct SealReportTask;"),
-        "SealReportTask descriptor must be withdrawn into the SealReport owner"
-    );
-    assert!(
-        task_contract.contains("SealReport,"),
-        "Host task-order TaskKind::SealReport remains until I32"
+        !root.join("crates/components/task-contract").exists(),
+        "the shared task-contract crate is withdrawn"
     );
     assert!(
         host_source.contains("QueryDispatch::Seal(request)"),
         "Host must dispatch the Seal permit to the SealReport owner"
     );
     assert!(
-        host_source.contains("TaskKind::SealReport"),
+        host_source.contains("run.task_order.push(\"seal_report\")"),
         "Host must record the SealReport task for Host task-order tracking"
     );
     assert!(

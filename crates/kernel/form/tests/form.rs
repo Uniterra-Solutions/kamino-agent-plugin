@@ -603,3 +603,212 @@ fn upgrade_test_legacy_declarations_still_pass() {
     );
     let _ = LegacyNewtype("value".to_string());
 }
+
+// ---------------------------------------------------------------------------
+// Migrated task-contract (I32) kernel form tests
+// ---------------------------------------------------------------------------
+
+machine! {
+    pub sample_flow {
+        initial: Start;
+        states { Start, Working }
+        terminal { Done, Rejected }
+        events { Begin, Fail, Finish }
+        open { Start, Working }
+        transitions {
+            Start { Begin => Working }
+            Working {
+                Fail => Rejected,
+                Finish => Done,
+            }
+        }
+    }
+}
+
+#[test]
+fn kernel_positive_machines_are_valid_and_step() {
+    assert_eq!(validate_machine(&sample_flow::SPEC), Ok(()));
+    assert!(validate_machine_const(&sample_flow::SPEC));
+    assert_eq!(sample_flow::NAME, "sample_flow");
+    assert_eq!(sample_flow::State::ALL.len(), 4);
+    assert_eq!(sample_flow::Event::ALL.len(), 3);
+    assert_eq!(
+        sample_flow::State::Start.step(sample_flow::Event::Begin),
+        Some(sample_flow::State::Working)
+    );
+    assert_eq!(
+        sample_flow::State::Working.step(sample_flow::Event::Finish),
+        Some(sample_flow::State::Done)
+    );
+    assert_eq!(
+        sample_flow::State::Start.step(sample_flow::Event::Finish),
+        None
+    );
+    assert_eq!(sample_flow::State::Start.name(), "Start");
+    assert_eq!(sample_flow::Event::Begin.name(), "Begin");
+}
+
+#[test]
+fn kernel_negative_machine_samples_are_rejected() {
+    const MISSING_STATES: &[&str] = &["A", "B"];
+    const MISSING_EVENTS: &[&str] = &["E1", "E2"];
+    const MISSING_TRANSITIONS: &[Transition] = &[Transition {
+        from: "A",
+        event: "E1",
+        target: "B",
+    }];
+    let missing = MachineSpec {
+        name: "missing_cell_sample",
+        initial: "A",
+        states: MISSING_STATES,
+        terminal: &[],
+        events: MISSING_EVENTS,
+        transitions: MISSING_TRANSITIONS,
+        open: &["B"],
+    };
+    assert_eq!(
+        validate_machine(&missing),
+        Err(KernelError::MissingCell {
+            state: "A".to_string(),
+            event: "E2".to_string(),
+        })
+    );
+    assert!(!validate_machine_const(&missing));
+
+    const UNREACHABLE_STATES: &[&str] = &["A", "B"];
+    const UNREACHABLE_EVENTS: &[&str] = &["E1"];
+    let unreachable = MachineSpec {
+        name: "unreachable_sample",
+        initial: "A",
+        states: UNREACHABLE_STATES,
+        terminal: &[],
+        events: UNREACHABLE_EVENTS,
+        transitions: &[],
+        open: &["A", "B"],
+    };
+    assert_eq!(
+        validate_machine(&unreachable),
+        Err(KernelError::UnreachableState {
+            state: "B".to_string(),
+        })
+    );
+    assert!(!validate_machine_const(&unreachable));
+
+    const DUP_STATES: &[&str] = &["A", "B"];
+    const DUP_EVENTS: &[&str] = &["E1"];
+    const DUP_TRANSITIONS: &[Transition] = &[
+        Transition {
+            from: "A",
+            event: "E1",
+            target: "B",
+        },
+        Transition {
+            from: "A",
+            event: "E1",
+            target: "B",
+        },
+    ];
+    let duplicate = MachineSpec {
+        name: "duplicate_target_sample",
+        initial: "A",
+        states: DUP_STATES,
+        terminal: &[],
+        events: DUP_EVENTS,
+        transitions: DUP_TRANSITIONS,
+        open: &["A", "B"],
+    };
+    assert_eq!(
+        validate_machine(&duplicate),
+        Err(KernelError::DuplicateTarget {
+            state: "A".to_string(),
+            event: "E1".to_string(),
+        })
+    );
+    assert!(!validate_machine_const(&duplicate));
+
+    let unknown_initial = MachineSpec {
+        name: "unknown_initial_sample",
+        initial: "Missing",
+        states: DUP_STATES,
+        terminal: &[],
+        events: DUP_EVENTS,
+        transitions: &[],
+        open: &["A", "B"],
+    };
+    assert!(matches!(
+        validate_machine(&unknown_initial),
+        Err(KernelError::TypeMismatch { .. })
+    ));
+    assert!(!validate_machine_const(&unknown_initial));
+
+    const TERM_STATES: &[&str] = &["A", "Done"];
+    let terminal_outgoing = MachineSpec {
+        name: "terminal_outgoing_sample",
+        initial: "A",
+        states: TERM_STATES,
+        terminal: &["Done"],
+        events: DUP_EVENTS,
+        transitions: &[Transition {
+            from: "Done",
+            event: "E1",
+            target: "Done",
+        }],
+        open: &["A"],
+    };
+    assert!(matches!(
+        validate_machine(&terminal_outgoing),
+        Err(KernelError::TypeMismatch { .. })
+    ));
+    assert!(!validate_machine_const(&terminal_outgoing));
+
+    let unknown_event = MachineSpec {
+        name: "unknown_event_sample",
+        initial: "A",
+        states: DUP_STATES,
+        terminal: &[],
+        events: DUP_EVENTS,
+        transitions: &[Transition {
+            from: "A",
+            event: "Nope",
+            target: "B",
+        }],
+        open: &["A", "B"],
+    };
+    assert!(matches!(
+        validate_machine(&unknown_event),
+        Err(KernelError::TypeMismatch { .. })
+    ));
+    assert!(!validate_machine_const(&unknown_event));
+}
+
+#[test]
+fn kernel_error_display_is_stable() {
+    let error = KernelError::MissingCell {
+        state: "A".to_string(),
+        event: "E".to_string(),
+    };
+    assert_eq!(error.to_string(), "missing cell for state A and event E");
+    assert!(
+        KernelError::UnreachableState {
+            state: "B".to_string()
+        }
+        .to_string()
+        .contains("B")
+    );
+    assert!(
+        KernelError::DuplicateTarget {
+            state: "A".to_string(),
+            event: "E".to_string()
+        }
+        .to_string()
+        .contains("duplicate")
+    );
+    assert!(
+        KernelError::TypeMismatch {
+            subject: "X".to_string(),
+            detail: "bad".to_string()
+        }
+        .to_string()
+        .contains("bad")
+    );
+}

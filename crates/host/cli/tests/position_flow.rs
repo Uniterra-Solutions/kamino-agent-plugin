@@ -17,9 +17,6 @@ use std::rc::Rc;
 
 use base64::Engine as _;
 use serde_json::{Value, json};
-use uniclaviger_component_task_contract::contracts::{
-    PositionPlannerTask, PreviewStoreTask, TaskContract, TaskDescriptor, TaskKind,
-};
 use uniclaviger_component_write_transaction::PositionExecutionAuthority;
 use uniclaviger_data::contracts::{OutputMode, ProcessResult};
 use uniclaviger_data::position::{
@@ -35,7 +32,10 @@ use uniclaviger_data::write::{
 };
 use uniclaviger_host::{
     Host, HostCommand, HostConfig, HostPositionSession, HostRequest, HostRetryPolicy, HostStatus,
-    HostTasks, PositionHostRequest, PositionNonceSource, PositionPlannerPort, RealTaskRunner,
+    HostTasks, PLANNER_OPERATION_DECODE_SCOPE, PLANNER_OPERATION_DESCRIBE_POST,
+    PLANNER_OPERATION_DESCRIBE_PRICES, PLANNER_OPERATION_PLAN, PLANNER_OPERATION_READ_SNAPSHOT,
+    PLANNER_OPERATION_VALIDATE_SIMULATION, PositionHostRequest, PositionNonceSource,
+    PositionPlannerOperation, PositionPlannerPort, RealTaskRunner,
 };
 use uniclaviger_rpc::{PositionReadEndpoint, PositionReadResultClass, PositionReadTask};
 use uniclaviger_store::LoadPositionPreviewTask;
@@ -194,7 +194,7 @@ fn push_full_happy_script(rpc: &ScriptedRpc, plan: &PositionPlan, fee: u64, rent
 
 #[derive(Default)]
 struct PlannerLog {
-    descriptors: Vec<uniclaviger_component_task_contract::contracts::TaskDescriptor>,
+    descriptors: Vec<PositionPlannerOperation>,
     requests: Vec<PositionRequest>,
     snapshots: Vec<PositionSnapshot>,
 }
@@ -232,29 +232,29 @@ impl ScriptedPlanner {
 impl PositionPlannerPort for ScriptedPlanner {
     fn describe_prices(
         &mut self,
-        task: TaskDescriptor,
+        operation: PositionPlannerOperation,
         request: &PositionRequest,
         snapshot: &PositionSnapshot,
     ) -> PositionTaskResult<uniclaviger_data::oracle::PriceDemand> {
-        scripted_describe_prices(task, request, snapshot)
+        scripted_describe_prices(operation, request, snapshot)
     }
 
     fn decode_scope_prices(
         &mut self,
-        task: TaskDescriptor,
+        operation: PositionPlannerOperation,
         input: uniclaviger_data::oracle::OracleDecodeInput,
     ) -> PositionTaskResult<uniclaviger_data::oracle::OracleDecodeAnswer> {
-        scripted_decode_scope_prices(task, input)
+        scripted_decode_scope_prices(operation, input)
     }
     fn plan_position_input(
         &mut self,
-        task: TaskDescriptor,
+        operation: PositionPlannerOperation,
         input: PositionPlanningInput,
     ) -> PositionTaskResult<PlannedPosition> {
-        assert_eq!(task, PositionPlannerTask::descriptor());
+        assert_eq!(operation, PLANNER_OPERATION_PLAN);
         {
             let mut log = self.log.borrow_mut();
-            log.descriptors.push(task);
+            log.descriptors.push(operation);
             log.requests.push(input.request().clone());
             log.snapshots.push(input.snapshot().clone());
         }
@@ -269,7 +269,7 @@ impl PositionPlannerPort for ScriptedPlanner {
 
     fn read_position_snapshot(
         &mut self,
-        _task: uniclaviger_component_task_contract::contracts::TaskDescriptor,
+        _operation: PositionPlannerOperation,
         _source: &mut dyn uniclaviger_klend::KlendAccountSource,
         _batch: &mut dyn FnMut(
             uniclaviger_data::position::PositionBatchInput,
@@ -289,7 +289,7 @@ impl PositionPlannerPort for ScriptedPlanner {
 
     fn describe_post_accounts(
         &mut self,
-        _task: TaskKind,
+        _operation: PositionPlannerOperation,
         _plan: &PositionPlan,
         snapshot: &PositionSnapshot,
         _selection_review_slot: Option<uniclaviger_data::shapes::Slot>,
@@ -303,7 +303,7 @@ impl PositionPlannerPort for ScriptedPlanner {
 
     fn validate_simulation(
         &mut self,
-        _task: TaskKind,
+        _operation: PositionPlannerOperation,
         _plan: &PositionPlan,
         _snapshot: &PositionSnapshot,
         _selection_review_slot: Option<uniclaviger_data::shapes::Slot>,
@@ -426,14 +426,14 @@ fn default_host_tasks_execution_port_refuses_every_effect() {
     )
     .unwrap();
     assert_eq!(
-        HostTasks::position_load_preview(&mut tasks, PreviewStoreTask::descriptor(), digest, now,)
+        HostTasks::position_load_preview(&mut tasks, "position_load_preview", digest, now,)
             .unwrap_err(),
         PositionError::ExecutionDisabled
     );
     assert_eq!(
         HostTasks::position_claim_preview(
             &mut tasks,
-            PreviewStoreTask::descriptor(),
+            "position_claim_preview",
             digest,
             Revision::INITIAL,
             now,
@@ -442,14 +442,13 @@ fn default_host_tasks_execution_port_refuses_every_effect() {
         PositionError::ExecutionDisabled
     );
     assert_eq!(
-        HostTasks::position_signer_identity(&mut tasks, SignMessageTaskDescriptor::get())
-            .unwrap_err(),
+        HostTasks::position_signer_identity(&mut tasks, "position_signer_identity").unwrap_err(),
         PositionError::ExecutionDisabled
     );
     assert_eq!(
         HostTasks::position_signer_request(
             &mut tasks,
-            TaskKind::PrepareSignRequest,
+            "position_prepare_sign_request",
             (
                 message.clone(),
                 RequestId(FIXED_REQUEST_ID.to_string()),
@@ -462,7 +461,7 @@ fn default_host_tasks_execution_port_refuses_every_effect() {
     assert_eq!(
         HostTasks::position_sign_message(
             &mut tasks,
-            SignMessageTaskDescriptor::get(),
+            "position_sign_message",
             signer_request,
             &key,
         )
@@ -472,7 +471,7 @@ fn default_host_tasks_execution_port_refuses_every_effect() {
     assert_eq!(
         HostTasks::position_assemble_signed(
             &mut tasks,
-            SignMessageTaskDescriptor::get(),
+            "position_sign_message",
             &message,
             &signed_message,
         )
@@ -482,7 +481,7 @@ fn default_host_tasks_execution_port_refuses_every_effect() {
     assert_eq!(
         HostTasks::position_record_signature(
             &mut tasks,
-            PreviewStoreTask::descriptor(),
+            "position_record_signature",
             digest,
             Revision::INITIAL,
             signature,
@@ -493,32 +492,21 @@ fn default_host_tasks_execution_port_refuses_every_effect() {
         PositionError::ExecutionDisabled
     );
     assert_eq!(
-        HostTasks::position_broadcast(&mut tasks, SignMessageTaskDescriptor::get(), &signed)
-            .unwrap_err(),
+        HostTasks::position_broadcast(&mut tasks, "position_broadcast", &signed).unwrap_err(),
         PositionError::ExecutionDisabled
     );
     assert_eq!(
-        HostTasks::position_delivery(&mut tasks, SignMessageTaskDescriptor::get(), &signature)
-            .unwrap_err(),
+        HostTasks::position_delivery(&mut tasks, "position_delivery", &signature).unwrap_err(),
         PositionError::ExecutionDisabled
     );
     assert_eq!(
-        HostTasks::position_block_height(&mut tasks, SignMessageTaskDescriptor::get()).unwrap_err(),
+        HostTasks::position_block_height(&mut tasks, "position_block_height").unwrap_err(),
         PositionError::ExecutionDisabled
     );
     assert!(
         root.snapshot_files().is_empty(),
         "default refusal wrote nothing"
     );
-}
-
-// Small helper alias so the test names the declared descriptor kind without
-// exposing any extra production surface.
-struct SignMessageTaskDescriptor;
-impl SignMessageTaskDescriptor {
-    fn get() -> uniclaviger_component_task_contract::contracts::TaskDescriptor {
-        uniclaviger_component_task_contract::contracts::SignMessageTask::descriptor()
-    }
 }
 
 #[test]
@@ -548,7 +536,7 @@ fn unauthorized_execute_stops_before_compile_sign_store_and_outputs_once() {
     assert!(report.signature().is_none());
     assert!(report.confirmation_digest().is_none());
     assert_eq!(nonce.calls, 0);
-    assert_eq!(outcome.task_order, vec![TaskKind::ProjectPositionOutput]);
+    assert_eq!(outcome.task_order, vec!["project_position_output"]);
     assert!(
         rpc.methods().is_empty(),
         "policy early refusal reads no chain"
@@ -593,10 +581,10 @@ fn planner_failure_stops_before_tx_transport_or_store() {
     assert_eq!(
         outcome.task_order,
         vec![
-            TaskKind::ReadPositionSnapshot,
-            TaskKind::DescribePrices,
-            TaskKind::PlanPosition,
-            TaskKind::ProjectPositionOutput,
+            "read_position_snapshot",
+            "describe_prices",
+            "plan_position",
+            "project_position_output",
         ]
     );
     assert_eq!(rpc.methods(), vec!["getGenesisHash"]);
@@ -634,10 +622,10 @@ fn mismatched_plan_action_fails_through_the_decision_machine_with_zero_tx_calls(
     assert_eq!(
         outcome.task_order,
         vec![
-            TaskKind::ReadPositionSnapshot,
-            TaskKind::DescribePrices,
-            TaskKind::PlanPosition,
-            TaskKind::ProjectPositionOutput,
+            "read_position_snapshot",
+            "describe_prices",
+            "plan_position",
+            "project_position_output",
         ]
     );
     assert_eq!(rpc.methods(), vec!["getGenesisHash"]);
@@ -684,12 +672,12 @@ fn fee_above_limit_stops_before_rent_simulation_and_store() {
     assert_eq!(
         outcome.task_order,
         vec![
-            TaskKind::ReadPositionSnapshot,
-            TaskKind::DescribePrices,
-            TaskKind::PlanPosition,
-            TaskKind::CompilePositionPlan,
-            TaskKind::QuotePositionFee,
-            TaskKind::ProjectPositionOutput,
+            "read_position_snapshot",
+            "describe_prices",
+            "plan_position",
+            "compile_position_plan",
+            "quote_position_fee",
+            "project_position_output",
         ]
     );
     assert_eq!(
@@ -741,12 +729,8 @@ fn preview_store_failure_reports_simulated_with_no_usable_digest() {
             .to_ascii_lowercase()
             .contains("storage")
     );
-    assert!(outcome.task_order.contains(&TaskKind::PreviewStore));
-    assert!(
-        outcome
-            .task_order
-            .contains(&TaskKind::ProjectPositionOutput)
-    );
+    assert!(outcome.task_order.contains(&"preview_store"));
+    assert!(outcome.task_order.contains(&"project_position_output"));
     let files = root.snapshot_files();
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].relative_path, "position-previews");
@@ -778,19 +762,19 @@ fn read_path_never_activates_position_tasks() {
     assert_eq!(io.outputs.len(), 1);
     assert_eq!(clock.reads(), 1, "one logical Host event reads now once");
     let forbidden = [
-        TaskKind::ReadPositionSnapshot,
-        TaskKind::DescribePrices,
-        TaskKind::PlanPosition,
-        TaskKind::CompilePositionPlan,
-        TaskKind::SimulatePositionTransaction,
-        TaskKind::QuotePositionFee,
-        TaskKind::QuotePositionRent,
-        TaskKind::ReadPositionBlockHeight,
-        TaskKind::PreviewStore,
-        TaskKind::ConfirmPositionIntent,
-        TaskKind::PrepareSignRequest,
-        TaskKind::CheckPositionSignatureStatus,
-        TaskKind::ProjectPositionOutput,
+        "read_position_snapshot",
+        "describe_prices",
+        "plan_position",
+        "compile_position_plan",
+        "simulate_position_transaction",
+        "quote_position_fee",
+        "quote_position_rent",
+        "read_position_block_height",
+        "preview_store",
+        "confirm_position_intent",
+        "prepare_sign_request",
+        "check_position_signature_status",
+        "project_position_output",
     ];
     for kind in &outcome.task_order {
         assert!(
@@ -889,7 +873,7 @@ fn scripted_planner_runs_read_fee_rent_simulation_store_and_single_output() {
     // the single endpoint.
     {
         let log = log.borrow();
-        assert_eq!(log.descriptors, vec![PositionPlannerTask::descriptor()]);
+        assert_eq!(log.descriptors, vec![PLANNER_OPERATION_PLAN]);
         assert_eq!(log.requests.len(), 1);
         assert_eq!(
             log.requests[0].wallet().map(WalletAddress::as_str),
@@ -927,16 +911,16 @@ fn scripted_planner_runs_read_fee_rent_simulation_store_and_single_output() {
     assert_eq!(
         outcome.task_order,
         vec![
-            TaskKind::ReadBinding,
-            TaskKind::ReadPositionSnapshot,
-            TaskKind::DescribePrices,
-            TaskKind::PlanPosition,
-            TaskKind::CompilePositionPlan,
-            TaskKind::QuotePositionFee,
-            TaskKind::QuotePositionRent,
-            TaskKind::SimulatePositionTransaction,
-            TaskKind::PreviewStore,
-            TaskKind::ProjectPositionOutput,
+            "read_binding",
+            "read_position_snapshot",
+            "describe_prices",
+            "plan_position",
+            "compile_position_plan",
+            "quote_position_fee",
+            "quote_position_rent",
+            "simulate_position_transaction",
+            "preview_store",
+            "project_position_output",
         ]
     );
 
@@ -1077,7 +1061,7 @@ fn explicit_wallet_selects_without_reading_or_writing_binding() {
     assert_eq!(report.status(), PositionStatus::Simulated);
     assert_eq!(report.wallet_opt(), Some(plan.wallet()));
     assert!(
-        !outcome.task_order.contains(&TaskKind::ReadBinding),
+        !outcome.task_order.contains(&"read_binding"),
         "explicit wallet is a pure Select with no binding read"
     );
     let after = root
@@ -1122,7 +1106,7 @@ fn unbound_and_unreadable_binding_resolution_keep_original_position_refusal() {
             rpc.methods().is_empty(),
             "resolution failure reads no chain"
         );
-        assert_eq!(outcome.task_order, vec![TaskKind::ProjectPositionOutput]);
+        assert_eq!(outcome.task_order, vec!["project_position_output"]);
         assert_eq!(root.snapshot_files(), before);
     }
 }

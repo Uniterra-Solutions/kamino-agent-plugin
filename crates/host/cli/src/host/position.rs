@@ -8,11 +8,6 @@
 //! and execution capabilities are absent by default through the refusable
 //! `HostTasks` execution port.
 
-use uniclaviger_component_task_contract::contracts::{
-    CheckPositionSignatureStatusTask, DecodeScopePricesTask, DescribePricesTask,
-    PositionPlannerTask, PreviewStoreTask, ProjectPositionOutputTask, ReadPositionBlockHeightTask,
-    ReadPositionSnapshotTask, SubmitTransactionTask, TaskContract, TaskDescriptor, TaskKind,
-};
 use uniclaviger_component_wallet_binding::ResolveWalletOutcome;
 use uniclaviger_component_write_transaction::{
     PositionTask, PositionTaskRequirement, PositionTaskStep,
@@ -49,6 +44,48 @@ use super::{
     RuntimeNow,
 };
 
+const EFFECT_LOAD_PREVIEW: &str = "position_load_preview";
+const EFFECT_CLAIM_PREVIEW: &str = "position_claim_preview";
+const EFFECT_SIGNER_IDENTITY: &str = "position_signer_identity";
+const EFFECT_PREPARE_SIGN_REQUEST: &str = "position_prepare_sign_request";
+const EFFECT_SIGN_MESSAGE: &str = "position_sign_message";
+const EFFECT_ASSEMBLE_SIGNED: &str = "position_assemble_signed";
+const EFFECT_RECORD_SIGNATURE: &str = "position_record_signature";
+const EFFECT_BROADCAST: &str = "position_broadcast";
+const EFFECT_DELIVERY: &str = "position_delivery";
+const EFFECT_BLOCK_HEIGHT: &str = "position_block_height";
+
+/// Host-local planner port operation tags. Every planner adapter method checks
+/// its exact tag so wrong wiring is refused before any planning effect.
+pub type PositionPlannerOperation = &'static str;
+
+pub const PLANNER_OPERATION_PLAN: PositionPlannerOperation = "position_plan";
+pub const PLANNER_OPERATION_READ_SNAPSHOT: PositionPlannerOperation = "position_read_snapshot";
+pub const PLANNER_OPERATION_DESCRIBE_PRICES: PositionPlannerOperation = "position_describe_prices";
+pub const PLANNER_OPERATION_DECODE_SCOPE: PositionPlannerOperation = "position_decode_scope";
+pub const PLANNER_OPERATION_DESCRIBE_POST: PositionPlannerOperation = "position_describe_post";
+pub const PLANNER_OPERATION_VALIDATE_SIMULATION: PositionPlannerOperation =
+    "position_validate_simulation";
+
+const POSITION_TASK_BINDING: &str = "binding_task";
+const POSITION_TASK_READ_BINDING: &str = "read_binding";
+const POSITION_TASK_READ_SNAPSHOT: &str = "read_position_snapshot";
+const POSITION_TASK_READ_BATCH: &str = "read_position_batch";
+const POSITION_TASK_DESCRIBE_PRICES: &str = "describe_prices";
+const POSITION_TASK_DECODE_SCOPE: &str = "decode_scope_prices";
+const POSITION_TASK_PLAN: &str = "plan_position";
+const POSITION_TASK_COMPILE: &str = "compile_position_plan";
+const POSITION_TASK_SIMULATE: &str = "simulate_position_transaction";
+const POSITION_TASK_QUOTE_FEE: &str = "quote_position_fee";
+const POSITION_TASK_QUOTE_RENT: &str = "quote_position_rent";
+const POSITION_TASK_PREVIEW_STORE: &str = "preview_store";
+const POSITION_TASK_PREPARE_SIGN: &str = "prepare_sign_request";
+const POSITION_TASK_SIGN_MESSAGE: &str = "sign_message";
+const POSITION_TASK_SUBMIT: &str = "submit_transaction";
+const POSITION_TASK_CHECK_STATUS: &str = "check_position_signature_status";
+const POSITION_TASK_BLOCK_HEIGHT: &str = "read_position_block_height";
+const POSITION_TASK_PROJECT_OUTPUT: &str = "project_position_output";
+
 const POSITION_SIGN_CONTEXT: &str = "kamino-position-v2";
 
 /// Injected planner port. T17 wires the single K `PositionPlannerTask` here;
@@ -61,7 +98,7 @@ pub trait PositionPlannerPort {
     /// bare-plan fallback or default usage decision here.
     fn plan_position_input(
         &mut self,
-        task: TaskDescriptor,
+        operation: PositionPlannerOperation,
         input: PositionPlanningInput,
     ) -> PositionTaskResult<PlannedPosition>;
 
@@ -72,7 +109,7 @@ pub trait PositionPlannerPort {
     #[allow(clippy::too_many_arguments)]
     fn read_position_snapshot(
         &mut self,
-        task: TaskDescriptor,
+        operation: PositionPlannerOperation,
         source: &mut dyn KlendAccountSource,
         batch: &mut dyn FnMut(PositionBatchInput) -> PositionTaskResult<ObservedBatch>,
         input: uniclaviger_data::position::PositionReadInput,
@@ -85,7 +122,7 @@ pub trait PositionPlannerPort {
     /// directly; there is no fabricated `NoExternalDecode` fallback.
     fn describe_prices(
         &mut self,
-        task: TaskDescriptor,
+        operation: PositionPlannerOperation,
         request: &PositionRequest,
         snapshot: &PositionSnapshot,
     ) -> PositionTaskResult<PriceDemand>;
@@ -95,13 +132,13 @@ pub trait PositionPlannerPort {
     /// in Scope and Host never substitutes a default answer.
     fn decode_scope_prices(
         &mut self,
-        task: TaskDescriptor,
+        operation: PositionPlannerOperation,
         input: uniclaviger_data::oracle::OracleDecodeInput,
     ) -> PositionTaskResult<OracleDecodeAnswer>;
 
     fn describe_post_accounts(
         &mut self,
-        task: TaskKind,
+        operation: PositionPlannerOperation,
         plan: &PositionPlan,
         snapshot: &PositionSnapshot,
         selection_review_slot: Option<Slot>,
@@ -111,7 +148,7 @@ pub trait PositionPlannerPort {
     #[allow(clippy::too_many_arguments)]
     fn validate_simulation(
         &mut self,
-        task: TaskKind,
+        operation: PositionPlannerOperation,
         plan: &PositionPlan,
         snapshot: &PositionSnapshot,
         selection_review_slot: Option<Slot>,
@@ -140,7 +177,7 @@ pub struct PositionHostOutcome {
     pub report: Option<PositionReport>,
     pub rendered: Option<RenderedOutput>,
     pub output_written: bool,
-    pub task_order: Vec<TaskKind>,
+    pub task_order: Vec<&'static str>,
     pub acquired_resources: Vec<String>,
     pub released_resources: Vec<String>,
     pub errors: Vec<PositionError>,
@@ -150,7 +187,7 @@ pub struct PositionHostOutcome {
 struct PositionRun {
     now: Timestamp,
     lifecycle: HostLifecycle,
-    task_order: Vec<TaskKind>,
+    task_order: Vec<&'static str>,
     errors: Vec<PositionError>,
     contract_errors: Vec<SafeError>,
     report: Option<PositionReport>,
@@ -172,7 +209,7 @@ impl PositionRun {
         }
     }
 
-    fn record(&mut self, kind: TaskKind) {
+    fn record(&mut self, kind: &'static str) {
         self.task_order.push(kind);
     }
 
@@ -281,7 +318,7 @@ impl<'a> HostPositionSession<'a> {
             }
         );
         if from_binding {
-            run.record(TaskKind::ReadBinding);
+            run.record(POSITION_TASK_READ_BINDING);
         }
         let request = match resolution {
             ResolveWalletOutcome::Selected { wallet, .. } => {
@@ -342,7 +379,7 @@ impl<'a> HostPositionSession<'a> {
                 let _ = self.io.write_diagnostic("position report unavailable\n");
                 return false;
             };
-            run.record(ProjectPositionOutputTask::descriptor().kind);
+            run.record(POSITION_TASK_PROJECT_OUTPUT);
             let projected = PositionReportProjectionTask::run(&report, input.output_mode);
             match projected {
                 ProcessResult::Completed(rendered) => {
@@ -411,12 +448,11 @@ impl<'a> HostPositionSession<'a> {
         match requirement {
             PositionTaskRequirement::PlanPosition => self.plan_position(request, task, state, run),
             PositionTaskRequirement::LoadOriginalPreview { digest } => {
-                let descriptor = PreviewStoreTask::descriptor();
-                run.record(descriptor.kind);
+                run.record(POSITION_TASK_PREVIEW_STORE);
                 run.enter("position-preview-store");
                 let loaded = self
                     .tasks
-                    .position_load_preview(descriptor, digest, run.now);
+                    .position_load_preview(EFFECT_LOAD_PREVIEW, digest, run.now);
                 run.leave();
                 let result = match loaded {
                     Ok(record) => {
@@ -432,7 +468,7 @@ impl<'a> HostPositionSession<'a> {
                 self.simulate_position(request, task, state, run)
             }
             PositionTaskRequirement::StorePreview { record } => {
-                run.record(PreviewStoreTask::descriptor().kind);
+                run.record(POSITION_TASK_PREVIEW_STORE);
                 run.enter("position-preview-store");
                 let stored = CreatePositionPreviewTask::new(&self.store).create(
                     &record,
@@ -453,10 +489,8 @@ impl<'a> HostPositionSession<'a> {
                 }
             }
             PositionTaskRequirement::CheckSignerIdentity => {
-                let descriptor =
-                    uniclaviger_component_task_contract::contracts::SignMessageTask::descriptor();
-                run.record(descriptor.kind);
-                let result = match self.tasks.position_signer_identity(descriptor) {
+                run.record(POSITION_TASK_SIGN_MESSAGE);
+                let result = match self.tasks.position_signer_identity(EFFECT_SIGNER_IDENTITY) {
                     Ok(key) => PositionTaskResult::Completed(key),
                     Err(error) => PositionTaskResult::Failed(PositionFailure::new(error)),
                 };
@@ -466,11 +500,10 @@ impl<'a> HostPositionSession<'a> {
                 digest,
                 expected_revision,
             } => {
-                let descriptor = PreviewStoreTask::descriptor();
-                run.record(descriptor.kind);
+                run.record(POSITION_TASK_PREVIEW_STORE);
                 run.enter("position-preview-store");
                 let claimed = self.tasks.position_claim_preview(
-                    descriptor,
+                    EFFECT_CLAIM_PREVIEW,
                     digest,
                     expected_revision,
                     run.now,
@@ -479,10 +512,7 @@ impl<'a> HostPositionSession<'a> {
                 match claimed {
                     Ok(record) => {
                         state.preview_record = Some(record.clone());
-                        task.claim_result(
-                            run.now,
-                            PositionTaskResult::Completed(record),
-                        )
+                        task.claim_result(run.now, PositionTaskResult::Completed(record))
                     }
                     Err(error) => task.claim_result(
                         run.now,
@@ -501,9 +531,8 @@ impl<'a> HostPositionSession<'a> {
                     .signed_transaction
                     .clone()
                     .ok_or_else(|| contract_error())?;
-                let descriptor = SubmitTransactionTask::descriptor();
-                run.record(descriptor.kind);
-                match self.tasks.position_broadcast(descriptor, &signed) {
+                run.record(POSITION_TASK_SUBMIT);
+                match self.tasks.position_broadcast(EFFECT_BROADCAST, &signed) {
                     Ok(SendOutcome::Accepted { signature })
                     | Ok(SendOutcome::DuplicateAccepted { signature }) => {
                         task.broadcast_accepted(signature, run.now)
@@ -515,9 +544,8 @@ impl<'a> HostPositionSession<'a> {
                 }
             }
             PositionTaskRequirement::CheckSignatureStatus { signature } => {
-                let descriptor = CheckPositionSignatureStatusTask::descriptor();
-                run.record(descriptor.kind);
-                match self.tasks.position_delivery(descriptor, &signature) {
+                run.record(POSITION_TASK_CHECK_STATUS);
+                match self.tasks.position_delivery(EFFECT_DELIVERY, &signature) {
                     Ok(PositionStatus::Confirmed) => {
                         task.status_confirmed(uniclaviger_data::shapes::Slot(0), run.now)
                     }
@@ -550,13 +578,12 @@ impl<'a> HostPositionSession<'a> {
         if !super::position_io::transports_match(&self.transports, &self.endpoint) {
             return task.read_failed(PositionFailure::new(PositionError::InvalidRpcUrl));
         }
-        let read_descriptor = ReadPositionSnapshotTask::descriptor();
-        run.record(read_descriptor.kind);
+        run.record(POSITION_TASK_READ_SNAPSHOT);
         run.enter("position-read");
         let observed = super::position_io::read_position_snapshot(
             &self.transports,
             self.planner,
-            read_descriptor,
+            PLANNER_OPERATION_READ_SNAPSHOT,
             request,
             run.now,
             &mut |kind| run.record(kind),
@@ -568,22 +595,22 @@ impl<'a> HostPositionSession<'a> {
         };
         state.snapshot = Some(snapshot.clone());
 
-        let describe_descriptor = DescribePricesTask::descriptor();
-        run.record(describe_descriptor.kind);
+        run.record(POSITION_TASK_DESCRIBE_PRICES);
         run.enter("position-describe-prices");
-        let work = self
-            .planner
-            .describe_prices(describe_descriptor, request, &snapshot);
+        let work =
+            self.planner
+                .describe_prices(PLANNER_OPERATION_DESCRIBE_PRICES, request, &snapshot);
         run.leave();
         let evidence = match work {
             PositionTaskResult::Completed(PriceDemand::NoExternalDecode) => {
                 OraclePlanEvidence::NoExternalDecode
             }
             PositionTaskResult::Completed(PriceDemand::DecodeScopePrices(input)) => {
-                let decode_descriptor = DecodeScopePricesTask::descriptor();
-                run.record(decode_descriptor.kind);
+                run.record(POSITION_TASK_DECODE_SCOPE);
                 run.enter("position-decode-scope");
-                let answer = self.planner.decode_scope_prices(decode_descriptor, input);
+                let answer = self
+                    .planner
+                    .decode_scope_prices(PLANNER_OPERATION_DECODE_SCOPE, input);
                 run.leave();
                 match answer {
                     PositionTaskResult::Completed(answer) => {
@@ -603,10 +630,11 @@ impl<'a> HostPositionSession<'a> {
                 }));
             }
         };
-        let descriptor = PositionPlannerTask::descriptor();
-        run.record(descriptor.kind);
+        run.record(POSITION_TASK_PLAN);
         run.enter("position-plan");
-        let planned = self.planner.plan_position_input(descriptor, planning);
+        let planned = self
+            .planner
+            .plan_position_input(PLANNER_OPERATION_PLAN, planning);
         run.leave();
         match planned {
             PositionTaskResult::Completed(planned) => {
@@ -625,7 +653,7 @@ impl<'a> HostPositionSession<'a> {
     ) -> Result<PositionTaskStep, PositionError> {
         let plan = state.plan.clone().ok_or_else(|| contract_error())?;
         let snapshot = state.snapshot.clone().ok_or_else(|| contract_error())?;
-        run.record(TaskKind::CompilePositionPlan);
+        run.record(POSITION_TASK_COMPILE);
         run.enter("position-compile");
         let config = match self.transports.tx_config() {
             Ok(config) => config,
@@ -687,9 +715,8 @@ impl<'a> HostPositionSession<'a> {
             .blockhash_context_slot
             .ok_or_else(|| contract_error())?;
         let selection_review_slot = snapshot.selection_review_slot();
-        let task_kind = TaskKind::SimulatePositionTransaction;
         let (minimum_slot, post_accounts) = match self.planner.describe_post_accounts(
-            task_kind,
+            PLANNER_OPERATION_DESCRIBE_POST,
             &plan,
             &snapshot,
             selection_review_slot,
@@ -705,7 +732,7 @@ impl<'a> HostPositionSession<'a> {
             }
         };
 
-        run.record(TaskKind::QuotePositionFee);
+        run.record(POSITION_TASK_QUOTE_FEE);
         run.enter("position-fee");
         let fee = QuoteFeeTask::new(self.transports.tx_transport(), &config)
             .run(&QuoteFeeRequest::position(
@@ -721,7 +748,7 @@ impl<'a> HostPositionSession<'a> {
 
         let mut measured_rent: u64 = 0;
         for estimate in plan.rent() {
-            run.record(TaskKind::QuotePositionRent);
+            run.record(POSITION_TASK_QUOTE_RENT);
             run.enter("position-rent");
             let quote = QuoteRentTask::new(self.transports.tx_transport(), &config)
                 .run(&QuoteRentRequest::position(estimate.bytes()))
@@ -755,7 +782,7 @@ impl<'a> HostPositionSession<'a> {
             }));
         }
 
-        run.record(TaskKind::SimulatePositionTransaction);
+        run.record(POSITION_TASK_SIMULATE);
         run.enter("position-simulate");
         let simulated = SimulateTask::new(self.transports.tx_transport(), &config)
             .run(&SimulateRequest::position(
@@ -767,7 +794,7 @@ impl<'a> HostPositionSession<'a> {
             .into_position_result();
         let validated = match simulated {
             PositionTaskResult::Completed(receipt) => self.planner.validate_simulation(
-                task_kind,
+                PLANNER_OPERATION_VALIDATE_SIMULATION,
                 &plan,
                 &snapshot,
                 selection_review_slot,
@@ -811,10 +838,9 @@ impl<'a> HostPositionSession<'a> {
     ) -> Result<PositionTaskStep, PositionError> {
         let plan = state.plan.clone().ok_or_else(|| contract_error())?;
         let message = state.message.clone().ok_or_else(|| contract_error())?;
-        let task_kind = TaskKind::PrepareSignRequest;
-        run.record(task_kind);
+        run.record(POSITION_TASK_PREPARE_SIGN);
         let prepared = match self.tasks.position_signer_request(
-            task_kind,
+            EFFECT_PREPARE_SIGN_REQUEST,
             (
                 message.clone(),
                 request_id.clone(),
@@ -826,29 +852,25 @@ impl<'a> HostPositionSession<'a> {
                 return task.signing_failed(PositionFailure::new(error));
             }
         };
-        let descriptor =
-            uniclaviger_component_task_contract::contracts::SignMessageTask::descriptor();
-        run.record(descriptor.kind);
+        run.record(POSITION_TASK_SIGN_MESSAGE);
         let expected = SignerPublicKey::from_bytes(plan.signer().bytes());
-        let signed = match self
-            .tasks
-            .position_sign_message(descriptor, prepared, &expected)
-        {
-            Ok(signed) => signed,
-            Err(error) => {
-                return task.signing_failed(PositionFailure::new(error));
-            }
-        };
-        let assembled = self
-            .tasks
-            .position_assemble_signed(descriptor, &message, &signed);
+        let signed =
+            match self
+                .tasks
+                .position_sign_message(EFFECT_SIGN_MESSAGE, prepared, &expected)
+            {
+                Ok(signed) => signed,
+                Err(error) => {
+                    return task.signing_failed(PositionFailure::new(error));
+                }
+            };
+        let assembled =
+            self.tasks
+                .position_assemble_signed(EFFECT_ASSEMBLE_SIGNED, &message, &signed);
         match assembled {
             Ok(signed_transaction) => {
                 state.signed_transaction = Some(signed_transaction);
-                task.signature_verified(
-                    signed.signature(),
-                    signed.signer_public_key().clone(),
-                )
+                task.signature_verified(signed.signature(), signed.signer_public_key().clone())
             }
             Err(error) => task.signing_failed(PositionFailure::new(error)),
         }
@@ -861,15 +883,14 @@ impl<'a> HostPositionSession<'a> {
         state: &mut RequirementState,
         run: &mut PositionRun,
     ) -> Result<PositionTaskStep, PositionError> {
-        let descriptor = PreviewStoreTask::descriptor();
         let Some(record) = state.preview_record.clone() else {
             return task.freeze_failed(run.now);
         };
         let digest = record.digest();
-        run.record(descriptor.kind);
+        run.record(POSITION_TASK_PREVIEW_STORE);
         run.enter("position-preview-store");
         let signed_record = self.tasks.position_record_signature(
-            descriptor,
+            EFFECT_RECORD_SIGNATURE,
             digest,
             record.revision(),
             signature,
@@ -880,7 +901,7 @@ impl<'a> HostPositionSession<'a> {
             Ok(updated) => {
                 state.preview_record = Some(updated.clone());
                 let result = self.tasks.position_record_signature(
-                    descriptor,
+                    EFFECT_RECORD_SIGNATURE,
                     digest,
                     updated.revision(),
                     signature,
@@ -896,9 +917,8 @@ impl<'a> HostPositionSession<'a> {
             return task.freeze_failed(run.now);
         };
         state.preview_record = Some(frozen_record);
-        let descriptor = ReadPositionBlockHeightTask::descriptor();
-        run.record(descriptor.kind);
-        let block_height = match self.tasks.position_block_height(descriptor) {
+        run.record(POSITION_TASK_BLOCK_HEIGHT);
+        let block_height = match self.tasks.position_block_height(EFFECT_BLOCK_HEIGHT) {
             Ok(height) => height,
             Err(_) => return task.freeze_failed(run.now),
         };

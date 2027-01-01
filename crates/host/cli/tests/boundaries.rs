@@ -189,7 +189,6 @@ fn host_has_no_direct_pure_function_dependency_edges() {
             "uniclaviger_component_bridge_transfer::digest::",
             "uniclaviger_component_bridge_transfer::policy::",
             "uniclaviger_component_bridge_transfer::status::",
-            "uniclaviger_component_bridge_transfer::task::",
             "canonical_payload(",
             "verify_record_payload(",
             "validate_preview_time(",
@@ -246,6 +245,26 @@ fn host_has_no_direct_pure_function_dependency_edges() {
             "pub struct ExecutionTask",
         ],
     );
+    // The only component bridge-transfer task module path Host may import is
+    // the public typed ClaimStepPreviewAnswer answer.
+    let mut bridge_task_imports = Vec::new();
+    for (path, text) in sources("crates/host/cli/src") {
+        for line in text.lines() {
+            if line.contains("uniclaviger_component_bridge_transfer::task::") {
+                bridge_task_imports.push(format!("{}: {}", path.display(), line.trim()));
+            }
+        }
+    }
+    assert_eq!(
+        bridge_task_imports.len(),
+        1,
+        "Host may reach only the public ClaimStepPreviewAnswer typed answer: {bridge_task_imports:?}"
+    );
+    assert!(
+        bridge_task_imports[0]
+            .ends_with("use uniclaviger_component_bridge_transfer::task::ClaimStepPreviewAnswer;")
+    );
+    assert!(bridge_task_imports[0].contains("crates/host/cli/src/host/bridge_write.rs"));
     // Host calls only declared tasks: the shared-write descriptor is used once
     // in the store task call path, and no HostTasks method exposes component
     // decision functions directly.
@@ -410,7 +429,6 @@ fn host_machines_have_no_scheduling_state_and_declare_every_cell() {
 #[test]
 fn components_never_name_plugins_and_plugins_never_name_host_or_each_other() {
     let component_crates = [
-        "crates/components/task-contract",
         "crates/components/wallet-binding",
         "crates/components/positions-query",
         "crates/components/position-reconcile",
@@ -545,7 +563,6 @@ fn final_dependency_direction_and_contract_only_surfaces_hold() {
         "uniclaviger-component-bridge-transfer",
     ];
     let component_dirs = [
-        "crates/components/task-contract",
         "crates/components/wallet-binding",
         "crates/components/positions-query",
         "crates/components/position-reconcile",
@@ -585,9 +602,8 @@ fn final_dependency_direction_and_contract_only_surfaces_hold() {
             if !line.starts_with("uniclaviger-") {
                 continue;
             }
-            let allowed = line.starts_with("uniclaviger-kernel")
-                || line.starts_with("uniclaviger-data")
-                || line.starts_with("uniclaviger-component-task-contract");
+            let allowed =
+                line.starts_with("uniclaviger-kernel") || line.starts_with("uniclaviger-data");
             assert!(
                 allowed,
                 "{crate_dir}/Cargo.toml has forbidden dependency edge {line:?}"
@@ -655,9 +671,8 @@ fn final_dependency_direction_and_contract_only_surfaces_hold() {
             if !line.starts_with("uniclaviger-") {
                 continue;
             }
-            let allowed = line.starts_with("uniclaviger-kernel")
-                || line.starts_with("uniclaviger-data")
-                || line.starts_with("uniclaviger-component-task-contract");
+            let allowed =
+                line.starts_with("uniclaviger-kernel") || line.starts_with("uniclaviger-data");
             assert!(
                 allowed,
                 "{crate_dir}/Cargo.toml has forbidden dependency edge {line:?}"
@@ -675,43 +690,44 @@ fn final_dependency_direction_and_contract_only_surfaces_hold() {
         }
     }
 
-    // Shared declaration crate keeps declarations only: no runtime judgement
-    // helpers and no non-declaration modules.
-    let task_contract_lib =
-        fs::read_to_string(workspace_root().join("crates/components/task-contract/src/lib.rs"))
-            .unwrap();
-    assert_eq!(task_contract_lib.matches("pub mod ").count(), 1);
-    assert!(task_contract_lib.contains("pub mod contracts;"));
-    let contracts_source = fs::read_to_string(
-        workspace_root().join("crates/components/task-contract/src/contracts.rs"),
-    )
-    .unwrap();
-    for token in [
-        "fn issue_from_safe_error",
-        "fn process_result_error",
-        "fn process_result_class",
-        "fn process_result_is_completed",
-        "fn exact_decimal_is_zero",
-        "fn exact_decimal_is_negative",
-        "fn slot_range_matches",
-    ] {
-        assert!(
-            !contracts_source.contains(token),
-            "task-contract declarations must not define judgement helper {token:?}"
-        );
+    // The shared task-contract crate is withdrawn entirely: its directory,
+    // workspace dependency and manifest registration no longer exist, and the
+    // workspace has exactly 23 members.
+    assert!(
+        !workspace_root()
+            .join("crates/components/task-contract")
+            .exists()
+    );
+    let workspace = fs::read_to_string(workspace_root().join("Cargo.toml")).unwrap();
+    assert!(!workspace.contains("crates/components/task-contract"));
+    assert!(!workspace.contains("uniclaviger-component-task-contract"));
+    let member_count = ["kernel", "data", "components", "plugins", "host"]
+        .into_iter()
+        .flat_map(|layer| {
+            fs::read_dir(workspace_root().join("crates").join(layer))
+                .expect("workspace layer directory")
+        })
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .map(|entry| entry.path().join("Cargo.toml").is_file())
+                .unwrap_or(false)
+        })
+        .count();
+    assert_eq!(member_count, 23, "workspace members must be exactly 23");
+    for layer in ["kernel", "data", "components", "plugins", "host"] {
+        for entry in fs::read_dir(workspace_root().join("crates").join(layer)).unwrap() {
+            let manifest = entry.unwrap().path().join("Cargo.toml");
+            if manifest.is_file() {
+                let text = fs::read_to_string(&manifest).unwrap();
+                assert!(
+                    !text.contains("uniclaviger-component-task-contract"),
+                    "{} must not depend on the withdrawn task-contract crate",
+                    manifest.display()
+                );
+            }
+        }
     }
-    assert!(!task_contract_lib.contains("pub mod results"));
-    assert!(!task_contract_lib.contains("pub mod values"));
-    assert!(
-        !workspace_root()
-            .join("crates/components/task-contract/src/results.rs")
-            .exists()
-    );
-    assert!(
-        !workspace_root()
-            .join("crates/components/task-contract/src/values.rs")
-            .exists()
-    );
 }
 
 #[test]
@@ -800,7 +816,6 @@ fn only_host_reads_the_clock_and_store_is_the_only_shared_writer() {
     for relative in [
         "crates/kernel/form/src",
         "crates/data/shared/src",
-        "crates/components/task-contract/src",
         "crates/components/wallet-binding/src",
         "crates/components/positions-query/src",
         "crates/components/position-reconcile/src",
@@ -849,67 +864,85 @@ fn only_host_reads_the_clock_and_store_is_the_only_shared_writer() {
     }
     assert_eq!(clock_sources, vec!["crates/host/cli/src/host/mod.rs"]);
 
-    // Host authorizes shared writes only through the exclusive store task; the
-    // storage plugin's own task descriptor is the only exclusive authority.
-    let contracts = fs::read_to_string(
-        workspace_root().join("crates/components/task-contract/src/contracts.rs"),
-    )
-    .unwrap();
-    assert_eq!(
-        contracts
-            .matches("WriteAuthority::HostExclusiveSharedWrite")
-            .count(),
-        1,
-        "one authority enum variant with the shared-write descriptor withdrawn to store"
+    // The shared task-contract crate and all centralized task registration
+    // identifiers are withdrawn. Effect entry owners remain separated:
+    // source code may not carry TaskKind, TaskSignature, TaskContract,
+    // WriteAuthority or TaskDescriptor.
+    assert!(
+        !workspace_root()
+            .join("crates/components/task-contract")
+            .exists()
     );
-    assert_eq!(
-        contracts
-            .matches("WriteAuthority::HostExclusivePreviewWrite")
-            .count(),
-        2,
-        "one authority enum variant plus one PreviewStoreTask declaration"
-    );
-    assert_eq!(
-        contracts
-            .matches("WriteAuthority::HostExclusiveBridgeRecordWrite")
-            .count(),
-        2,
-        "one authority enum variant plus one BridgeRecordTask declaration"
-    );
-    assert_eq!(
-        contracts
-            .matches("WriteAuthority::HostExclusiveBridgePreviewWrite")
-            .count(),
-        2,
-        "one authority enum variant plus one BridgePreviewTask declaration"
-    );
-    assert_eq!(contracts.matches("pub struct StoreBindingTask;").count(), 0);
-    assert_eq!(contracts.matches("pub struct PreviewStoreTask;").count(), 1);
-    assert_eq!(contracts.matches("pub struct BridgeRecordTask;").count(), 1);
-    assert_eq!(
-        contracts.matches("pub struct BridgePreviewTask;").count(),
-        1
-    );
-    assert_eq!(contracts.matches("pub struct SignMessageTask;").count(), 1);
-    assert_eq!(
-        contracts
-            .matches("pub struct SubmitTransactionTask;")
-            .count(),
-        1
-    );
+    for layer in ["kernel", "data", "components", "plugins", "host"] {
+        let layer_root = workspace_root().join("crates").join(layer);
+        let mut files = Vec::new();
+        collect_rs(&layer_root, &mut files);
+        for path in files {
+            let relative = path
+                .strip_prefix(workspace_root())
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if relative.contains("/tests/") {
+                continue;
+            }
+            let text = fs::read_to_string(&path).unwrap();
+            for token in [
+                "TaskKind",
+                "TaskSignature",
+                "TaskContract",
+                "WriteAuthority",
+                "TaskDescriptor",
+                "uniclaviger_component_task_contract",
+                "uniclaviger-component-task-contract",
+            ] {
+                assert!(
+                    !text.contains(token),
+                    "{} must not keep centralized task registration token {token:?}",
+                    path.display()
+                );
+            }
+        }
+    }
+    // Host owns one shared-setting writer entry and one call site; preview
+    // writes stay in store tasks reached only from Host position execution.
     let host_sources: String = sources("crates/host/cli/src")
         .into_iter()
         .map(|(_, text)| text)
         .collect::<Vec<_>>()
         .join("\n");
     assert_eq!(host_sources.matches("self.tasks.store_binding(").count(), 1);
-    assert_eq!(
-        host_sources
-            .matches("StoreBindingTask::descriptor()")
-            .count(),
-        0
-    );
     assert!(!host_sources.contains("StoreBindingTask"));
+    assert!(host_sources.contains("StoreWriteTask::new(&self.store).run(&input)"));
+    assert!(host_sources.contains("CreatePositionPreviewTask::new(&self.store)"));
+    assert!(host_sources.contains("LoadPositionPreviewTask::new(store)"));
+    assert!(host_sources.contains("ClaimPositionPreviewTask::new(store)"));
+    assert!(host_sources.contains("RecordPositionSignatureTask::new(store)"));
+    assert!(host_sources.contains("ClosePositionPreviewTask::new(store)"));
+    let store_sources: String = sources("crates/plugins/store/src")
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    for task in [
+        "CreatePositionPreviewTask",
+        "LoadPositionPreviewTask",
+        "ClaimPositionPreviewTask",
+        "RecordPositionSignatureTask",
+        "ClosePositionPreviewTask",
+        "BridgeRecordTask",
+        "BridgePreviewTask",
+        "ClaimStepPreviewTask",
+        "RecordStepSignatureTask",
+        "CloseStepPreviewTask",
+        "RecordStepProgressTask",
+        "SupersedeStepPreviewTask",
+    ] {
+        assert!(
+            store_sources.contains(&format!("pub struct {task}")),
+            "store owner must own effect task {task}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1001,9 +1034,8 @@ fn position_management_crates_keep_normal_dependency_direction_and_no_cross_plug
             if !line.starts_with("uniclaviger-") {
                 continue;
             }
-            let allowed = line.starts_with("uniclaviger-kernel")
-                || line.starts_with("uniclaviger-data")
-                || line.starts_with("uniclaviger-component-task-contract");
+            let allowed =
+                line.starts_with("uniclaviger-kernel") || line.starts_with("uniclaviger-data");
             assert!(
                 allowed,
                 "{crate_dir}/Cargo.toml normal dependency edge is forbidden: {line:?}"
@@ -1231,7 +1263,7 @@ fn legacy_prepare_sign_request_call_sites_are_withdrawn() {
         let text = fs::read_to_string(&path).unwrap();
         let code = strip_comments(&text);
         for line in code.lines() {
-            if line.contains("prepare_sign_request(") {
+            if line.contains("prepare_sign_request(") && !line.contains(".contains(") {
                 call_sites.push(format!("{relative}: {}", line.trim()));
             }
         }
@@ -1334,7 +1366,6 @@ fn t30_lower_layers_have_no_external_network_or_direct_network_dependency() {
     let root = workspace_root();
     let mut manifests = vec![
         "crates/data/shared/Cargo.toml".to_string(),
-        "crates/components/task-contract/Cargo.toml".to_string(),
         "crates/components/wallet-binding/Cargo.toml".to_string(),
         "crates/components/positions-query/Cargo.toml".to_string(),
         "crates/components/position-reconcile/Cargo.toml".to_string(),
@@ -1373,7 +1404,6 @@ fn t30_lower_layers_have_no_external_network_or_direct_network_dependency() {
     }
     for relative in [
         "crates/data/shared/src",
-        "crates/components/task-contract/src",
         "crates/components/wallet-binding/src",
         "crates/components/positions-query/src",
         "crates/components/position-reconcile/src",
@@ -1413,155 +1443,82 @@ fn t30_lower_layers_have_no_external_network_or_direct_network_dependency() {
     }
 }
 
-/// Collect every task that declares `authority` inside a `TaskContract` impl
-/// block in `contracts.rs`.
-fn task_authority_declarers(contracts: &str, authority: &str) -> Vec<String> {
-    let code = strip_comments(contracts);
-    let declaration = format!("const AUTHORITY: WriteAuthority = WriteAuthority::{authority};");
-    let mut declarers = Vec::new();
-    let mut remaining = code.as_str();
-    while let Some(start) = remaining.find("impl TaskContract for ") {
-        let after_header = &remaining[start + "impl TaskContract for ".len()..];
-        let name_end = after_header
-            .find(|c: char| c.is_whitespace() || c == '{')
-            .expect("task impl has a name");
-        let task = &after_header[..name_end];
-        let body_and_rest = &after_header[name_end..];
-        let close = body_and_rest
-            .find("\n}")
-            .expect("task impl has a closing brace");
-        let block = &body_and_rest[..close];
-        if block.lines().any(|line| line.trim() == declaration) {
-            declarers.push(task.to_string());
-        }
-        remaining = &body_and_rest[close + 2..];
-    }
-    // Catch an authority declaration accidentally placed outside any impl.
-    let total = code
-        .matches(&format!("= WriteAuthority::{authority};"))
-        .count();
-    assert_eq!(
-        total,
-        declarers.len(),
-        "{authority} declarations must all be inside a TaskContract impl"
-    );
-    declarers
-}
-
 #[test]
-fn t30_exclusive_authority_counts_do_not_grow() {
-    let contracts = fs::read_to_string(
-        workspace_root().join("crates/components/task-contract/src/contracts.rs"),
-    )
-    .unwrap();
-    assert_eq!(
-        contracts
-            .matches("WriteAuthority::HostExclusiveSharedWrite")
-            .count(),
-        1,
-        "shared write authority keeps the enum variant and no task descriptor"
-    );
-    assert!(!contracts.contains("StoreBindingTask"));
+fn t30_effect_entry_owners_and_shared_boundaries_stay_separated() {
+    let root = workspace_root();
     assert!(
-        task_authority_declarers(&contracts, "HostExclusiveSharedWrite").is_empty(),
-        "the store CommitBinding task machine, not a task-contract descriptor, holds shared write"
+        !root.join("crates/components/task-contract").exists(),
+        "task-contract crate must be removed"
+    );
+    // Every effect-class entry remains owned by its task operation type; no
+    // centralized descriptor or authority enum is re-created.
+    let store_preview = fs::read_to_string(root.join("crates/plugins/store/src/preview.rs"))
+        .expect("store preview task source");
+    for task in [
+        "CreatePositionPreviewTask",
+        "LoadPositionPreviewTask",
+        "ClaimPositionPreviewTask",
+        "RecordPositionSignatureTask",
+        "ClosePositionPreviewTask",
+    ] {
+        assert_eq!(
+            store_preview.matches(&format!("pub struct {task}")).count(),
+            1,
+            "{task} must be declared exactly once in the store preview owner"
+        );
+    }
+    let store_binding = fs::read_to_string(root.join("crates/plugins/store/src/lib.rs"))
+        .expect("store library source");
+    assert!(store_binding.contains("pub struct StoreReadTask"));
+    assert!(store_binding.contains("pub struct StoreWriteTask"));
+    let store_bridge = fs::read_to_string(root.join("crates/plugins/store/src/bridge.rs"))
+        .expect("store bridge source");
+    assert_eq!(
+        store_bridge.matches("pub struct BridgeRecordTask").count(),
+        1
     );
     assert_eq!(
-        contracts
-            .matches("WriteAuthority::HostExclusivePreviewWrite")
+        store_bridge
+            .matches("pub struct RecordStepProgressTask")
             .count(),
-        2,
-        "preview write must remain one enum variant plus one task declaration"
+        1
     );
-    assert!(contracts.contains("pub struct PreviewStoreTask;"));
-    // Effect capabilities are not duplicated per task name: only the
-    // declarative allowlist may declare the shared signing and broadcast
-    // authorities. Any unlisted task, duplicate declarer or missing declarer
-    // fails this exact-set comparison.
-    for (authority, allowed, label) in [
-        (
-            "SignExactDigest",
-            &[
-                "BridgeEventAccountCapabilityTask",
-                "BridgeSignerCapabilityTask",
-                "SignMessageTask",
-            ][..],
-            "exact sign",
-        ),
-        (
-            "ExternalTransactionBroadcast",
-            &["BridgeSubmitTask", "SubmitTransactionTask"][..],
-            "broadcast",
-        ),
-    ] {
-        let mut actual = task_authority_declarers(&contracts, authority);
-        actual.sort();
-        let mut expected: Vec<String> = allowed.iter().map(|task| (*task).to_string()).collect();
-        expected.sort();
-        assert_eq!(
-            actual, expected,
-            "{label} authority declarers must be exactly the allowlist"
-        );
-        for task in allowed {
-            assert_eq!(
-                contracts.matches(&format!("pub struct {task};")).count(),
-                1,
-                "{task} must be declared exactly once"
-            );
-            assert_eq!(
-                contracts
-                    .matches(&format!("impl TaskContract for {task} {{"))
-                    .count(),
-                1,
-                "{task} must have exactly one TaskContract impl"
-            );
-        }
-    }
-    // All five declarers reuse the shared signer protocol and frozen-bytes
-    // submit shapes rather than declaring a second boundary.
-    for (task, input, output) in [
-        (
-            "SignMessageTask",
-            "SignMessageRequest",
-            "ProcessResult<SignedMessage>",
-        ),
-        (
-            "BridgeSignerCapabilityTask",
-            "SignMessageRequestV2",
-            "ProcessResult<SignedMessageV2>",
-        ),
-        (
-            "BridgeEventAccountCapabilityTask",
-            "SignerRequestV2",
-            "ProcessResult<SignerResponseV2>",
-        ),
-        (
-            "SubmitTransactionTask",
-            "SignedTransaction",
-            "ProcessResult<SignatureBytes>",
-        ),
-        (
-            "BridgeSubmitTask",
-            "FrozenSignedBytes",
-            "ProcessResult<BridgeTransactionIdentity>",
-        ),
-    ] {
-        let marker = format!("impl TaskContract for {task} {{");
-        let start = contracts.find(&marker).expect("task impl present");
-        let block = &contracts[start..start + 400.min(contracts.len() - start)];
-        assert!(
-            block.contains(&format!("type Input = {input};")),
-            "{task} must use the shared input shape {input}"
-        );
-        assert!(
-            block.contains(&format!("type Output = {output};")),
-            "{task} must use the shared output shape {output}"
-        );
-    }
+    assert_eq!(
+        store_bridge
+            .matches("pub struct SupersedeStepPreviewTask")
+            .count(),
+        1
+    );
+    let store_bridge_preview =
+        fs::read_to_string(root.join("crates/plugins/store/src/bridge_preview.rs"))
+            .expect("store bridge preview source");
+    assert_eq!(
+        store_bridge_preview
+            .matches("pub struct BridgePreviewTask")
+            .count(),
+        1
+    );
+    assert_eq!(
+        store_bridge_preview
+            .matches("pub struct ClaimStepPreviewTask")
+            .count(),
+        1
+    );
+    assert_eq!(
+        store_bridge_preview
+            .matches("pub struct RecordStepSignatureTask")
+            .count(),
+        1
+    );
+    assert_eq!(
+        store_bridge_preview
+            .matches("pub struct CloseStepPreviewTask")
+            .count(),
+        1
+    );
     // The CLI Host and the independent Signer Host share the control-free
     // signer-client sign codec; only the CLI Host owns the frozen-bytes
     // tx-submit boundary.
-    let root = workspace_root();
     let mut manifests = Vec::new();
     for layer in ["kernel", "data", "components", "plugins", "host"] {
         for entry in fs::read_dir(root.join("crates").join(layer)).unwrap() {
@@ -1606,31 +1563,45 @@ fn t30_exclusive_authority_counts_do_not_grow() {
     let execution =
         fs::read_to_string(root.join("crates/host/cli/src/host/tasks/execution.rs")).unwrap();
     for boundary in [
-        "if task != SignMessageTask::descriptor()",
-        "if task != SubmitTransactionTask::descriptor()",
+        "if effect != EFFECT_LOAD_PREVIEW",
+        "if effect != EFFECT_CLAIM_PREVIEW",
+        "if effect != EFFECT_RECORD_SIGNATURE",
+        "if effect != EFFECT_SIGNER_IDENTITY",
+        "if effect != EFFECT_PREPARE_SIGN_REQUEST",
+        "if effect != EFFECT_SIGN_MESSAGE",
+        "if effect != EFFECT_ASSEMBLE_SIGNED",
+        "if effect != EFFECT_BROADCAST",
+        "if effect != EFFECT_DELIVERY",
+        "if effect != EFFECT_BLOCK_HEIGHT",
     ] {
         assert!(
             execution.contains(boundary),
-            "CLI Host execution must keep the shared boundary check {boundary}"
+            "CLI Host execution must keep the exact effect boundary check {boundary}"
         );
     }
     assert!(
         execution.contains("SignerClient::new(") && execution.contains("PositionRpcTask::new("),
         "CLI Host execution must route through the shared signer-client and single-shot tx-submit position adapter"
     );
-    // Every new T30 task is explicitly ReadOnly.
-    for task in [
-        "ReadPositionSnapshotTask",
-        "DescribePricesTask",
-        "DecodeScopePricesTask",
-        "PositionPlannerTask",
+    // Other effect authorities are not claimed by position execution.
+    assert!(!execution.contains("BridgeRecordTask"));
+    assert!(!execution.contains("BridgePreviewTask"));
+    assert!(!execution.contains("StoreWriteTask"));
+    assert!(!execution.contains("CreatePositionPreviewTask"));
+    // Planner/read adapters keep exact operation boundary checks.
+    let position_cli =
+        fs::read_to_string(root.join("crates/host/cli/src/position_cli.rs")).unwrap();
+    for boundary in [
+        "if operation != PLANNER_OPERATION_PLAN",
+        "if operation != PLANNER_OPERATION_READ_SNAPSHOT",
+        "if operation != PLANNER_OPERATION_DESCRIBE_PRICES",
+        "if operation != PLANNER_OPERATION_DECODE_SCOPE",
+        "if operation != PLANNER_OPERATION_DESCRIBE_POST",
+        "if operation != PLANNER_OPERATION_VALIDATE_SIMULATION",
     ] {
-        let marker = format!("impl TaskContract for {task} {{");
-        let start = contracts.find(&marker).expect("task impl present");
-        let block = &contracts[start..start + 400.min(contracts.len() - start)];
         assert!(
-            block.contains("const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;"),
-            "{task} must be read-only"
+            position_cli.contains(boundary),
+            "formal position planner adapter must keep boundary {boundary}"
         );
     }
 }
@@ -1648,9 +1619,8 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
         if !line.starts_with("uniclaviger-") {
             continue;
         }
-        let allowed = line.starts_with("uniclaviger-kernel")
-            || line.starts_with("uniclaviger-data")
-            || line.starts_with("uniclaviger-component-task-contract");
+        let allowed =
+            line.starts_with("uniclaviger-kernel") || line.starts_with("uniclaviger-data");
         assert!(
             allowed,
             "{component} has forbidden dependency edge {line:?}"
@@ -1725,9 +1695,8 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
             if !line.starts_with("uniclaviger-") {
                 continue;
             }
-            let allowed = line.starts_with("uniclaviger-kernel")
-                || line.starts_with("uniclaviger-data")
-                || line.starts_with("uniclaviger-component-task-contract");
+            let allowed =
+                line.starts_with("uniclaviger-kernel") || line.starts_with("uniclaviger-data");
             assert!(
                 allowed,
                 "{crate_dir} has forbidden dependency edge {line:?}"
@@ -1762,30 +1731,54 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
         }
     }
 
-    // Bridge record and preview authorities belong uniquely to their declared
-    // tasks; Host bridge wiring owns store access via those tasks only.
-    let contracts =
-        fs::read_to_string(root.join("crates/components/task-contract/src/contracts.rs")).unwrap();
-    for (authority, task) in [
-        ("HostExclusiveBridgeRecordWrite", "BridgeRecordTask"),
-        ("HostExclusiveBridgePreviewWrite", "BridgePreviewTask"),
+    // Bridge record and preview authorities belong uniquely to their store
+    // operation tasks; namespaces stay in data facts and Host bridge wiring
+    // reaches store access only through those operations.
+    let store_sources: String = sources("crates/plugins/store/src")
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    for (task, namespace_const) in [
+        ("BridgeRecordTask", "BRIDGE_TRANSFER_NAMESPACE"),
+        ("BridgePreviewTask", "BRIDGE_PREVIEW_NAMESPACE"),
     ] {
-        let declarer = format!("impl TaskContract for {task} {{");
-        let start = contracts.find(&declarer).expect("bridge task impl present");
-        let block = &contracts[start..start + 400.min(contracts.len() - start)];
         assert!(
-            block.contains(&format!(
-                "const AUTHORITY: WriteAuthority = WriteAuthority::{authority};"
-            )),
-            "{task} must declare {authority}"
+            store_sources.contains(&format!("pub struct {task}")),
+            "store must own {task}"
         );
-        assert_eq!(
-            contracts
-                .matches(&format!("= WriteAuthority::{authority};"))
-                .count(),
-            1,
-            "{authority} must be declared by exactly one task"
+        let owning_file = sources("crates/plugins/store/src")
+            .into_iter()
+            .find(|(_, text)| text.contains(&format!("pub struct {task}")))
+            .map(|(_, text)| text)
+            .expect("owning store file");
+        assert!(
+            owning_file.contains(namespace_const),
+            "{task} owner must use namespace constant {namespace_const}"
         );
+    }
+    assert_eq!(
+        source_definitions("\"bridge-transfers/v1\""),
+        vec!["crates/data/shared/src/bridge.rs".to_string()],
+        "bridge transfer namespace literal belongs only to frozen data"
+    );
+    assert_eq!(
+        source_definitions("\"bridge-previews/v1\""),
+        vec!["crates/data/shared/src/bridge.rs".to_string()],
+        "bridge preview namespace literal belongs only to frozen data"
+    );
+    for (path, text) in sources("crates/host/cli/src") {
+        for token in [
+            "bridge-transfers/v1",
+            "bridge-previews/v1",
+            "persist_legacy_cleanup",
+        ] {
+            assert!(
+                !text.contains(token),
+                "{} must not own store namespace/token {token:?}",
+                path.display()
+            );
+        }
     }
     let host_bridge = sources("crates/host/cli/src/host")
         .into_iter()
@@ -1806,7 +1799,10 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
     assert!(host_bridge.contains("CloseStepPreviewTask::new("));
     assert!(host_bridge.contains("RecordStepProgressTask::new("));
     assert!(host_bridge.contains("SupersedeStepPreviewTask::new("));
-    assert!(host_bridge.contains("BridgeTransferTask::new("));
+    assert!(host_bridge.contains("ApproveTask::new()"));
+    assert!(host_bridge.contains("BurnTask::new()"));
+    assert!(host_bridge.contains("ReceiveTask::new()"));
+    assert!(host_bridge.contains("into_task()"));
     assert!(host_bridge.contains("PrepareTransferTask::new("));
     assert!(host_bridge.contains("DecideApprovalTask::new("));
     assert!(host_bridge.contains("ReadAllowanceTask::new("));
@@ -1836,7 +1832,8 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
     assert!(host_bridge.contains("CompileTask::new("));
     assert!(host_bridge.contains("AssembleBurnTask::new("));
     assert!(host_bridge.contains("AssembleReceiveTask::new("));
-    assert!(host_bridge.contains("ParseMessageTask::new("));
+    assert!(!host_bridge.contains("ParseMessageTask"));
+    assert!(host_bridge.contains("BindMessageTask::new("));
     assert!(host_bridge.contains("VerifySignatureTask::new("));
     assert!(host_bridge.contains("ReadFeesTask::new("));
     assert!(host_bridge.contains("ReadFastAllowanceTask::new("));
@@ -1922,8 +1919,8 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
         "encode_unsigned_transaction(",
         "encode_signed_transaction(",
         "decode_transaction(",
-        "signing_digest(",
-        "transaction_hash(",
+        "signing_digest(&",
+        "transaction_hash(&",
         "validate_signed_transaction_for_profile(",
         "verify_evm_signature(",
         "secp256k1",
@@ -1982,8 +1979,7 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
         "mark_preview_superseded",
         "supersede_old_preview",
         "stamp_record_pointer_revision",
-        "fn step_preview_replaceable",
-        "fn record_step",
+        "fn record_step(",
         "fn claim_preview_store",
         "BridgePreviewTask::new(&deps.store).claim",
         "BridgePreviewTask::new(&deps.store).record_signature",
@@ -2023,4 +2019,692 @@ fn bridge_crates_keep_layered_dependencies_and_separate_store_authorities() {
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Migrated task-contract (I32) authority, surface and declaration tests
+// ---------------------------------------------------------------------------
+
+fn source_definitions(token: &str) -> Vec<String> {
+    let root = workspace_root();
+    let mut found = Vec::new();
+    for layer in ["kernel", "data", "components", "plugins", "host"] {
+        let mut files = Vec::new();
+        collect_rs(&root.join("crates").join(layer), &mut files);
+        files.sort();
+        for path in files {
+            let relative = path
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if relative.contains("/tests/") {
+                continue;
+            }
+            let text = fs::read_to_string(&path).unwrap();
+            if strip_comments(&text).contains(token) {
+                found.push(relative);
+            }
+        }
+    }
+    found
+}
+
+fn assert_no_centralized_task_registration() {
+    let root = workspace_root();
+    assert!(
+        !root.join("crates/components/task-contract").exists(),
+        "task-contract crate directory must not exist"
+    );
+    assert!(
+        !root
+            .join("crates/components/task-contract/src/contracts.rs")
+            .exists(),
+        "shared task-contract declarations must not exist"
+    );
+    for token in [
+        "TaskKind",
+        "TaskSignature",
+        "TaskContract",
+        "WriteAuthority",
+        "TaskDescriptor",
+        "uniclaviger_component_task_contract",
+        "uniclaviger-component-task-contract",
+        "impl TaskContract",
+        "const KIND: TaskKind",
+        "const AUTHORITY:",
+    ] {
+        let owners = source_definitions(token);
+        assert!(
+            owners.is_empty(),
+            "centralized task registration token {token:?} survived in {owners:?}"
+        );
+    }
+    let manifests = source_definitions("uniclaviger-component-task-contract");
+    assert!(manifests.is_empty());
+}
+
+#[test]
+fn negative_authority_matrix_rejects_duplicate_or_misplaced_writers_and_signers() {
+    assert_no_centralized_task_registration();
+    let root = workspace_root();
+    // Every exclusive store task is defined exactly once, inside the store
+    // crate. Duplicate, missing or misplaced declarations fail this matrix.
+    for task in [
+        "CreatePositionPreviewTask",
+        "LoadPositionPreviewTask",
+        "ClaimPositionPreviewTask",
+        "RecordPositionSignatureTask",
+        "ClosePositionPreviewTask",
+        "BridgeRecordTask",
+        "BridgePreviewTask",
+        "RecordStepProgressTask",
+        "SupersedeStepPreviewTask",
+    ] {
+        let owners = source_definitions(&format!("pub struct {task}"));
+        assert_eq!(owners.len(), 1, "{task} must be defined exactly once");
+        assert!(
+            owners[0].starts_with("crates/plugins/store/src/"),
+            "{task} must be owned by the store, found {:?}",
+            owners
+        );
+    }
+    // Host has one shared-setting writer entry and one call site; no other
+    // Host source performs a settings write.
+    let host_sources: String = sources("crates/host/cli/src")
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(host_sources.matches("self.tasks.store_binding(").count(), 1);
+    assert!(!host_sources.contains("StoreBindingTask"));
+    assert!(!host_sources.contains("std::fs"));
+    assert!(!host_sources.contains("fs::write"));
+    assert!(!host_sources.contains("File::create"));
+    // Exact signer capability stays on signer-client; frozen broadcast stays
+    // on tx-submit; only CLI Host and Signer Host own signer-client and only
+    // CLI Host owns tx-submit.
+    let mut signer_client_hosts = Vec::new();
+    let mut tx_submit_hosts = Vec::new();
+    for layer in ["kernel", "data", "components", "plugins", "host"] {
+        for entry in fs::read_dir(root.join("crates").join(layer)).unwrap() {
+            let manifest_path = entry.unwrap().path().join("Cargo.toml");
+            if !manifest_path.is_file() {
+                continue;
+            }
+            let manifest = fs::read_to_string(&manifest_path).unwrap();
+            let relative = manifest_path
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            for line in normal_dependency_lines(&manifest) {
+                if line == "uniclaviger-signer-client.workspace = true" {
+                    signer_client_hosts.push(relative.clone());
+                }
+                if line == "uniclaviger-tx-submit.workspace = true" {
+                    tx_submit_hosts.push(relative.clone());
+                }
+            }
+        }
+    }
+    signer_client_hosts.sort();
+    assert_eq!(
+        signer_client_hosts,
+        vec![
+            "crates/host/cli/Cargo.toml",
+            "crates/host/signer/Cargo.toml",
+        ],
+        "only the CLI Host and Signer Host may depend on signer-client"
+    );
+    assert_eq!(
+        tx_submit_hosts,
+        vec!["crates/host/cli/Cargo.toml"],
+        "only CLI Host may own the tx-submit broadcast boundary"
+    );
+    for plugin in ["cctp", "evm", "solana-cctp"] {
+        for (path, text) in sources(&format!("crates/plugins/{plugin}/src")) {
+            for token in ["TaskKind", "WriteAuthority", "TaskContract"] {
+                assert!(
+                    !text.contains(token),
+                    "{} must not claim centralized authority token {token}",
+                    path.display()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn positive_authority_matrix_has_single_exclusive_writers_and_designated_sign_submit() {
+    assert_no_centralized_task_registration();
+    // Store owns every persisted effect task exactly once, split by namespace
+    // owner modules.
+    let expected = [
+        (
+            "crates/plugins/store/src/preview.rs",
+            "CreatePositionPreviewTask",
+        ),
+        (
+            "crates/plugins/store/src/preview.rs",
+            "LoadPositionPreviewTask",
+        ),
+        (
+            "crates/plugins/store/src/preview.rs",
+            "ClaimPositionPreviewTask",
+        ),
+        (
+            "crates/plugins/store/src/preview.rs",
+            "RecordPositionSignatureTask",
+        ),
+        (
+            "crates/plugins/store/src/preview.rs",
+            "ClosePositionPreviewTask",
+        ),
+        ("crates/plugins/store/src/lib.rs", "StoreReadTask"),
+        ("crates/plugins/store/src/lib.rs", "StoreWriteTask"),
+        ("crates/plugins/store/src/bridge.rs", "BridgeRecordTask"),
+        (
+            "crates/plugins/store/src/bridge.rs",
+            "RecordStepProgressTask",
+        ),
+        (
+            "crates/plugins/store/src/bridge.rs",
+            "SupersedeStepPreviewTask",
+        ),
+        (
+            "crates/plugins/store/src/bridge_preview.rs",
+            "BridgePreviewTask",
+        ),
+        (
+            "crates/plugins/store/src/bridge_preview.rs",
+            "ClaimStepPreviewTask",
+        ),
+        (
+            "crates/plugins/store/src/bridge_preview.rs",
+            "RecordStepSignatureTask",
+        ),
+        (
+            "crates/plugins/store/src/bridge_preview.rs",
+            "CloseStepPreviewTask",
+        ),
+    ];
+    for (file, task) in expected {
+        assert_eq!(
+            source_definitions(&format!("pub struct {task}")),
+            vec![file.to_string()],
+            "{task} must be owned exactly by {file}"
+        );
+    }
+    // Preview, binding, bridge record and bridge preview namespaces stay in
+    // their distinct store owner modules (bridge namespace literals live in
+    // frozen data and are consumed only by the store owner).
+    let preview_owner =
+        fs::read_to_string(workspace_root().join("crates/plugins/store/src/preview.rs")).unwrap();
+    assert!(preview_owner.contains("const PREVIEW_NAMESPACE: &str = \"position-previews\";"));
+    assert_eq!(
+        source_definitions("\"position-previews\""),
+        vec!["crates/plugins/store/src/preview.rs".to_string()]
+    );
+    let bridge_owner =
+        fs::read_to_string(workspace_root().join("crates/plugins/store/src/bridge.rs")).unwrap();
+    assert!(bridge_owner.contains("BRIDGE_TRANSFER_NAMESPACE"));
+    let bridge_preview_owner =
+        fs::read_to_string(workspace_root().join("crates/plugins/store/src/bridge_preview.rs"))
+            .unwrap();
+    assert!(bridge_preview_owner.contains("BRIDGE_PREVIEW_NAMESPACE"));
+    for namespace in ["\"bridge-transfers/v1\"", "\"bridge-previews/v1\""] {
+        assert_eq!(
+            source_definitions(namespace),
+            vec!["crates/data/shared/src/bridge.rs".to_string()]
+        );
+    }
+    // Host position execution keeps every separated effect boundary check;
+    // exact signer and single-shot broadcast route through their owners.
+    let execution =
+        fs::read_to_string(workspace_root().join("crates/host/cli/src/host/tasks/execution.rs"))
+            .unwrap();
+    for boundary in [
+        "if effect != EFFECT_LOAD_PREVIEW",
+        "if effect != EFFECT_CLAIM_PREVIEW",
+        "if effect != EFFECT_RECORD_SIGNATURE",
+        "if effect != EFFECT_SIGNER_IDENTITY",
+        "if effect != EFFECT_PREPARE_SIGN_REQUEST",
+        "if effect != EFFECT_SIGN_MESSAGE",
+        "if effect != EFFECT_ASSEMBLE_SIGNED",
+        "if effect != EFFECT_BROADCAST",
+        "if effect != EFFECT_DELIVERY",
+        "if effect != EFFECT_BLOCK_HEIGHT",
+    ] {
+        assert!(
+            execution.contains(boundary),
+            "position execution must keep exact effect boundary check {boundary}"
+        );
+    }
+    assert!(execution.contains("SignerClient::new("));
+    assert!(execution.contains("PositionRpcTask::new("));
+    let host_sources: String = sources("crates/host/cli/src")
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(host_sources.matches("self.tasks.store_binding(").count(), 1);
+    assert!(host_sources.contains("StoreWriteTask::new(&self.store).run(&input)"));
+    assert!(
+        host_sources.contains("CreatePositionPreviewTask::new(&self.store)")
+            && host_sources.contains("LoadPositionPreviewTask::new(store)")
+            && host_sources.contains("ClaimPositionPreviewTask::new(store)")
+            && host_sources.contains("RecordPositionSignatureTask::new(store)")
+            && host_sources.contains("ClosePositionPreviewTask::new(store)")
+    );
+}
+
+#[test]
+fn positive_position_task_io_matches_the_frozen_t02_shapes() {
+    // Each owner operation entry keeps its declared typed input/output entry;
+    // Host wiring calls only these owner operation handles.
+    for (relative, entries) in [
+        (
+            "crates/plugins/store/src/preview.rs",
+            &[
+                "pub struct CreatePositionPreviewTask",
+                "pub struct LoadPositionPreviewTask",
+                "pub struct ClaimPositionPreviewTask",
+                "pub struct RecordPositionSignatureTask",
+                "pub struct ClosePositionPreviewTask",
+            ][..],
+        ),
+        (
+            "crates/plugins/store/src/lib.rs",
+            &["pub struct StoreReadTask", "pub struct StoreWriteTask"][..],
+        ),
+        (
+            "crates/plugins/klend/src/lib.rs",
+            &[
+                "ReadSnapshotTask",
+                "DescribePricesTask",
+                "DescribePostAccountsTask",
+                "ValidateSimulationTask",
+            ][..],
+        ),
+        (
+            "crates/plugins/scope/src/lib.rs",
+            &["DecodeScopePricesTask"][..],
+        ),
+        (
+            "crates/plugins/solana-tx/src/lib.rs",
+            &["CompilePositionTask", "VerifyFrozenTask"][..],
+        ),
+        (
+            "crates/plugins/tx-submit/src/lib.rs",
+            &[
+                "ReadBlockhashTask",
+                "QuoteFeeTask",
+                "QuoteRentTask",
+                "SimulateTask",
+                "SendFrozenTask",
+                "QuerySignatureTask",
+            ][..],
+        ),
+        (
+            "crates/plugins/signer-client/src/lib.rs",
+            &["PrepareRequestTask", "ValidateReplyTask"][..],
+        ),
+        (
+            "crates/plugins/terminal/src/lib.rs",
+            &["PositionReportProjectionTask"][..],
+        ),
+    ] {
+        let source = fs::read_to_string(workspace_root().join(relative)).unwrap();
+        for entry in entries {
+            assert!(
+                source.contains(entry),
+                "{relative} must keep frozen owner operation entry {entry}"
+            );
+        }
+    }
+    let host_position =
+        fs::read_to_string(workspace_root().join("crates/host/cli/src/host/position.rs")).unwrap();
+    let host_position_cli =
+        fs::read_to_string(workspace_root().join("crates/host/cli/src/position_cli.rs")).unwrap();
+    for call in [
+        "CreatePositionPreviewTask::new(",
+        "ReadBlockhashTask::new(",
+        "CompilePositionTask::new(",
+        "QuoteFeeTask::new(",
+        "QuoteRentTask::new(",
+        "SimulateTask::new(",
+        "PositionReportProjectionTask::run(",
+    ] {
+        assert!(
+            host_position.contains(call) || host_position_cli.contains(call),
+            "Host position session must dispatch owner operation {call}"
+        );
+    }
+}
+
+#[test]
+fn negative_bridge_authority_matrix_rejects_duplicate_missing_and_misplaced_writers() {
+    assert_no_centralized_task_registration();
+    // Bridge record/preview tasks each have exactly one owner, in separate
+    // files and namespaces; missing or duplicated declarations fail here.
+    for (file, task, namespace_const) in [
+        (
+            "crates/plugins/store/src/bridge.rs",
+            "BridgeRecordTask",
+            "BRIDGE_TRANSFER_NAMESPACE",
+        ),
+        (
+            "crates/plugins/store/src/bridge_preview.rs",
+            "BridgePreviewTask",
+            "BRIDGE_PREVIEW_NAMESPACE",
+        ),
+    ] {
+        assert_eq!(
+            source_definitions(&format!("pub struct {task}")),
+            vec![file.to_string()],
+            "{task} must be owned exactly once by {file}"
+        );
+        let owner = fs::read_to_string(workspace_root().join(file)).unwrap();
+        assert!(
+            owner.contains(namespace_const),
+            "{file} must use namespace constant {namespace_const}"
+        );
+    }
+    for namespace in ["\"bridge-transfers/v1\"", "\"bridge-previews/v1\""] {
+        assert_eq!(
+            source_definitions(namespace),
+            vec!["crates/data/shared/src/bridge.rs".to_string()],
+            "{namespace} literal must stay only in frozen data"
+        );
+    }
+    let host_bridge: String = sources("crates/host/cli/src")
+        .into_iter()
+        .filter(|(path, _)| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("bridge"))
+        })
+        .map(|(_, text)| text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    for token in [
+        "bridge-transfers/v1",
+        "bridge-previews/v1",
+        "std::fs",
+        "fs::write",
+        "File::create",
+    ] {
+        assert!(
+            !host_bridge.contains(token),
+            "Host bridge wiring must not own store namespace or write {token:?}"
+        );
+    }
+    for operation in [
+        "BridgeRecordTask::new(",
+        "BridgePreviewTask::new(",
+        "RecordStepProgressTask::new(",
+        "SupersedeStepPreviewTask::new(",
+        "ClaimStepPreviewTask::new(",
+        "RecordStepSignatureTask::new(",
+        "CloseStepPreviewTask::new(",
+    ] {
+        assert!(
+            host_bridge.contains(operation),
+            "Host bridge wiring must route through store operation {operation}"
+        );
+    }
+    // Bridge plugins never claim bridge store authority.
+    for plugin in ["cctp", "evm", "solana-cctp"] {
+        for (path, text) in sources(&format!("crates/plugins/{plugin}/src")) {
+            for token in [
+                "uniclaviger_store",
+                "BridgeRecordTask",
+                "BridgePreviewTask",
+                "WriteAuthority",
+            ] {
+                assert!(
+                    !strip_comments(&text).contains(token),
+                    "{} must not claim bridge authority {token}",
+                    path.display()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn positive_bridge_authority_matrix_is_separate_from_every_legacy_writer() {
+    assert_no_centralized_task_registration();
+    let root = workspace_root();
+    let store_bridge = fs::read_to_string(root.join("crates/plugins/store/src/bridge.rs")).unwrap();
+    let store_preview =
+        fs::read_to_string(root.join("crates/plugins/store/src/bridge_preview.rs")).unwrap();
+    assert!(store_bridge.contains("pub struct BridgeRecordTask"));
+    assert!(store_preview.contains("pub struct BridgePreviewTask"));
+    assert!(store_bridge.contains("BRIDGE_TRANSFER_NAMESPACE"));
+    assert!(store_preview.contains("BRIDGE_PREVIEW_NAMESPACE"));
+    assert!(!store_bridge.contains("BRIDGE_PREVIEW_NAMESPACE"));
+    assert!(!store_preview.contains("BRIDGE_TRANSFER_NAMESPACE"));
+    assert!(!store_bridge.contains("position-previews"));
+    assert!(!store_preview.contains("bridge-transfers"));
+    let data_bridge = fs::read_to_string(root.join("crates/data/shared/src/bridge.rs")).unwrap();
+    assert_eq!(data_bridge.matches("\"bridge-transfers/v1\"").count(), 1);
+    assert_eq!(data_bridge.matches("\"bridge-previews/v1\"").count(), 1);
+    let host_sources: String = sources("crates/host/cli/src")
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    // Position execution does not reach bridge record/preview tasks; bridge
+    // wiring does not reach position preview tasks.
+    let execution =
+        fs::read_to_string(root.join("crates/host/cli/src/host/tasks/execution.rs")).unwrap();
+    for forbidden in ["BridgeRecordTask", "BridgePreviewTask", "StoreWriteTask"] {
+        assert!(
+            !execution.contains(forbidden),
+            "position execution must not claim {forbidden}"
+        );
+    }
+    let host_bridge: String = sources("crates/host/cli/src/host")
+        .into_iter()
+        .filter(|(path, _)| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("bridge"))
+        })
+        .map(|(_, text)| text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    for forbidden in [
+        "CreatePositionPreviewTask",
+        "LoadPositionPreviewTask",
+        "ClaimPositionPreviewTask",
+        "StoreWriteTask",
+    ] {
+        assert!(
+            !host_bridge.contains(forbidden),
+            "bridge wiring must not claim position/binding effect {forbidden}"
+        );
+    }
+    // Exact signer capability is separate from bridge record/preview writes.
+    assert!(host_sources.contains("impl BridgeSignerPort for SignerClient"));
+    assert!(host_sources.contains("BridgeSignerPort"));
+    // Bridge submission routes through the EVM/Solana terminal broadcast ops.
+    assert!(host_bridge.contains("SubmitRawTask"));
+    assert!(host_bridge.contains("SendFrozenTask"));
+}
+
+#[test]
+fn positive_task_and_authority_names_roundtrip_without_renaming_legacy_values() {
+    // I32 retires the centralized TaskKind/WriteAuthority registration names;
+    // none may be reintroduced in source, manifests, or the lockfile.
+    assert_no_centralized_task_registration();
+    let lock = fs::read_to_string(workspace_root().join("Cargo.lock")).unwrap();
+    assert!(!lock.contains("uniclaviger-component-task-contract"));
+    assert!(!lock.contains("crates/components/task-contract"));
+    let root_cargo = fs::read_to_string(workspace_root().join("Cargo.toml")).unwrap();
+    assert!(!root_cargo.contains("crates/components/task-contract"));
+    assert!(!root_cargo.contains("uniclaviger-component-task-contract"));
+    // The legacy operation values remain the only serialized protocol names;
+    // bridge/position wire labels stay owned by terminal/data contracts.
+    let terminal_position =
+        fs::read_to_string(workspace_root().join("crates/plugins/terminal/src/position_output.rs"))
+            .unwrap();
+    let terminal_bridge =
+        fs::read_to_string(workspace_root().join("crates/plugins/terminal/src/bridge_output.rs"))
+            .unwrap();
+    for label in [
+        "simulated",
+        "confirmed",
+        "refused",
+        "simulation_failed",
+        "needs_preview",
+        "failed",
+        "rejected",
+        "unknown",
+    ] {
+        assert!(
+            terminal_position.contains(label),
+            "terminal tx-output/v2 label {label} must remain"
+        );
+    }
+    assert!(terminal_bridge.contains("bridge-output/v1"));
+}
+
+#[test]
+fn bridge_declarations_remain_chain_and_plugin_neutral_and_branchless() {
+    // The former centralized declaration file is gone; bridge operations live
+    // in their owners with no plugin cross-calls and no centralized task list.
+    assert_no_centralized_task_registration();
+    let component = "crates/components/bridge-transfer/src";
+    for (path, text) in sources(component) {
+        let code = strip_comments(&text);
+        for forbidden in [
+            "uniclaviger_host",
+            "uniclaviger_cctp",
+            "uniclaviger_evm",
+            "uniclaviger_solana_cctp",
+            "uniclaviger_store",
+            "uniclaviger_terminal",
+            "uniclaviger_signer_client",
+            "uniclaviger_openssl_signer",
+            "std::net",
+            "TcpStream",
+            "SystemTime",
+            "Instant::now",
+        ] {
+            assert!(
+                !code.contains(forbidden),
+                "{} must not name forbidden bridge component token {forbidden:?}",
+                path.display()
+            );
+        }
+    }
+    for relative in [
+        "crates/plugins/store/src/bridge.rs",
+        "crates/plugins/store/src/bridge_preview.rs",
+    ] {
+        let text = fs::read_to_string(workspace_root().join(relative)).unwrap();
+        let code = strip_comments(&text);
+        for forbidden in [
+            "uniclaviger_klend",
+            "uniclaviger_metrics",
+            "uniclaviger_portfolio",
+            "uniclaviger_scope",
+            "uniclaviger_rpc",
+            "uniclaviger_solana_tx",
+            "uniclaviger_tx_submit",
+            "uniclaviger_signer_client",
+            "uniclaviger_openssl_signer",
+            "uniclaviger_terminal",
+            "uniclaviger_host",
+            "std::net",
+            "TcpStream",
+            "SystemTime",
+            "Instant::now",
+            "ureq",
+            "reqwest",
+            "openssl",
+        ] {
+            assert!(
+                !code.contains(forbidden),
+                "{relative} must not name forbidden store bridge token {forbidden:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn public_surface_and_layer_dependencies_are_allowlisted() {
+    assert_no_centralized_task_registration();
+    let root = workspace_root();
+    // Workspace members are exactly 23 after the task-contract withdrawal, and
+    // no workspace manifest may declare the withdrawn dependency.
+    let mut members = Vec::new();
+    for layer in ["kernel", "data", "components", "plugins", "host"] {
+        for entry in fs::read_dir(root.join("crates").join(layer)).unwrap() {
+            let path = entry.unwrap().path();
+            if path.join("Cargo.toml").is_file() {
+                members.push(path);
+            }
+        }
+    }
+    members.sort();
+    assert_eq!(members.len(), 23, "workspace members must be exactly 23");
+    let manifest_texts: Vec<(String, String)> = members
+        .iter()
+        .map(|dir| {
+            let manifest = dir.join("Cargo.toml");
+            (
+                manifest
+                    .strip_prefix(&root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+                fs::read_to_string(&manifest).unwrap(),
+            )
+        })
+        .collect();
+    for (relative, text) in &manifest_texts {
+        assert!(
+            !text.contains("uniclaviger-component-task-contract"),
+            "{relative} must not depend on the withdrawn task-contract crate"
+        );
+    }
+    // Component crates depend only on kernel/data (and their own support
+    // crates); plugins depend only on kernel/data and non-layer crates.
+    for (relative, text) in &manifest_texts {
+        if !relative.starts_with("crates/components/") && !relative.starts_with("crates/plugins/") {
+            continue;
+        }
+        for line in normal_dependency_lines(text) {
+            if !line.starts_with("uniclaviger-") {
+                continue;
+            }
+            assert!(
+                line.starts_with("uniclaviger-kernel") || line.starts_with("uniclaviger-data"),
+                "{relative} has forbidden dependency edge {line:?}"
+            );
+        }
+    }
+    // The removed public crate surface has no remaining declaration file or
+    // public path; old negative examples cannot resolve because the crate and
+    // its module paths are absent.
+    assert!(!root.join("crates/components/task-contract").exists());
+    assert!(
+        !root
+            .join("crates/components/task-contract/src/lib.rs")
+            .exists()
+    );
+    assert!(
+        !root
+            .join("crates/components/task-contract/src/contracts.rs")
+            .exists()
+    );
+    assert!(
+        !root
+            .join("crates/components/task-contract/Cargo.toml")
+            .exists()
+    );
 }

@@ -26,7 +26,6 @@ use std::time::Duration;
 use base64::Engine as _;
 use ed25519_dalek::{Signer as _, SigningKey};
 use solana_pubkey::Pubkey;
-use uniclaviger_component_task_contract::contracts::TaskKind;
 use uniclaviger_data::contracts::*;
 use uniclaviger_data::shapes::*;
 use uniclaviger_data::signer::{

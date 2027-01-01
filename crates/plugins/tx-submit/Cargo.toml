@@ -6,7 +6,6 @@ publish.workspace = true
 
 [dependencies]
 base64.workspace = true
-uniclaviger-component-task-contract.workspace = true
 uniclaviger-data.workspace = true
 uniclaviger-kernel.workspace = true
 serde_json.workspace = true

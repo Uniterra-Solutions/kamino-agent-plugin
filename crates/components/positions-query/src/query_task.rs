@@ -21,7 +21,6 @@ pub use crate::query::{
 use crate::query::{
     QuerySession, QueryTerminal, ReplyDisposition, SealErrorStart, StartOutcome, start_query,
 };
-use uniclaviger_component_task_contract::contracts::{TaskContract, TaskKind, WriteAuthority};
 use uniclaviger_data::contracts::AttributedDataset;
 use uniclaviger_data::shapes::*;
 
@@ -471,9 +470,3 @@ fn contract_violation(message: &str) -> SafeError {
 /// Component query task machine invoked by the Host by value. Target freezing,
 /// reply correlation, sealing and error reports stay in the component table.
 pub struct QueryTask;
-impl TaskContract for QueryTask {
-    type Input = QueryTaskInput;
-    type Output = QueryTaskOutcome;
-    const KIND: TaskKind = TaskKind::QueryTask;
-    const AUTHORITY: WriteAuthority = WriteAuthority::ReadOnly;
-}

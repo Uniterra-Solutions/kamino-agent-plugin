@@ -7,7 +7,6 @@ mod position_support;
 use std::time::Duration;
 
 use serde_json::json;
-use uniclaviger_component_task_contract::contracts::{CollectKlendTask, TaskContract};
 use uniclaviger_data::contracts::{EvidenceOutcome, KlendReadRequest};
 use uniclaviger_data::positions::PAGE_VERSION;
 use uniclaviger_data::shapes::{
@@ -139,8 +138,7 @@ fn host_read_retries_bounded_same_endpoint_and_never_falls_back() {
         Box::new(sleeper.clone()),
     );
 
-    let evidence =
-        tasks.collect_klend(CollectKlendTask::descriptor(), klend_request(VECTOR_WALLET));
+    let evidence = tasks.collect_klend(klend_request(VECTOR_WALLET));
     assert_eq!(evidence.outcome, EvidenceOutcome::Complete);
     rpc.assert_methods(&[
         "getProgramAccounts",
@@ -176,8 +174,7 @@ fn host_read_retries_bounded_same_endpoint_and_never_falls_back() {
         Box::new(ForbiddenMetricsTransport::new()),
         Box::new(exhausted_sleeper.clone()),
     );
-    let evidence =
-        exhausted.collect_klend(CollectKlendTask::descriptor(), klend_request(VECTOR_WALLET));
+    let evidence = exhausted.collect_klend(klend_request(VECTOR_WALLET));
     assert_eq!(evidence.outcome, EvidenceOutcome::TimedOut);
     exhausted_rpc.assert_methods(&[
         "getProgramAccounts",
@@ -206,8 +203,7 @@ fn host_read_retries_bounded_same_endpoint_and_never_falls_back() {
         Box::new(ForbiddenMetricsTransport::new()),
         Box::new(refused_sleeper.clone()),
     );
-    let evidence =
-        refused.collect_klend(CollectKlendTask::descriptor(), klend_request(VECTOR_WALLET));
+    let evidence = refused.collect_klend(klend_request(VECTOR_WALLET));
     assert_eq!(evidence.outcome, EvidenceOutcome::Rejected);
     refused_rpc.assert_methods(&["getProgramAccounts"]);
     refused_rpc.assert_single_endpoint(READ_ENDPOINT);
@@ -270,8 +266,7 @@ fn read_only_query_endpoint_rejects_non_mainnet_or_invalid_before_io() {
             Box::new(ForbiddenMetricsTransport::new()),
             Box::new(sleeper.clone()),
         );
-        let evidence =
-            tasks.collect_klend(CollectKlendTask::descriptor(), klend_request(VECTOR_WALLET));
+        let evidence = tasks.collect_klend(klend_request(VECTOR_WALLET));
         assert_ne!(evidence.outcome, EvidenceOutcome::Complete, "{endpoint}");
         rpc.assert_no_calls();
         assert_eq!(sleeper.count(), 0);

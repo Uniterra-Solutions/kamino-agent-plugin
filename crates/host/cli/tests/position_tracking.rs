@@ -14,10 +14,6 @@ use std::fs;
 use std::str::FromStr;
 
 use serde_json::json;
-use uniclaviger_component_task_contract::contracts::{
-    CheckPositionSignatureStatusTask, PreviewStoreTask, SignMessageTask,
-    SubmitTransactionTask, TaskContract, TaskKind,
-};
 use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::position::{PositionStatus, PreviewState};
 use uniclaviger_data::shapes::{RequestId, Revision, Timestamp};
@@ -96,7 +92,7 @@ fn build_fixture(prefix: &str) -> TrackingFixture {
     let mut state = execution::PositionExecutionState::new();
     let loaded = execution::load_preview(
         &store,
-        PreviewStoreTask::descriptor(),
+        execution::EFFECT_LOAD_PREVIEW,
         digest,
         now,
         &mut state,
@@ -105,7 +101,7 @@ fn build_fixture(prefix: &str) -> TrackingFixture {
     assert_eq!(loaded.revision(), record.revision());
     let claimed = execution::claim_preview(
         &store,
-        PreviewStoreTask::descriptor(),
+        execution::EFFECT_CLAIM_PREVIEW,
         digest,
         loaded.revision(),
         now,
@@ -114,14 +110,16 @@ fn build_fixture(prefix: &str) -> TrackingFixture {
     .unwrap();
     assert!(matches!(claimed.state(), PreviewState::Claimed { .. }));
 
-    let identity =
-        execution::signer_identity(SignMessageTask::descriptor(), Some(&signer.socket_path()))
-            .unwrap();
+    let identity = execution::signer_identity(
+        execution::EFFECT_SIGNER_IDENTITY,
+        Some(&signer.socket_path()),
+    )
+    .unwrap();
     assert_eq!(identity, key.signer_public_key());
 
     let message = signed_message_for(&key);
     let request = execution::prepare_signer_request(
-        TaskKind::PrepareSignRequest,
+        execution::EFFECT_PREPARE_SIGN_REQUEST,
         (
             message.clone(),
             RequestId(FIXED_REQUEST_ID.to_string()),
@@ -130,14 +128,14 @@ fn build_fixture(prefix: &str) -> TrackingFixture {
     )
     .unwrap();
     let signed_message = execution::sign_message(
-        SignMessageTask::descriptor(),
+        execution::EFFECT_SIGN_MESSAGE,
         Some(&signer.socket_path()),
         request,
         &key.signer_public_key(),
     )
     .unwrap();
     let signed = execution::assemble_signed(
-        SignMessageTask::descriptor(),
+        execution::EFFECT_ASSEMBLE_SIGNED,
         &message,
         &signed_message,
         &mut state,
@@ -145,7 +143,7 @@ fn build_fixture(prefix: &str) -> TrackingFixture {
     .unwrap();
     let verified = execution::record_signature(
         &store,
-        PreviewStoreTask::descriptor(),
+        execution::EFFECT_RECORD_SIGNATURE,
         digest,
         claimed.revision(),
         signed.signature(),
@@ -156,7 +154,7 @@ fn build_fixture(prefix: &str) -> TrackingFixture {
     .unwrap();
     let frozen = execution::record_signature(
         &store,
-        PreviewStoreTask::descriptor(),
+        execution::EFFECT_RECORD_SIGNATURE,
         digest,
         verified.revision(),
         signed.signature(),
@@ -268,7 +266,7 @@ fn run_tracking(
     let broadcast = execution::broadcast(
         &mut fixture.state,
         &fixture.store,
-        SubmitTransactionTask::descriptor(),
+        execution::EFFECT_BROADCAST,
         &fixture.signed,
         &transport,
         Some(ENDPOINT),
@@ -276,7 +274,7 @@ fn run_tracking(
     let status = execution::position_delivery(
         &mut fixture.state,
         &fixture.store,
-        CheckPositionSignatureStatusTask::descriptor(),
+        execution::EFFECT_DELIVERY,
         &fixture.signed.signature(),
         &transport,
         Some(ENDPOINT),
@@ -344,7 +342,10 @@ fn pre_sign_rebuild_counter_lives_only_in_host_runtime() {
     assert!(host_source.contains("pub(super) const MAX_PRE_SIGN_REBUILDS: u8 = 2;"));
     assert!(host_source.contains("fn has_pre_sign_rebuild_budget(&self) -> bool"));
     assert!(host_source.contains("fn take_pre_sign_rebuild_sequence(&mut self)"));
-    assert_eq!(host_source.matches("self.pre_sign_rebuilds += 1").count(), 1);
+    assert_eq!(
+        host_source.matches("self.pre_sign_rebuilds += 1").count(),
+        1
+    );
     let component_source = fs::read_to_string(
         workspace_root().join("crates/components/write-transaction/src/position_task.rs"),
     )
@@ -362,7 +363,7 @@ fn preflight_rejection_is_rejected_with_one_send_and_zero_status_queries() {
     let outcome = execution::broadcast(
         &mut fixture.state,
         &fixture.store,
-        SubmitTransactionTask::descriptor(),
+        execution::EFFECT_BROADCAST,
         &fixture.signed,
         &transport,
         Some(ENDPOINT),
@@ -388,7 +389,7 @@ fn wrong_returned_signature_is_contradictory_and_never_resends() {
     let broadcast = execution::broadcast(
         &mut fixture.state,
         &fixture.store,
-        SubmitTransactionTask::descriptor(),
+        execution::EFFECT_BROADCAST,
         &fixture.signed,
         &transport,
         Some(ENDPOINT),
@@ -402,7 +403,7 @@ fn wrong_returned_signature_is_contradictory_and_never_resends() {
     let status = execution::position_delivery(
         &mut fixture.state,
         &fixture.store,
-        CheckPositionSignatureStatusTask::descriptor(),
+        execution::EFFECT_DELIVERY,
         &fixture.signed.signature(),
         &transport,
         Some(ENDPOINT),
@@ -522,7 +523,7 @@ fn confirmed_and_finalized_are_the_only_success_and_duplicate_does_not_resend() 
         let replay = execution::position_delivery(
             &mut fixture.state,
             &fixture.store,
-            CheckPositionSignatureStatusTask::descriptor(),
+            execution::EFFECT_DELIVERY,
             &fixture.signed.signature(),
             &transport,
             Some(ENDPOINT),
@@ -648,7 +649,7 @@ fn position_delivery_rejects_different_bytes_and_stops_after_two_sequences() {
         early
             .state
             .resend_authorized(
-                SubmitTransactionTask::descriptor(),
+                execution::EFFECT_BROADCAST,
                 &early.signed,
                 &early_transport,
                 Some(ENDPOINT),
@@ -668,7 +669,7 @@ fn position_delivery_rejects_different_bytes_and_stops_after_two_sequences() {
     let broadcast = execution::broadcast(
         &mut fixture.state,
         &fixture.store,
-        SubmitTransactionTask::descriptor(),
+        execution::EFFECT_BROADCAST,
         &fixture.signed,
         &transport,
         Some(ENDPOINT),
@@ -685,7 +686,7 @@ fn position_delivery_rejects_different_bytes_and_stops_after_two_sequences() {
         fixture
             .state
             .resend_authorized(
-                SubmitTransactionTask::descriptor(),
+                execution::EFFECT_BROADCAST,
                 &other,
                 &transport,
                 Some(ENDPOINT),
@@ -705,7 +706,7 @@ fn position_delivery_rejects_different_bytes_and_stops_after_two_sequences() {
         let outcome = fixture
             .state
             .resend_authorized(
-                SubmitTransactionTask::descriptor(),
+                execution::EFFECT_BROADCAST,
                 &fixture.signed,
                 &transport,
                 Some(ENDPOINT),
@@ -721,7 +722,7 @@ fn position_delivery_rejects_different_bytes_and_stops_after_two_sequences() {
         fixture
             .state
             .resend_authorized(
-                SubmitTransactionTask::descriptor(),
+                execution::EFFECT_BROADCAST,
                 &fixture.signed,
                 &transport,
                 Some(ENDPOINT),
@@ -830,7 +831,7 @@ fn send_timeout_maps_to_submit_unknown_without_extra_send() {
     let error = execution::broadcast(
         &mut fixture.state,
         &fixture.store,
-        SubmitTransactionTask::descriptor(),
+        execution::EFFECT_BROADCAST,
         &fixture.signed,
         &transport,
         Some(ENDPOINT),

@@ -187,7 +187,35 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         ("host/position.rs", "pub struct HostPositionSession<'a> {"),
         ("host/position.rs", "pub struct PositionHostOutcome {"),
         ("host/position.rs", "pub struct PositionHostRequest {"),
-        ("host/position.rs", "pub task_order: Vec<TaskKind>,"),
+        ("host/position.rs", "pub task_order: Vec<&'static str>,"),
+        (
+            "host/position.rs",
+            "pub type PositionPlannerOperation = &'static str;",
+        ),
+        (
+            "host/position.rs",
+            "pub const PLANNER_OPERATION_PLAN: PositionPlannerOperation = \"position_plan\";",
+        ),
+        (
+            "host/position.rs",
+            "pub const PLANNER_OPERATION_READ_SNAPSHOT: PositionPlannerOperation = \"position_read_snapshot\";",
+        ),
+        (
+            "host/position.rs",
+            "pub const PLANNER_OPERATION_DESCRIBE_PRICES: PositionPlannerOperation = \"position_describe_prices\";",
+        ),
+        (
+            "host/position.rs",
+            "pub const PLANNER_OPERATION_DECODE_SCOPE: PositionPlannerOperation = \"position_decode_scope\";",
+        ),
+        (
+            "host/position.rs",
+            "pub const PLANNER_OPERATION_DESCRIBE_POST: PositionPlannerOperation = \"position_describe_post\";",
+        ),
+        (
+            "host/position.rs",
+            "pub const PLANNER_OPERATION_VALIDATE_SIMULATION: PositionPlannerOperation =",
+        ),
         ("host/position.rs", "pub trait PositionNonceSource {"),
         ("host/position.rs", "pub trait PositionPlannerPort {"),
         (
@@ -298,7 +326,7 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         ("host/mod.rs", "pub rendered: Option<RenderedOutput>,"),
         ("host/mod.rs", "pub output_written: bool,"),
         ("host/mod.rs", "pub contract_errors: Vec<SafeError>,"),
-        ("host/mod.rs", "pub task_order: Vec<TaskKind>,"),
+        ("host/mod.rs", "pub task_order: Vec<&'static str>,"),
         ("host/mod.rs", "pub acquired_resources: Vec<String>,"),
         ("host/mod.rs", "pub released_resources: Vec<String>,"),
         ("host/mod.rs", "pub store_write: Option<StoreWriteResult>,"),
@@ -431,7 +459,7 @@ fn public_surface_scans_all_sources_against_frozen_allowlist() {
         ("host/bridge.rs", "pub observed_at: Timestamp,"),
         ("host/bridge.rs", "pub fn run_bridge_command("),
         ("host/bridge.rs", "pub fn project_bridge_outcome("),
-        ("host/bridge_read.rs", "pub state: SourceQueryState,"),
+        ("host/bridge_read.rs", "pub state: SourceEvidenceState,"),
         ("host/bridge_read.rs", "pub block_number: Option<u64>,"),
         ("host/bridge_read.rs", "pub message: Option<Vec<u8>>,"),
         ("host/bridge_read.rs", "pub message_id: Option<MessageId>,"),

@@ -43,7 +43,6 @@
 //! ```
 use base64 as _;
 use sha2 as _;
-use uniclaviger_component_task_contract as _;
 use uniclaviger_kernel as _;
 
 mod client;

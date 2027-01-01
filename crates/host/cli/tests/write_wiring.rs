@@ -7,7 +7,6 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use uniclaviger_component_positions_query::query_task::{QueryTaskInput, QueryTaskOutcome};
-use uniclaviger_component_task_contract::contracts::*;
 use uniclaviger_component_wallet_binding::binding_task::{
     BindingTaskInput, BindingTaskOutcome, BindingTaskReport, UnbindBindingInput,
     UnbindBindingOutcome, ViewBindingInput, ViewBindingOutcome,
@@ -77,7 +76,7 @@ impl HostTasks for ScriptedWriteTasks {
         unreachable!("write wiring harness never dispatches unbind tasks")
     }
 
-    fn query_task(&mut self, _task: TaskDescriptor, _input: QueryTaskInput) -> QueryTaskOutcome {
+    fn query_task(&mut self, _input: QueryTaskInput) -> QueryTaskOutcome {
         unreachable!("read-only view route must not enter query task")
     }
 
@@ -107,11 +106,7 @@ impl HostTasks for ScriptedWriteTasks {
         unreachable!("read-only view route must not call external portfolio source")
     }
 
-    fn collect_klend(
-        &mut self,
-        _task: TaskDescriptor,
-        _input: KlendReadRequest,
-    ) -> ExternalEvidence {
+    fn collect_klend(&mut self, _input: KlendReadRequest) -> ExternalEvidence {
         unreachable!("read-only view route must not call KLend source")
     }
 
@@ -119,11 +114,7 @@ impl HostTasks for ScriptedWriteTasks {
         unreachable!("read-only view route must not call metrics source")
     }
 
-    fn project_output(
-        &mut self,
-        _task: TaskDescriptor,
-        input: OutputRequest,
-    ) -> ProcessResult<RenderedOutput> {
+    fn project_output(&mut self, input: OutputRequest) -> ProcessResult<RenderedOutput> {
         self.read_only_output_requested.push(input);
         self.output_results.pop_front().unwrap_or_else(|| {
             ProcessResult::Completed(RenderedOutput {
@@ -132,8 +123,6 @@ impl HostTasks for ScriptedWriteTasks {
             })
         })
     }
-
-
 }
 
 struct ScriptedIo {
@@ -142,7 +131,9 @@ struct ScriptedIo {
 
 impl ScriptedIo {
     fn new() -> Self {
-        Self { outputs: Vec::new() }
+        Self {
+            outputs: Vec::new(),
+        }
     }
 }
 

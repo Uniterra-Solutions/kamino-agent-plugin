@@ -19,7 +19,6 @@ use uniclaviger_component_positions_query::query_task::{
     FreezeTargetInput, FreezeTargetOutcome, QueryDispatch, QueryPlan, QueryReply, QueryTask,
     QueryTaskInput, QueryTaskOutcome, QueryTaskReport, ReplyKind, SectionKind, SectionRequirement,
 };
-use uniclaviger_component_task_contract::contracts::*;
 use uniclaviger_component_wallet_binding::binding_task::{
     BindingTaskInput, BindingTaskOutcome, BindingTaskReport, UnbindBindingInput,
     UnbindBindingOutcome, ViewBindingInput, ViewBindingOutcome,
@@ -160,7 +159,7 @@ fn store_outcome(result: StoreWriteResult) -> StoreTaskOutcome {
 }
 
 struct ScriptedTasks {
-    calls: Vec<(TaskKind, WriteAuthority)>,
+    calls: Vec<&'static str>,
     binding_inputs: Vec<String>,
     query_inputs: Vec<String>,
     candidate_debug: Vec<String>,
@@ -230,26 +229,25 @@ impl ScriptedTasks {
         }
     }
 
-    fn kinds(&self) -> Vec<TaskKind> {
-        self.calls.iter().map(|(kind, _)| *kind).collect()
+    fn kinds(&self) -> Vec<&'static str> {
+        self.calls.clone()
     }
 
     fn store_call_count(&self) -> usize {
         self.calls
             .iter()
-            .filter(|(kind, _)| *kind == TaskKind::StoreBinding)
+            .filter(|kind| **kind == "store_binding")
             .count()
     }
 
-    fn record(&mut self, task: TaskDescriptor) {
-        self.calls.push((task.kind, task.authority));
+    fn record(&mut self, name: &'static str) {
+        self.calls.push(name);
     }
 }
 
 impl HostTasks for ScriptedTasks {
     fn binding_task(&mut self, input: BindingTaskInput) -> BindingTaskOutcome {
-        self.calls
-            .push((TaskKind::BindingTask, WriteAuthority::ReadOnly));
+        self.calls.push("binding_task");
         let label = match &input {
             BindingTaskInput::Start(_) => "Start:Bind".to_string(),
             BindingTaskInput::AddressInput(result) => {
@@ -272,8 +270,7 @@ impl HostTasks for ScriptedTasks {
     }
 
     fn view_binding(&mut self, input: ViewBindingInput) -> ViewBindingOutcome {
-        self.calls
-            .push((TaskKind::BindingTask, WriteAuthority::ReadOnly));
+        self.calls.push("binding_task");
         let label = match &input {
             ViewBindingInput::Start(_) => "Start:View".to_string(),
             ViewBindingInput::Read(result) => format!("Read:{}", process_class(result)),
@@ -285,8 +282,7 @@ impl HostTasks for ScriptedTasks {
     }
 
     fn unbind_binding(&mut self, input: UnbindBindingInput) -> UnbindBindingOutcome {
-        self.calls
-            .push((TaskKind::BindingTask, WriteAuthority::ReadOnly));
+        self.calls.push("binding_task");
         let label = match &input {
             UnbindBindingInput::Start(_) => "Start:Unbind".to_string(),
             UnbindBindingInput::Read(result) => format!("Read:{}", process_class(result)),
@@ -300,8 +296,7 @@ impl HostTasks for ScriptedTasks {
     }
 
     fn freeze_target(&mut self, input: FreezeTargetInput) -> FreezeTargetOutcome {
-        self.calls
-            .push((TaskKind::CreateQueryTarget, WriteAuthority::ReadOnly));
+        self.calls.push("create_query_target");
         let label = match &input {
             FreezeTargetInput::Start(start) => format!(
                 "{:?}:{}:{}:{}:{}",
@@ -318,9 +313,8 @@ impl HostTasks for ScriptedTasks {
             .expect("unexpected freeze target call: script an outcome")
     }
 
-    fn query_task(&mut self, task: TaskDescriptor, input: QueryTaskInput) -> QueryTaskOutcome {
-        assert_eq!(task, QueryTask::descriptor());
-        self.record(task);
+    fn query_task(&mut self, input: QueryTaskInput) -> QueryTaskOutcome {
+        self.record("query_task");
         let label = match &input {
             QueryTaskInput::Start { start, plan } => {
                 self.query_starts.push(format!(
@@ -359,14 +353,12 @@ impl HostTasks for ScriptedTasks {
         field_catalog: &uniclaviger_data::positions::FieldCatalog,
         source_map: &uniclaviger_data::positions::SourceMap,
     ) -> AttributedDataset {
-        self.calls
-            .push((TaskKind::ReconcilePositions, WriteAuthority::ReadOnly));
+        self.calls.push("reconcile_positions");
         ReconcileTask::attribute_dataset(dataset, field_catalog, source_map)
     }
 
     fn validate_address(&mut self, input: ValidateAddressInput) -> ValidateAddressOutcome {
-        self.calls
-            .push((TaskKind::ValidateAddress, WriteAuthority::ReadOnly));
+        self.calls.push("validate_address");
         let ValidateAddressInput::Start(input) = input;
         self.candidate_debug.push(format!("{input:?}"));
         self.validate_results
@@ -375,8 +367,7 @@ impl HostTasks for ScriptedTasks {
     }
 
     fn read_binding(&mut self, input: Scope) -> StoreReadOutcome {
-        self.calls
-            .push((TaskKind::ReadBinding, WriteAuthority::ReadOnly));
+        self.calls.push("read_binding");
         self.read_scopes.push(input);
         let result = self
             .read_results
@@ -401,8 +392,7 @@ impl HostTasks for ScriptedTasks {
     }
 
     fn confirm_rebind(&mut self, input: RebindConfirmation) -> ProcessResult<ConfirmationOutcome> {
-        self.calls
-            .push((TaskKind::ConfirmRebind, WriteAuthority::ReadOnly));
+        self.calls.push("confirm_rebind");
         self.confirmations.push(input);
         self.confirm_results
             .pop_front()
@@ -410,10 +400,7 @@ impl HostTasks for ScriptedTasks {
     }
 
     fn store_binding(&mut self, input: ConditionalWriteProposal) -> StoreTaskOutcome {
-        self.calls.push((
-            TaskKind::StoreBinding,
-            WriteAuthority::HostExclusiveSharedWrite,
-        ));
+        self.calls.push("store_binding");
         self.proposals.push(input);
         let result = self
             .store_results
@@ -423,8 +410,7 @@ impl HostTasks for ScriptedTasks {
     }
 
     fn collect_portfolio(&mut self, input: PortfolioReadRequest) -> ExternalEvidence {
-        self.calls
-            .push((TaskKind::CollectPortfolio, WriteAuthority::ReadOnly));
+        self.calls.push("collect_portfolio");
         let target = input.target.clone();
         self.portfolio_requests.push(input);
         self.portfolio_evidence
@@ -432,9 +418,8 @@ impl HostTasks for ScriptedTasks {
             .unwrap_or_else(|| evidence(&target, SourceOrigin::PortfolioApi))
     }
 
-    fn collect_klend(&mut self, task: TaskDescriptor, input: KlendReadRequest) -> ExternalEvidence {
-        assert_eq!(task, CollectKlendTask::descriptor());
-        self.record(task);
+    fn collect_klend(&mut self, input: KlendReadRequest) -> ExternalEvidence {
+        self.record("collect_klend");
         let target = input.target.clone();
         self.klend_requests.push(input);
         self.klend_evidence
@@ -443,8 +428,7 @@ impl HostTasks for ScriptedTasks {
     }
 
     fn collect_metrics(&mut self, input: MetricsReadRequest) -> ExternalEvidence {
-        self.calls
-            .push((TaskKind::CollectMetrics, WriteAuthority::ReadOnly));
+        self.calls.push("collect_metrics");
         let target = input.target.clone();
         self.metrics_requests.push(input);
         self.metrics_evidence
@@ -452,13 +436,8 @@ impl HostTasks for ScriptedTasks {
             .unwrap_or_else(|| evidence(&target, SourceOrigin::MetricsApi))
     }
 
-    fn project_output(
-        &mut self,
-        task: TaskDescriptor,
-        input: OutputRequest,
-    ) -> ProcessResult<RenderedOutput> {
-        assert_eq!(task, ProjectOutputTask::descriptor());
-        self.record(task);
+    fn project_output(&mut self, input: OutputRequest) -> ProcessResult<RenderedOutput> {
+        self.record("project_output");
         self.output_modes.push(input.mode);
         self.output_reports.push(input.report);
         self.output_results.pop_front().unwrap_or_else(|| {
@@ -546,25 +525,36 @@ fn assert_single_write_authority(tasks: &ScriptedTasks) {
     let writers: Vec<_> = tasks
         .calls
         .iter()
-        .filter(|(_, authority)| *authority == WriteAuthority::HostExclusiveSharedWrite)
+        .filter(|kind| **kind == "store_binding")
         .collect();
     assert!(
-        writers
-            .iter()
-            .all(|(kind, _)| *kind == TaskKind::StoreBinding),
-        "only the store task may hold shared write authority: {writers:?}"
+        writers.iter().all(|kind| **kind == "store_binding"),
+        "only the store CommitBinding effect may write settings: {writers:?}"
     );
-    for (kind, authority) in &tasks.calls {
-        if *kind == TaskKind::StoreBinding {
-            assert_eq!(*authority, WriteAuthority::HostExclusiveSharedWrite);
-        } else {
-            assert_ne!(*authority, WriteAuthority::HostExclusiveSharedWrite);
-        }
+    for kind in &tasks.calls {
+        assert!(
+            matches!(
+                *kind,
+                "binding_task"
+                    | "create_query_target"
+                    | "query_task"
+                    | "reconcile_positions"
+                    | "validate_address"
+                    | "read_binding"
+                    | "confirm_rebind"
+                    | "store_binding"
+                    | "collect_portfolio"
+                    | "collect_klend"
+                    | "collect_metrics"
+                    | "project_output"
+            ),
+            "unexpected Host effect port {kind:?}"
+        );
     }
     assert_eq!(
         writers.len(),
         tasks.store_call_count(),
-        "write authority must match store invocations"
+        "the store BindingCommit writer must match store invocations"
     );
 }
 
@@ -647,15 +637,15 @@ fn host_binding_routes_tasks_in_order_passes_values_and_releases_reverse() {
     assert_eq!(
         h.tasks.kinds(),
         vec![
-            TaskKind::BindingTask,
-            TaskKind::BindingTask,
-            TaskKind::ValidateAddress,
-            TaskKind::BindingTask,
-            TaskKind::ReadBinding,
-            TaskKind::BindingTask,
-            TaskKind::StoreBinding,
-            TaskKind::BindingTask,
-            TaskKind::ProjectOutput,
+            "binding_task",
+            "binding_task",
+            "validate_address",
+            "binding_task",
+            "read_binding",
+            "binding_task",
+            "store_binding",
+            "binding_task",
+            "project_output",
         ]
     );
     assert_eq!(outcome.task_order, h.tasks.kinds());
@@ -711,10 +701,10 @@ fn host_view_and_unbind_routes_skip_input_and_store_when_scripted() {
     assert_eq!(
         view.tasks.kinds(),
         vec![
-            TaskKind::BindingTask,
-            TaskKind::ReadBinding,
-            TaskKind::BindingTask,
-            TaskKind::ProjectOutput,
+            "binding_task",
+            "read_binding",
+            "binding_task",
+            "project_output",
         ]
     );
     assert_eq!(
@@ -759,12 +749,12 @@ fn host_view_and_unbind_routes_skip_input_and_store_when_scripted() {
     assert_eq!(
         unbind.tasks.kinds(),
         vec![
-            TaskKind::BindingTask,
-            TaskKind::ReadBinding,
-            TaskKind::BindingTask,
-            TaskKind::StoreBinding,
-            TaskKind::BindingTask,
-            TaskKind::ProjectOutput,
+            "binding_task",
+            "read_binding",
+            "binding_task",
+            "store_binding",
+            "binding_task",
+            "project_output",
         ]
     );
     assert_eq!(
@@ -818,14 +808,14 @@ fn host_view_and_unbind_routes_skip_input_and_store_when_scripted() {
     assert_eq!(
         rereread.tasks.kinds(),
         vec![
-            TaskKind::BindingTask,
-            TaskKind::ReadBinding,
-            TaskKind::BindingTask,
-            TaskKind::StoreBinding,
-            TaskKind::BindingTask,
-            TaskKind::ReadBinding,
-            TaskKind::BindingTask,
-            TaskKind::ProjectOutput,
+            "binding_task",
+            "read_binding",
+            "binding_task",
+            "store_binding",
+            "binding_task",
+            "read_binding",
+            "binding_task",
+            "project_output",
         ]
     );
     assert_eq!(
@@ -869,11 +859,7 @@ fn host_binding_handles_failure_undecidable_delayed_and_out_of_order_outcomes() 
     );
     assert_eq!(
         refused.tasks.kinds(),
-        vec![
-            TaskKind::BindingTask,
-            TaskKind::BindingTask,
-            TaskKind::ProjectOutput
-        ]
+        vec!["binding_task", "binding_task", "project_output"]
     );
     assert_eq!(
         outcome.released_resources,
@@ -902,10 +888,10 @@ fn host_binding_handles_failure_undecidable_delayed_and_out_of_order_outcomes() 
     assert_eq!(
         direct_validate.tasks.kinds(),
         vec![
-            TaskKind::BindingTask,
-            TaskKind::ValidateAddress,
-            TaskKind::BindingTask,
-            TaskKind::ProjectOutput,
+            "binding_task",
+            "validate_address",
+            "binding_task",
+            "project_output",
         ]
     );
     assert_eq!(
@@ -942,10 +928,10 @@ fn host_binding_handles_failure_undecidable_delayed_and_out_of_order_outcomes() 
     assert_eq!(
         direct_confirm.tasks.kinds(),
         vec![
-            TaskKind::BindingTask,
-            TaskKind::ConfirmRebind,
-            TaskKind::BindingTask,
-            TaskKind::ProjectOutput,
+            "binding_task",
+            "confirm_rebind",
+            "binding_task",
+            "project_output",
         ]
     );
     assert_eq!(
@@ -991,12 +977,12 @@ fn host_binding_handles_failure_undecidable_delayed_and_out_of_order_outcomes() 
     assert_eq!(
         delayed.tasks.kinds(),
         vec![
-            TaskKind::BindingTask,
-            TaskKind::StoreBinding,
-            TaskKind::BindingTask,
-            TaskKind::ReadBinding,
-            TaskKind::BindingTask,
-            TaskKind::ProjectOutput,
+            "binding_task",
+            "store_binding",
+            "binding_task",
+            "read_binding",
+            "binding_task",
+            "project_output",
         ]
     );
     assert_eq!(
@@ -1043,7 +1029,7 @@ fn host_output_failure_paths_release_resources_in_reverse_order() {
     );
     assert_eq!(
         projection_fail.tasks.kinds(),
-        vec![TaskKind::BindingTask, TaskKind::ProjectOutput]
+        vec!["binding_task", "project_output"]
     );
 
     // Output write failure releases in reverse without retrying projection.
@@ -1077,7 +1063,7 @@ fn host_output_failure_paths_release_resources_in_reverse_order() {
     );
     assert_eq!(
         write_fail.tasks.kinds(),
-        vec![TaskKind::BindingTask, TaskKind::ProjectOutput]
+        vec!["binding_task", "project_output"]
     );
 }
 
@@ -1185,26 +1171,26 @@ fn host_query_scripted_machine_drives_collect_tasks_and_keeps_order() {
     assert_eq!(
         h.tasks.kinds(),
         vec![
-            TaskKind::ReadBinding,
-            TaskKind::CreateQueryTarget,
-            TaskKind::QueryTask,
-            TaskKind::QueryTask,
-            TaskKind::CollectPortfolio,
-            TaskKind::QueryTask,
-            TaskKind::QueryTask,
-            TaskKind::CollectKlend,
-            TaskKind::QueryTask,
-            TaskKind::QueryTask,
-            TaskKind::ReconcilePositions,
-            TaskKind::QueryTask,
-            TaskKind::QueryTask,
-            TaskKind::CollectMetrics,
-            TaskKind::QueryTask,
-            TaskKind::QueryTask,
-            TaskKind::ReconcilePositions,
-            TaskKind::QueryTask,
-            TaskKind::QueryTask,
-            TaskKind::ProjectOutput,
+            "read_binding",
+            "create_query_target",
+            "query_task",
+            "query_task",
+            "collect_portfolio",
+            "query_task",
+            "query_task",
+            "collect_klend",
+            "query_task",
+            "query_task",
+            "reconcile_positions",
+            "query_task",
+            "query_task",
+            "collect_metrics",
+            "query_task",
+            "query_task",
+            "reconcile_positions",
+            "query_task",
+            "query_task",
+            "project_output",
         ]
     );
     assert_eq!(outcome.task_order, h.tasks.kinds());
@@ -1318,10 +1304,10 @@ fn host_query_handles_error_reports_cancel_intruders_and_direct_dispatch() {
     assert_eq!(
         report_only.tasks.kinds(),
         vec![
-            TaskKind::ReadBinding,
-            TaskKind::CreateQueryTarget,
-            TaskKind::QueryTask,
-            TaskKind::ProjectOutput,
+            "read_binding",
+            "create_query_target",
+            "query_task",
+            "project_output",
         ]
     );
     assert_eq!(report_only.tasks.query_inputs, vec!["Start"]);
@@ -1361,10 +1347,10 @@ fn host_query_handles_error_reports_cancel_intruders_and_direct_dispatch() {
     assert_eq!(
         cancelled.tasks.kinds(),
         vec![
-            TaskKind::ReadBinding,
-            TaskKind::CreateQueryTarget,
-            TaskKind::QueryTask,
-            TaskKind::QueryTask,
+            "read_binding",
+            "create_query_target",
+            "query_task",
+            "query_task",
         ]
     );
     assert_eq!(cancelled.tasks.query_inputs, vec!["Start", "Cancel"]);
@@ -1846,10 +1832,10 @@ fn host_query_resolves_wallet_through_the_closed_resolve_machine() {
     assert_eq!(
         h.tasks.kinds(),
         vec![
-            TaskKind::ReadBinding,
-            TaskKind::CreateQueryTarget,
-            TaskKind::QueryTask,
-            TaskKind::ProjectOutput,
+            "read_binding",
+            "create_query_target",
+            "query_task",
+            "project_output",
         ]
     );
     assert_eq!(h.tasks.read_scopes, vec![scope()]);

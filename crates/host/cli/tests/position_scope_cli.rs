@@ -16,9 +16,7 @@ mod position_cli;
 mod scope;
 
 use base64::Engine as _;
-use position_cli::{
-    CliTerminal, ProductionHostDependencies, run_production_with,
-};
+use position_cli::{CliTerminal, ProductionHostDependencies, run_production_with};
 use position_support::rpc::{
     configure_scope_reserve_data, fixture_plan_evidence, fixture_post_accounts,
     observed_position_fixture, scope_feed_account,
@@ -789,8 +787,10 @@ fn scope_only_and_non_target_scope_old_confirmation_execute_are_refused() {
     assert!(report.simulation().is_none());
     assert_eq!(root.snapshot_files().len(), files_before.len());
     assert!(
-        outcome.task_order.iter().any(|kind| *kind
-            == uniclaviger_component_task_contract::contracts::TaskKind::DecodeScopePrices),
+        outcome
+            .task_order
+            .iter()
+            .any(|kind| *kind == "decode_scope_prices"),
         "non-target Scope must still trigger Scope decode before refusing execute"
     );
     assert!(!rpc.methods().iter().any(|method| matches!(
@@ -1256,8 +1256,10 @@ fn t47_stale_farm_old_confirmation_execute_is_execution_disabled_for_target_and_
     assert_eq!(signer.stats().sign_calls, 0);
     assert!(signer.requests().is_empty());
     assert!(
-        outcome.task_order.iter().any(|kind| *kind
-            == uniclaviger_component_task_contract::contracts::TaskKind::DecodeScopePrices)
+        outcome
+            .task_order
+            .iter()
+            .any(|kind| *kind == "decode_scope_prices")
     );
     let document: Value = serde_json::from_str(&io.outputs[0].content).unwrap();
     assert_eq!(document["status"], "refused");
@@ -1334,8 +1336,10 @@ fn t47_stale_farm_old_confirmation_execute_is_execution_disabled_for_target_and_
         1
     );
     assert!(
-        outcome.task_order.iter().any(|kind| *kind
-            == uniclaviger_component_task_contract::contracts::TaskKind::DecodeScopePrices),
+        outcome
+            .task_order
+            .iter()
+            .any(|kind| *kind == "decode_scope_prices"),
         "non-target stale/Farm must trigger Scope decode before refusing execute"
     );
     assert_eq!(non_target_signer.stats().connections, 0);
