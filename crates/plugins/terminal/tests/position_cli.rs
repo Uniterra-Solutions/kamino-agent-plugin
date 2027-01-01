@@ -5,8 +5,8 @@ use uniclaviger_data::contracts::OutputMode;
 use uniclaviger_data::contracts::ProcessResult;
 use uniclaviger_data::position::{
     POSITION_POLICY_VERSION, PositionAction, PositionAmount, PositionError, PositionFieldReason,
-    PositionMode, PositionReport, PositionReportVariant, PositionRequest, PositionTaskResult,
-    PositionUnit, WithdrawAmount,
+    PositionMode, PositionReport, PositionRequest, PositionTaskResult, PositionUnit,
+    WithdrawAmount,
 };
 use uniclaviger_data::shapes::Network;
 use uniclaviger_data::write::{ConfirmationDigest, PolicyVersion};
@@ -1227,8 +1227,9 @@ fn parsed_request_projects_early_refusal_without_wallet_or_mint_and_exit_one() {
         ],
     )
     .unwrap();
-    assert_eq!(report.variant(), PositionReportVariant::EarlyRefusal);
     assert_eq!(report.command(), request.action().command());
+    assert!(report.wallet_opt().is_none());
+    assert!(report.mint_opt().is_none());
     assert_eq!(report.mode(), request.mode());
     assert_eq!(
         report.status(),

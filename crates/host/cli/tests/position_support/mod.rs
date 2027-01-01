@@ -67,6 +67,20 @@ pub const TOKEN_PROGRAM_BYTES: [u8; 32] = [
     95, 91, 55, 145, 58, 140, 245, 133, 126, 255, 0, 169,
 ];
 
+/// Test mirror of the CLI entry exit mapping: terminal owns the report exit
+/// code and Host turns only `HostStatus::Reported` into it.
+pub fn position_outcome_exit_code(outcome: &uniclaviger_host::PositionHostOutcome) -> u8 {
+    if outcome.status == HostStatus::Reported {
+        outcome
+            .report
+            .as_ref()
+            .map(uniclaviger_terminal::position_report_exit_code)
+            .unwrap_or(1)
+    } else {
+        1
+    }
+}
+
 /// Repository root derived from the crate manifest directory.
 pub fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

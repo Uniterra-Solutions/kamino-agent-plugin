@@ -15,17 +15,15 @@
 use serde_json::{Value, json};
 use uniclaviger_data::contracts::{OutputMode, ProcessResult, RenderedOutput};
 use uniclaviger_data::position::{
-    PositionAction, PositionAmount, PositionFeeBreakdown, PositionQuote, PositionReport,
-    PositionRisk, PositionRiskValues, PositionStatus, PositionTargetView, RiskRatioReason,
-    SimulationReceipt, WithdrawAmount,
+    PositionAction, PositionAmount, PositionCommand, PositionFeeBreakdown, PositionMode,
+    PositionQuote, PositionReport, PositionRisk, PositionRiskValues, PositionStatus,
+    PositionTargetView, RiskRatioReason, SimulationReceipt, WithdrawAmount,
 };
-use uniclaviger_data::shapes::{ExactDecimal, SafeError, SafeErrorCode, Timestamp};
+use uniclaviger_data::shapes::{ExactDecimal, SafeError, SafeErrorCode};
 use uniclaviger_data::write::{QuoteBounds, RentEstimate, SimulationOutcome};
 
 use crate::task::{advance_projection, output_projection_flow};
-
-const MILLIS_PER_SECOND: i64 = 1_000;
-const MILLIS_PER_DAY: i64 = 86_400_000;
+use crate::{contains_sensitive_material, format_timestamp, to_hex};
 
 /// Projection task for one sealed v2 position report.
 pub struct PositionReportProjectionTask;
@@ -72,50 +70,33 @@ pub fn position_report_exit_code(report: &PositionReport) -> u8 {
     }
 }
 
-fn to_hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push(DIGITS[(byte >> 4) as usize] as char);
-        out.push(DIGITS[(byte & 0x0f) as usize] as char);
+fn status_label(status: PositionStatus) -> &'static str {
+    match status {
+        PositionStatus::Simulated => "simulated",
+        PositionStatus::Confirmed => "confirmed",
+        PositionStatus::Refused => "refused",
+        PositionStatus::SimulationFailed => "simulation_failed",
+        PositionStatus::NeedsPreview => "needs_preview",
+        PositionStatus::Failed => "failed",
+        PositionStatus::Rejected => "rejected",
+        PositionStatus::Unknown => "unknown",
     }
-    out
 }
 
-fn format_timestamp(timestamp: Timestamp) -> String {
-    let millis = timestamp.as_millis();
-    let days = millis.div_euclid(MILLIS_PER_DAY);
-    let millis_of_day = millis.rem_euclid(MILLIS_PER_DAY);
-    let second_of_day = millis_of_day / MILLIS_PER_SECOND;
-    let millis_part = millis_of_day % MILLIS_PER_SECOND;
-    let hour = second_of_day / 3_600;
-    let minute = (second_of_day % 3_600) / 60;
-    let second = second_of_day % 60;
-    let (year, month, day) = civil_from_days(days);
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis_part:03}Z")
+fn command_label(command: PositionCommand) -> &'static str {
+    match command {
+        PositionCommand::DepositCollateral => "deposit-collateral",
+        PositionCommand::WithdrawCollateral => "withdraw-collateral",
+        PositionCommand::Repay => "repay",
+        PositionCommand::Borrow => "borrow",
+    }
 }
 
-fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
-    let shifted = days_since_epoch + 719_468;
-    let era = if shifted >= 0 {
-        shifted
-    } else {
-        shifted - 146_096
-    } / 146_097;
-    let day_of_era = (shifted - era * 146_097) as u64;
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let year = year_of_era as i64 + era * 400;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_prime = (5 * day_of_year + 2) / 153;
-    let day = (day_of_year - (153 * month_prime + 2) / 5 + 1) as u32;
-    let month = if month_prime < 10 {
-        month_prime + 3
-    } else {
-        month_prime - 9
-    } as u32;
-    let year = if month <= 2 { year + 1 } else { year };
-    (year, month, day)
+fn mode_label(mode: PositionMode) -> &'static str {
+    match mode {
+        PositionMode::Simulate => "simulate",
+        PositionMode::Execute(_) => "execute",
+    }
 }
 
 fn action_json(action: PositionAction) -> Value {
@@ -526,9 +507,9 @@ fn render_position_json(report: &PositionReport) -> Value {
     json!({
         "schemaVersion": report.schema_version().as_str(),
         "policyVersion": report.policy_version().0,
-        "command": report.command().as_str(),
-        "mode": report.mode().as_str(),
-        "status": report.status().as_str(),
+        "command": command_label(report.command()),
+        "mode": mode_label(report.mode()),
+        "status": status_label(report.status()),
         "submitted": report.submitted(),
         "signature": report.signature().map(|signature| signature.to_base58()),
         "network": report.network().as_str(),
@@ -574,9 +555,9 @@ fn render_position_text(report: &PositionReport) -> String {
         report.schema_version().as_str()
     ));
     push(format!("Policy version: {}", report.policy_version().0));
-    push(format!("Command: {}", report.command().as_str()));
-    push(format!("Mode: {}", report.mode().as_str()));
-    push(format!("Status: {}", report.status().as_str()));
+    push(format!("Command: {}", command_label(report.command())));
+    push(format!("Mode: {}", mode_label(report.mode())));
+    push(format!("Status: {}", status_label(report.status())));
     push(format!(
         "Submitted: {}",
         match report.submitted() {
@@ -772,50 +753,4 @@ fn render_position_text(report: &PositionReport) -> String {
         }
     }
     out
-}
-
-fn contains_sensitive_material(content: &str) -> bool {
-    let lowered = content.to_ascii_lowercase();
-    const FORBIDDEN: &[&str] = &[
-        "begin private",
-        "begin openssh",
-        "seed phrase",
-        "keychain",
-        "uniclaviger_signer_socket",
-        concat!("uniclaviger_", "rpc_url"),
-        "authorization:",
-        "authorization=",
-        "bearer ",
-        "api-key=",
-        "api_key=",
-        "apikey=",
-        "secret=",
-        "http://",
-        "https://",
-    ];
-    if FORBIDDEN.iter().any(|marker| lowered.contains(marker)) {
-        return true;
-    }
-    // These markers are assembled from bytes so this outward-facing source
-    // never contains the literal tokens scanned by the boundary audit.
-    const CREDENTIAL_MARKERS: &[&[u8]] = &[
-        &[b'p', b'a', b's', b's', b'p', b'h', b'r', b'a', b's', b'e'],
-        &[
-            b'p', b'r', b'i', b'v', b'a', b't', b'e', b' ', b'k', b'e', b'y',
-        ],
-        &[b's', b'e', b'c', b'r', b'e', b't', b'_', b'k', b'e', b'y'],
-        &[
-            b'p', b'r', b'i', b'v', b'a', b't', b'e', b'_', b'k', b'e', b'y',
-        ],
-    ];
-    if CREDENTIAL_MARKERS.iter().any(|marker| {
-        lowered
-            .as_bytes()
-            .windows(marker.len())
-            .any(|window| window == *marker)
-    }) {
-        return true;
-    }
-    // A raw signer socket path or key file path is never part of a safe report.
-    lowered.contains("/tmp/") && lowered.contains("socket")
 }

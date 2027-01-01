@@ -1326,7 +1326,8 @@ fn t26_early_refusal_projects_complete_report_with_null_identity_and_unique_reas
     // Positive early refusal without wallet/mint: every unknown field is null
     // or empty, each has exactly one missing reason, and both text/JSON agree.
     assert_eq!(early.status(), PositionStatus::Refused);
-    assert_eq!(early.variant(), PositionReportVariant::EarlyRefusal);
+    assert!(early.wallet_opt().is_none());
+    assert!(early.mint_opt().is_none());
     assert_eq!(position_report_exit_code(&early), 1);
     assert_eq!(early_value["schemaVersion"], "tx-output/v2");
     assert_eq!(early_value["command"], "repay");

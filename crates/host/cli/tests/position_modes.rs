@@ -34,7 +34,7 @@ use uniclaviger_host::{
 use uniclaviger_rpc::PositionReadEndpoint;
 use uniclaviger_terminal::{RootHelpTopic, RootParseOutcome, parse_root_argv};
 
-use position_cli::{CliTerminal, HostDependencies, hosted_exit_code, run_with, run_with_env};
+use position_cli::{CliTerminal, HostDependencies, run_with, run_with_env};
 use position_support::rpc::{scripted_observed_snapshot, scripted_post_accounts};
 use position_support::*;
 
@@ -358,7 +358,7 @@ fn simulate_and_simulate_only_are_identical_across_text_json_tty_pipe_and_missin
             );
             let report = outcome.report.as_ref().expect("simulate report");
             assert_eq!(report.status(), PositionStatus::Simulated);
-            assert_eq!(report.mode().as_str(), "simulate");
+            assert_eq!(report.mode(), PositionMode::Simulate);
             assert_eq!(report.submitted(), Some(false));
             assert!(report.signature().is_none());
             assert_eq!(nonce.calls, 1);
@@ -430,7 +430,7 @@ fn unauthorized_complete_execute_is_refused_with_zero_effects() {
         nonce.calls, 0,
         "refused execute must not issue a preview nonce"
     );
-    assert_eq!(hosted_exit_code(&outcome), 1);
+    assert_eq!(position_outcome_exit_code(&outcome), 1);
     // Policy refusal happens before any chain read, blockhash, fee, rent,
     // simulate, send or status call.
     assert!(rpc.methods().is_empty());

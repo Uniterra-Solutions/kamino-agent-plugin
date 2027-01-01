@@ -290,15 +290,6 @@ data! {
     }
 }
 
-impl PositionMode {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            PositionMode::Simulate => "simulate",
-            PositionMode::Execute(_) => "execute",
-        }
-    }
-}
-
 data! {
     /// CLI command name carried by the v2 report.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -312,23 +303,8 @@ data! {
 }
 
 impl PositionCommand {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            PositionCommand::DepositCollateral => "deposit-collateral",
-            PositionCommand::WithdrawCollateral => "withdraw-collateral",
-            PositionCommand::Repay => "repay",
-            PositionCommand::Borrow => "borrow",
-        }
-    }
-
     pub const fn for_action(action: PositionAction) -> Self {
         action.command()
-    }
-}
-
-impl fmt::Display for PositionCommand {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
     }
 }
 
@@ -4264,25 +4240,6 @@ data! {
     }
 }
 
-impl PositionStage {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            PositionStage::Parse => "parse",
-            PositionStage::Read => "read",
-            PositionStage::Resolve => "resolve",
-            PositionStage::Plan => "plan",
-            PositionStage::Compile => "compile",
-            PositionStage::Simulate => "simulate",
-            PositionStage::Preview => "preview",
-            PositionStage::Execute => "execute",
-            PositionStage::Sign => "sign",
-            PositionStage::Submit => "submit",
-            PositionStage::Confirm => "confirm",
-            PositionStage::Project => "project",
-        }
-    }
-}
-
 data! {
     /// Fixed position error code: a named wrapper for legacy write codes plus
     /// the position-specific codes.
@@ -4703,38 +4660,6 @@ data! {
     }
 }
 
-impl PositionStatus {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            PositionStatus::Simulated => "simulated",
-            PositionStatus::Confirmed => "confirmed",
-            PositionStatus::Refused => "refused",
-            PositionStatus::SimulationFailed => "simulation_failed",
-            PositionStatus::NeedsPreview => "needs_preview",
-            PositionStatus::Failed => "failed",
-            PositionStatus::Rejected => "rejected",
-            PositionStatus::Unknown => "unknown",
-        }
-    }
-}
-
-data! {
-    /// Checked report variant: a planned report carries the full plan identity,
-    /// while an early refusal may be sealed before wallet/mint/plan exist.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum PositionReportVariant {
-        Planned,
-        EarlyRefusal,
-    }
-}
-
-impl Default for PositionReportVariant {
-    fn default() -> Self {
-        PositionReportVariant::Planned
-    }
-}
-
 fn serialize_report_u64<S: Serializer>(value: &u64, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(&value.to_string())
 }
@@ -4794,7 +4719,7 @@ const EARLY_REFUSAL_REASON_FIELDS: &[&str] = &[
 ];
 
 data! {
-    /// Single source for both text and JSON v2 reports.
+    /// Sealed v2 report facts; terminal is the sole text/JSON projection owner.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase", try_from = "RawPositionReport")]
     pub struct PositionReport {
@@ -4829,8 +4754,6 @@ data! {
         error: Option<PositionError>,
         next_action: Option<String>,
         missing_reasons: Vec<PositionFieldReason>,
-        #[serde(skip)]
-        variant: PositionReportVariant,
     }
 }
 
@@ -5056,7 +4979,6 @@ impl PositionReport {
             error,
             next_action,
             missing_reasons,
-            variant: PositionReportVariant::Planned,
         })
     }
 
@@ -5208,7 +5130,6 @@ impl PositionReport {
             error: Some(error),
             next_action,
             missing_reasons,
-            variant: PositionReportVariant::EarlyRefusal,
         })
     }
 
@@ -5218,14 +5139,6 @@ impl PositionReport {
 
     pub fn policy_version(&self) -> PolicyVersion {
         self.policy_version
-    }
-
-    pub fn variant(&self) -> PositionReportVariant {
-        self.variant
-    }
-
-    pub fn has_plan(&self) -> bool {
-        self.variant == PositionReportVariant::Planned
     }
 
     pub fn command(&self) -> PositionCommand {
@@ -5252,30 +5165,12 @@ impl PositionReport {
         self.network
     }
 
-    pub fn wallet(&self) -> &WalletAddress {
-        self.wallet
-            .as_ref()
-            .expect("planned position report carries a wallet")
-    }
-
     pub fn wallet_opt(&self) -> Option<&WalletAddress> {
         self.wallet.as_ref()
     }
 
-    pub fn expected_signer(&self) -> &WalletAddress {
-        self.expected_signer
-            .as_ref()
-            .expect("planned position report carries an expected signer")
-    }
-
     pub fn expected_signer_opt(&self) -> Option<&WalletAddress> {
         self.expected_signer.as_ref()
-    }
-
-    pub fn market(&self) -> &AccountId {
-        self.market
-            .as_ref()
-            .expect("planned position report carries a market")
     }
 
     pub fn market_opt(&self) -> Option<&AccountId> {
@@ -5286,38 +5181,16 @@ impl PositionReport {
         self.obligation.as_ref()
     }
 
-    pub fn action(&self) -> PositionAction {
-        self.action
-            .expect("planned position report carries an action")
-    }
-
     pub fn action_opt(&self) -> Option<PositionAction> {
         self.action
-    }
-
-    pub fn reserve(&self) -> &AccountId {
-        self.reserve
-            .as_ref()
-            .expect("planned position report carries a reserve")
     }
 
     pub fn reserve_opt(&self) -> Option<&AccountId> {
         self.reserve.as_ref()
     }
 
-    pub fn mint(&self) -> &MintId {
-        self.mint
-            .as_ref()
-            .expect("planned position report carries a mint")
-    }
-
     pub fn mint_opt(&self) -> Option<&MintId> {
         self.mint.as_ref()
-    }
-
-    pub fn amount(&self) -> PositionAmount {
-        self.amount
-            .expect("planned position report carries an amount")
     }
 
     pub fn amount_opt(&self) -> Option<PositionAmount> {
