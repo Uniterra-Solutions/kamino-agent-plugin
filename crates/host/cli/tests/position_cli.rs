@@ -47,7 +47,7 @@ use uniclaviger_rpc::PositionReadEndpoint;
 use uniclaviger_terminal::parse_position_argv;
 
 use position_cli::{
-    CliTerminal, HostDependencies, KlendPlannerAdapter, hosted_exit_code, run_with, run_with_env,
+    CliTerminal, HostDependencies, KlendPlannerAdapter, run_with, run_with_env,
 };
 use position_support::rpc::{
     fixture_plan_evidence, fixture_post_accounts, observed_position_fixture,
@@ -366,7 +366,7 @@ fn assert_single_delivery(run: &CliCapture, expected_exit: u8) {
     assert_eq!(run.io.outputs.len(), 1, "exactly one stdout document");
     run.io.assert_no_prompts();
     assert_eq!(
-        hosted_exit_code(&run.outcome),
+        position_outcome_exit_code(&run.outcome),
         expected_exit,
         "outcome status={:?} report status={:?} error={:?} errors={:?} task_order={:?}",
         run.outcome.status,
@@ -834,7 +834,7 @@ fn store_and_output_write_failures_preserve_sealed_evidence_and_safe_diagnostic(
     assert!(io.outputs.is_empty(), "no partial stdout document");
     assert_eq!(io.diagnostics.len(), 1);
     assert!(io.diagnostics[0].contains("could not be written"));
-    assert_eq!(hosted_exit_code(&outcome), 1);
+    assert_eq!(position_outcome_exit_code(&outcome), 1);
 }
 
 #[test]
@@ -1100,7 +1100,7 @@ fn recorded_mainnet_four_commands_replay_named_refusal_zero_effects_and_exact_ou
             assert!(run.outcome.output_written);
             assert_eq!(run.io.outputs.len(), 1, "exactly one stdout report");
             run.io.assert_no_prompts();
-            assert_eq!(hosted_exit_code(&run.outcome), 1, "{}", case.id);
+            assert_eq!(position_outcome_exit_code(&run.outcome), 1, "{}", case.id);
             assert_eq!(
                 run.outcome.acquired_resources.len(),
                 run.outcome.released_resources.len(),
@@ -1235,7 +1235,7 @@ fn recorded_mainnet_local_counterexamples_missing_field_bad_slot_wrong_bytes_and
             assert!(run.outcome.output_written, "{label}");
             assert_eq!(run.io.outputs.len(), 1, "{label}: exactly one report");
             run.io.assert_no_prompts();
-            assert_eq!(hosted_exit_code(&run.outcome), 1, "{label}");
+            assert_eq!(position_outcome_exit_code(&run.outcome), 1, "{label}");
             let report = run.outcome.report.as_ref().expect("counterexample report");
             assert_eq!(report.status(), PositionStatus::Refused, "{label}");
             assert_eq!(
@@ -1303,7 +1303,7 @@ fn recorded_mainnet_local_counterexamples_missing_field_bad_slot_wrong_bytes_and
     let root = TempRoot::new("t28-counter-bytes");
     let run = run_recorded_case(&root, &case, wrong_bytes, false);
     assert_eq!(run.outcome.status, HostStatus::Reported);
-    assert_eq!(hosted_exit_code(&run.outcome), 1);
+    assert_eq!(position_outcome_exit_code(&run.outcome), 1);
     let report = run.outcome.report.as_ref().expect("wrong bytes report");
     assert_eq!(report.status(), PositionStatus::Refused);
     assert_eq!(

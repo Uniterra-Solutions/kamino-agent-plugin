@@ -46,9 +46,7 @@ mod position_cli;
 #[path = "../src/bridge_cli.rs"]
 mod bridge_cli;
 
-use position_cli::{
-    CliTerminal, ProductionHostDependencies, hosted_exit_code, run_production_with,
-};
+use position_cli::{CliTerminal, ProductionHostDependencies, run_production_with};
 
 const DEFAULT_SMOKE_WALLET: &str = "Cv4Yf4u7ZnrRRYhCWmKSrVypvnGA3XkF5qdpKg19zo9r";
 
@@ -631,7 +629,15 @@ fn mainnet_collateral_simulation_smoke_builds_unsigned_tx_without_signing() {
                 );
             }
             CliTerminal::Hosted(outcome) => {
-                let exit_code = hosted_exit_code(&outcome);
+                let exit_code = if outcome.status == HostStatus::Reported {
+                    outcome
+                        .report
+                        .as_ref()
+                        .map(uniclaviger_terminal::position_report_exit_code)
+                        .unwrap_or(1)
+                } else {
+                    1
+                };
                 observed_exit_code = i64::from(exit_code);
                 match (outcome.status, outcome.report.as_ref()) {
                     (HostStatus::Reported, Some(report)) => match report.status() {

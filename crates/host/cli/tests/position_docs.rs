@@ -485,6 +485,25 @@ fn documented_approval_privacy_socket_ttl_and_signature_lookup_match_actual_cont
     assert!(terminal_lib.contains("fn resolve_signer_socket"));
     assert!(terminal_position.contains("--signer-socket"));
     assert!(terminal_position.contains("env_signer_socket"));
+    // I31a: terminal owns the single tx-output/v2 projection; Host has no
+    // duplicate exit-code mapping and data carries no report judgement/mapping.
+    let position_data = read_repo("crates/data/shared/src/position.rs");
+    let position_output = read_repo("crates/plugins/terminal/src/position_output.rs");
+    assert!(!cli_source.contains("hosted_exit_code"));
+    assert!(cli_source.contains("position_report_exit_code"));
+    assert!(cli_source.contains(".map(position_report_exit_code)"));
+    assert!(!position_data.contains("PositionReportVariant"));
+    assert!(!position_data.contains("pub fn variant("));
+    assert!(!position_data.contains("pub fn has_plan("));
+    assert!(!position_data.contains("planned position report carries"));
+    assert!(!position_data.contains("pub fn as_str("));
+    assert!(!position_data.contains("fn render_position_"));
+    assert!(position_output.contains("fn render_position_json("));
+    assert!(position_output.contains("fn render_position_text("));
+    assert!(position_output.contains("pub fn position_report_exit_code("));
+    assert!(position_output.contains("fn status_label("));
+    assert!(position_output.contains("fn command_label("));
+    assert!(position_output.contains("fn mode_label("));
     assert!(
         !std::path::Path::new(&format!(
             "{}/crates/host/cli/src/signer_socket.rs",
@@ -866,14 +885,14 @@ fn schema_fixture_migration_and_exit_codes_match_documented_truth_table() {
         assert_eq!(
             report.status(),
             status,
-            "report status must remain {}",
-            status.as_str()
+            "report status must remain {:?}",
+            status
         );
         assert_eq!(
             position_report_exit_code(&report),
             expected_exit,
-            "documented exit code mismatch for {}",
-            status.as_str()
+            "documented exit code mismatch for {:?}",
+            status
         );
     }
     // Syntax/help input boundary exit codes.
@@ -1528,7 +1547,7 @@ fn t47_stale_farm_docs_and_fixture_manifest_are_explicit() {
         "mainnet simulation smoke checks:",
         "checks_passed=",
         "preview_files=",
-        "hosted_exit_code",
+        "position_report_exit_code",
         "report.signature().is_none()",
         "report.confirmation_digest().is_none()",
         "report.expires_at().is_none()",

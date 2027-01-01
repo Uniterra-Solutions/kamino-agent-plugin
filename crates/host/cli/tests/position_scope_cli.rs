@@ -17,7 +17,7 @@ mod scope;
 
 use base64::Engine as _;
 use position_cli::{
-    CliTerminal, ProductionHostDependencies, hosted_exit_code, run_production_with,
+    CliTerminal, ProductionHostDependencies, run_production_with,
 };
 use position_support::rpc::{
     configure_scope_reserve_data, fixture_plan_evidence, fixture_post_accounts,
@@ -359,7 +359,7 @@ fn synthetic_four_action_scope_scripts_replay_default_and_simulate_only() {
                 case.id,
                 outcome.errors
             );
-            assert_eq!(hosted_exit_code(&outcome), 0, "{}", case.id);
+            assert_eq!(position_outcome_exit_code(&outcome), 0, "{}", case.id);
             assert!(outcome.output_written);
             assert_eq!(io.outputs.len(), 1, "{} exactly one report", case.id);
             io.assert_no_prompts();
@@ -555,7 +555,7 @@ fn early_refusal_simulation_failure_and_syntax_error_exit_codes() {
     let argv = base_argv("deposit", REPLAY_ENDPOINT);
     let (outcome, io) = run_replay(&root, &replay, &argv, None);
     assert_eq!(outcome.status, HostStatus::Reported);
-    assert_eq!(hosted_exit_code(&outcome), 1);
+    assert_eq!(position_outcome_exit_code(&outcome), 1);
     assert_eq!(io.outputs.len(), 1);
     let report = outcome.report.as_ref().expect("early refusal report");
     assert_eq!(report.status(), PositionStatus::Refused);
@@ -603,7 +603,7 @@ fn early_refusal_simulation_failure_and_syntax_error_exit_codes() {
     let replay = ReplayHandle::new(REPLAY_ENDPOINT, exchanges);
     let (outcome, io) = run_replay(&root, &replay, &argv, None);
     assert_eq!(outcome.status, HostStatus::Reported);
-    assert_eq!(hosted_exit_code(&outcome), 1);
+    assert_eq!(position_outcome_exit_code(&outcome), 1);
     assert_eq!(io.outputs.len(), 1);
     let report = outcome.report.as_ref().expect("simulation failed report");
     assert_eq!(report.status(), PositionStatus::SimulationFailed);
@@ -698,7 +698,7 @@ fn scope_only_and_non_target_scope_old_confirmation_execute_are_refused() {
     argv.push(signer.socket_path().as_str().to_string());
     let (outcome, io) = run_replay(&root, &replay, &argv, Some(signer.socket_path().as_str()));
     assert_eq!(outcome.status, HostStatus::Reported, "{:?}", outcome.errors);
-    assert_eq!(hosted_exit_code(&outcome), 1);
+    assert_eq!(position_outcome_exit_code(&outcome), 1);
     assert_eq!(io.outputs.len(), 1);
     let report = outcome.report.as_ref().expect("Scope execute refusal");
     assert_eq!(report.status(), PositionStatus::Refused);
@@ -776,7 +776,7 @@ fn scope_only_and_non_target_scope_old_confirmation_execute_are_refused() {
     argv.push(signer.socket_path().as_str().to_string());
     let (outcome, io) = run_scripted(&root, &rpc, &argv, Some(signer.socket_path().as_str()));
     assert_eq!(outcome.status, HostStatus::Reported, "{:?}", outcome.errors);
-    assert_eq!(hosted_exit_code(&outcome), 1);
+    assert_eq!(position_outcome_exit_code(&outcome), 1);
     assert_eq!(io.outputs.len(), 1);
     let report = outcome.report.as_ref().expect("non-target Scope refusal");
     assert_eq!(report.status(), PositionStatus::Refused);
@@ -866,7 +866,7 @@ fn t47_stale_farm_four_action_replay_default_and_simulate_only() {
                 "{id}: {:?}",
                 outcome.errors
             );
-            assert_eq!(hosted_exit_code(&outcome), 0, "{id}");
+            assert_eq!(position_outcome_exit_code(&outcome), 0, "{id}");
             assert_eq!(io.outputs.len(), 1, "{id}");
             io.assert_no_prompts();
             let report = outcome.report.as_ref().expect("farm simulated report");
@@ -1052,7 +1052,7 @@ fn t47_stale_farm_refusal_matrix_early_failed_and_syntax() {
         Some(signer.socket_path().as_str()),
     );
     assert_eq!(outcome.status, HostStatus::Reported);
-    assert_eq!(hosted_exit_code(&outcome), 1);
+    assert_eq!(position_outcome_exit_code(&outcome), 1);
     assert_eq!(io.outputs.len(), 1);
     let report = outcome.report.as_ref().expect("early refused report");
     assert_eq!(report.status(), PositionStatus::Refused);
@@ -1115,7 +1115,7 @@ fn t47_stale_farm_refusal_matrix_early_failed_and_syntax() {
         Some(failed_signer.socket_path().as_str()),
     );
     assert_eq!(outcome.status, HostStatus::Reported);
-    assert_eq!(hosted_exit_code(&outcome), 1);
+    assert_eq!(position_outcome_exit_code(&outcome), 1);
     assert_eq!(io.outputs.len(), 1);
     let report = outcome.report.as_ref().expect("failed simulation report");
     assert_eq!(report.status(), PositionStatus::SimulationFailed);
@@ -1225,7 +1225,7 @@ fn t47_stale_farm_old_confirmation_execute_is_execution_disabled_for_target_and_
         Some(signer.socket_path().as_str()),
     );
     assert_eq!(outcome.status, HostStatus::Reported, "{:?}", outcome.errors);
-    assert_eq!(hosted_exit_code(&outcome), 1);
+    assert_eq!(position_outcome_exit_code(&outcome), 1);
     assert_eq!(io.outputs.len(), 1);
     let report = outcome.report.as_ref().expect("farm execute refusal");
     assert_eq!(report.status(), PositionStatus::Refused);
@@ -1305,7 +1305,7 @@ fn t47_stale_farm_old_confirmation_execute_is_execution_disabled_for_target_and_
         Some(non_target_signer.socket_path().as_str()),
     );
     assert_eq!(outcome.status, HostStatus::Reported, "{:?}", outcome.errors);
-    assert_eq!(hosted_exit_code(&outcome), 1);
+    assert_eq!(position_outcome_exit_code(&outcome), 1);
     assert_eq!(io.outputs.len(), 1);
     let report = outcome.report.as_ref().expect("non-target farm refusal");
     assert_eq!(report.status(), PositionStatus::Refused);
@@ -1402,7 +1402,7 @@ fn btu_twap_disabled_scope_withdraw_simulate_only_replay_and_all_liquidity_refus
         argv.push(signer.socket_path().as_str().to_string());
         let (outcome, io) = run_replay(&root, &replay, &argv, Some(signer.socket_path().as_str()));
         assert_eq!(outcome.status, HostStatus::Reported, "{:?}", outcome.errors);
-        assert_eq!(hosted_exit_code(&outcome), 0);
+        assert_eq!(position_outcome_exit_code(&outcome), 0);
         assert_eq!(io.outputs.len(), 1);
         io.assert_no_prompts();
         let report = outcome.report.as_ref().expect("Btu simulated report");
@@ -1585,7 +1585,7 @@ fn btu_twap_disabled_scope_withdraw_simulate_only_replay_and_all_liquidity_refus
         Some(signer.socket_path().as_str()),
     );
     assert_eq!(outcome.status, HostStatus::Reported, "{:?}", outcome.errors);
-    assert_eq!(hosted_exit_code(&outcome), 1);
+    assert_eq!(position_outcome_exit_code(&outcome), 1);
     assert_eq!(io.outputs.len(), 1);
     let report = outcome.report.as_ref().expect("Btu --all refusal report");
     assert_eq!(report.status(), PositionStatus::Refused);
@@ -1641,7 +1641,7 @@ fn btu_verified_market_execute_replans_resimulates_and_stops_at_signer_identity(
         "{:?}",
         preview_outcome.errors
     );
-    assert_eq!(hosted_exit_code(&preview_outcome), 0);
+    assert_eq!(position_outcome_exit_code(&preview_outcome), 0);
     assert_eq!(preview_io.outputs.len(), 1);
     let preview_report = preview_outcome.report.as_ref().expect("BTU preview report");
     assert_eq!(preview_report.status(), PositionStatus::Simulated);
@@ -1673,7 +1673,7 @@ fn btu_verified_market_execute_replans_resimulates_and_stops_at_signer_identity(
         Some(signer.socket_path().as_str()),
     );
     assert_eq!(outcome.status, HostStatus::Reported, "{:?}", outcome.errors);
-    assert_eq!(hosted_exit_code(&outcome), 1);
+    assert_eq!(position_outcome_exit_code(&outcome), 1);
     assert_eq!(io.outputs.len(), 1);
     let report = outcome.report.as_ref().expect("BTU execute report");
     assert_eq!(report.status(), PositionStatus::Rejected);

@@ -246,17 +246,6 @@ pub(super) fn run_production_with(
     }
 }
 
-pub(super) fn hosted_exit_code(outcome: &PositionHostOutcome) -> u8 {
-    match outcome.status {
-        HostStatus::Reported => outcome
-            .report
-            .as_ref()
-            .map(position_report_exit_code)
-            .unwrap_or(1),
-        _ => 1,
-    }
-}
-
 /// Host planner port backed by the single public K `PositionPlannerTask`
 /// handle. The K plugin owns the T23 observed reader/planner registry and the
 /// T24 simulation evidence build/validate; this adapter only forwards typed
@@ -616,6 +605,16 @@ pub(super) fn run_from_env(argv: &[String]) -> ExitCode {
             }
             ExitCode::from(code)
         }
-        CliTerminal::Hosted(outcome) => ExitCode::from(hosted_exit_code(&outcome)),
+        CliTerminal::Hosted(outcome) => {
+            let exit_code = match outcome.status {
+                HostStatus::Reported => outcome
+                    .report
+                    .as_ref()
+                    .map(position_report_exit_code)
+                    .unwrap_or(1),
+                _ => 1,
+            };
+            ExitCode::from(exit_code)
+        }
     }
 }

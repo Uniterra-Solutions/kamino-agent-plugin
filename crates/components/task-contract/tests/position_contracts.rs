@@ -1181,8 +1181,6 @@ fn t21_schema_allows_early_refusal_nulls_with_reasons_only_and_requires_planned_
     );
 
     let early = early_refusal_report();
-    assert_eq!(early.variant(), PositionReportVariant::EarlyRefusal);
-    assert!(!early.has_plan());
     assert!(early.wallet_opt().is_none());
     assert!(early.mint_opt().is_none());
     assert_eq!(early.status(), PositionStatus::Refused);

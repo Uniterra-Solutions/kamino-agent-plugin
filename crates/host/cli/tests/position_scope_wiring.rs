@@ -17,8 +17,7 @@ use std::rc::Rc;
 
 use base64::Engine as _;
 use position_cli::{
-    CliTerminal, KlendPlannerAdapter, ProductionHostDependencies, hosted_exit_code,
-    run_production_with,
+    CliTerminal, KlendPlannerAdapter, ProductionHostDependencies, run_production_with,
 };
 use position_support::rpc::{
     FixtureKlendSource, convert_lookup_to_scope, fixture_post_accounts, observed_position_fixture,
@@ -2052,7 +2051,7 @@ fn production_cli_entry_scope_default_and_simulate_only_exit_zero_without_previe
             } => panic!("expected hosted outcome, got exit {code} stdout={stdout} stderr={stderr}"),
         };
         assert_eq!(outcome.status, HostStatus::Reported, "{:?}", outcome.errors);
-        assert_eq!(hosted_exit_code(&outcome), 0);
+        assert_eq!(position_outcome_exit_code(&outcome), 0);
         assert_eq!(io.outputs.len(), 1);
         io.assert_no_prompts();
         let report = outcome.report.as_ref().expect("scope cli report");

@@ -65,7 +65,7 @@ use uniclaviger_store::{LoadPositionPreviewTask, LocalStore, StoreTaskOutcome};
 use uniclaviger_tx_submit::SendOutcome;
 
 use position_cli::{
-    CliTerminal, ProductionHostDependencies, hosted_exit_code, run_production_with,
+    CliTerminal, ProductionHostDependencies, run_production_with,
 };
 use position_support::rpc::{
     fixture_plan_evidence, fixture_post_accounts, observed_position_fixture,
@@ -1617,7 +1617,7 @@ fn production_cli_simulate_default_and_simulate_only_never_contact_signer_or_sen
         assert_eq!(report.status(), PositionStatus::Simulated);
         assert_eq!(report.submitted(), Some(false));
         assert!(report.signature().is_none());
-        assert_eq!(hosted_exit_code(&outcome), 0);
+        assert_eq!(position_outcome_exit_code(&outcome), 0);
         signer.assert_zero_contact();
         assert_no_send_or_status(&rpc);
         rpc.assert_single_endpoint(ENDPOINT);
@@ -1695,7 +1695,7 @@ fn production_cli_execute_full_flow_uses_same_endpoint_store_and_env_signer() {
     assert_eq!(report.error(), None);
     assert_eq!(report.confirmation_digest(), Some(digest));
     let signature = report.signature().expect("confirmed signature");
-    assert_eq!(hosted_exit_code(&outcome), 0);
+    assert_eq!(position_outcome_exit_code(&outcome), 0);
     rpc.assert_single_endpoint(ENDPOINT);
     let methods = rpc.methods();
     let simulate_count = methods
@@ -1830,7 +1830,7 @@ fn production_cli_execute_missing_socket_and_missing_socket_file_refuse_with_zer
                 code: uniclaviger_data::write::WriteErrorCode::SignerUnavailable
             })
         );
-        assert_eq!(hosted_exit_code(&outcome), 1);
+        assert_eq!(position_outcome_exit_code(&outcome), 1);
         assert_eq!(
             io.outputs.len(),
             1,

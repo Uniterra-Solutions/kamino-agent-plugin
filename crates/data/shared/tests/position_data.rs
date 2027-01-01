@@ -517,7 +517,6 @@ fn every_position_shape_is_declared_with_private_invariants() {
     assert_valid_shape::<PositionFieldReason>();
     assert_valid_shape::<PositionExecution>();
     assert_valid_shape::<PositionStatus>();
-    assert_valid_shape::<PositionReportVariant>();
     assert_valid_shape::<PositionReport>();
     assert_valid_shape::<PositionPlanUsage>();
     assert_valid_shape::<PositionReadInput>();
@@ -704,7 +703,6 @@ fn request_modes_versions_and_digest_case_are_frozen() {
         execute
     );
     assert!(matches!(execute.mode(), PositionMode::Execute(digest) if digest == digest_lower));
-    assert_eq!(execute.mode().as_str(), "execute");
 
     assert!(
         PositionRequest::new(
@@ -1856,7 +1854,10 @@ fn errors_have_fixed_code_stage_retry_and_roundtrip() {
     assert!(!PositionError::ExecutionDisabled.retryable());
     assert!(serde_json::from_str::<PositionError>("\"ExecutionDisabled\"").is_ok());
     assert!(serde_json::from_str::<PositionError>("\"UnknownCode\"").is_err());
-    assert_eq!(PositionStage::as_str(PositionStage::Simulate), "simulate");
+    assert_eq!(
+        serde_json::to_string(&PositionStage::Simulate).unwrap(),
+        "\"simulate\""
+    );
 }
 
 #[test]
@@ -1868,8 +1869,11 @@ fn report_freezes_status_submission_units_versions_and_json_shape() {
     );
     assert_eq!(simulated.command(), PositionCommand::DepositCollateral);
     assert_eq!(simulated.network(), Network::MainnetBeta);
-    assert_eq!(simulated.amount().unit(), PositionUnit::LiquidityBaseUnits);
-    assert_eq!(simulated.amount().base_units(), Some(100));
+    assert_eq!(
+        simulated.amount_opt().unwrap().unit(),
+        PositionUnit::LiquidityBaseUnits
+    );
+    assert_eq!(simulated.amount_opt().unwrap().base_units(), Some(100));
     let json = serde_json::to_string(&simulated).unwrap();
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(value["schemaVersion"], "tx-output/v2");
@@ -2240,15 +2244,21 @@ fn report_freezes_status_submission_units_versions_and_json_shape() {
 #[test]
 fn command_and_unit_strings_are_stable_for_report_projection() {
     assert_eq!(
-        PositionCommand::DepositCollateral.as_str(),
-        "deposit-collateral"
+        serde_json::to_string(&PositionCommand::DepositCollateral).unwrap(),
+        "\"deposit-collateral\""
     );
     assert_eq!(
-        PositionCommand::WithdrawCollateral.as_str(),
-        "withdraw-collateral"
+        serde_json::to_string(&PositionCommand::WithdrawCollateral).unwrap(),
+        "\"withdraw-collateral\""
     );
-    assert_eq!(PositionCommand::Repay.as_str(), "repay");
-    assert_eq!(PositionCommand::Borrow.as_str(), "borrow");
+    assert_eq!(
+        serde_json::to_string(&PositionCommand::Repay).unwrap(),
+        "\"repay\""
+    );
+    assert_eq!(
+        serde_json::to_string(&PositionCommand::Borrow).unwrap(),
+        "\"borrow\""
+    );
     assert_eq!(
         PositionCommand::for_action(PositionAction::borrow(1).unwrap()),
         PositionCommand::Borrow
@@ -2300,7 +2310,6 @@ fn t21_scan_evidence_demand_and_batch_preserve_real_s_f_b_and_reject_incomplete_
     assert_valid_shape::<ObservedBatch>();
     assert_valid_shape::<PositionFailure>();
     assert_valid_shape::<PositionTaskResult<u64>>();
-    assert_valid_shape::<PositionReportVariant>();
 
     let s = Slot(T21_SCAN_SLOT);
     let f = Slot(T21_FLOOR_SLOT);
@@ -3068,8 +3077,6 @@ fn t21_validate_schema(
 #[test]
 fn t21_early_refusal_report_requires_reasons_and_success_cannot_drop_plan_fields() {
     let early = t21_early_refusal_report();
-    assert_eq!(early.variant(), PositionReportVariant::EarlyRefusal);
-    assert!(!early.has_plan());
     assert_eq!(early.status(), PositionStatus::Refused);
     assert_eq!(early.submitted(), Some(false));
     assert!(early.wallet_opt().is_none());

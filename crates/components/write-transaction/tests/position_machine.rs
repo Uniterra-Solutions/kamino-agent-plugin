@@ -1731,7 +1731,6 @@ fn unauthorized_execute_is_refused_with_zero_signer_or_send() {
     assert_eq!(report.submitted(), Some(false));
     assert_eq!(report.signature(), None);
     assert_eq!(report.mint_opt(), None);
-    assert_eq!(report.variant(), PositionReportVariant::EarlyRefusal);
     assert_eq!(report.confirmation_digest(), None);
     assert_eq!(report.expires_at(), None);
     // Any further effect call is rejected as a contract violation and cannot
@@ -2419,8 +2418,7 @@ fn parsed_request_without_wallet_enters_task_and_seals_early_refusal() {
         PositionTaskStep::Terminal(report) => report,
         other => panic!("missing wallet must seal a terminal, got {other:?}"),
     };
-    assert_eq!(report.variant(), PositionReportVariant::EarlyRefusal);
-    assert!(!report.has_plan());
+    assert!(report.mint_opt().is_none());
     assert_eq!(report.status(), PositionStatus::Refused);
     assert_eq!(
         report.error(),
@@ -2493,7 +2491,6 @@ fn parsed_request_without_wallet_enters_task_and_seals_early_refusal() {
                 report.error(),
                 Some(PositionError::UnsupportedConfiguration)
             );
-            assert_eq!(report.variant(), PositionReportVariant::EarlyRefusal);
             assert!(report.mint_opt().is_none());
         }
         other => panic!("unexpected {other:?}"),
@@ -2517,7 +2514,6 @@ fn typed_effect_failures_converge_to_one_terminal_without_later_effects() {
         PositionTaskStep::Terminal(report) => {
             assert_eq!(report.status(), PositionStatus::Refused);
             assert_eq!(report.error(), Some(PositionError::SnapshotIncomplete));
-            assert_eq!(report.variant(), PositionReportVariant::EarlyRefusal);
             assert!(report.mint_opt().is_none());
         }
         other => panic!("unexpected {other:?}"),
@@ -2537,7 +2533,7 @@ fn typed_effect_failures_converge_to_one_terminal_without_later_effects() {
         PositionTaskStep::Terminal(report) => {
             assert_eq!(report.status(), PositionStatus::Refused);
             assert_eq!(report.error(), Some(PositionError::NoDebt));
-            assert_eq!(report.variant(), PositionReportVariant::EarlyRefusal);
+            assert!(report.mint_opt().is_none());
             assert_eq!(report.submitted(), Some(false));
         }
         other => panic!("unexpected {other:?}"),
@@ -2683,7 +2679,6 @@ fn typed_effect_failures_converge_to_one_terminal_without_later_effects() {
         PositionTaskStep::Terminal(report) => {
             assert_eq!(report.status(), PositionStatus::Refused);
             assert_eq!(report.error(), Some(PositionError::SnapshotIncomplete));
-            assert_eq!(report.variant(), PositionReportVariant::EarlyRefusal);
             assert!(report.mint_opt().is_none());
         }
         other => panic!("unexpected {other:?}"),
@@ -2803,7 +2798,7 @@ fn corrupted_preview_without_mint_seals_unique_early_terminal() {
         PositionTaskStep::Terminal(report) => report,
         other => panic!("expected terminal for mint-less damaged preview, got {other:?}"),
     };
-    assert_eq!(report.variant(), PositionReportVariant::EarlyRefusal);
+    assert!(report.mint_opt().is_none());
     assert_eq!(report.status(), PositionStatus::Refused);
     assert_eq!(report.error(), Some(PositionError::PreviewUnavailable));
     assert_eq!(report.submitted(), Some(false));
@@ -2830,7 +2825,6 @@ fn corrupted_preview_without_mint_seals_unique_early_terminal() {
         .unwrap()
     {
         PositionTaskStep::Terminal(report) => {
-            assert_eq!(report.variant(), PositionReportVariant::EarlyRefusal);
             assert_eq!(report.error(), Some(PositionError::PreviewUnavailable));
             assert_eq!(report.submitted(), Some(false));
             assert!(report.mint_opt().is_none());
