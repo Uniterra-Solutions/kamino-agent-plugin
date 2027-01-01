@@ -177,10 +177,6 @@ pub(super) fn run_with(argv: &[String], deps: HostDependencies<'_>) -> BridgeCli
     run_with_env(argv, None, None, None, deps)
 }
 
-pub(super) fn hosted_exit_code(outcome: &BridgeHostOutcome) -> u8 {
-    outcome.exit_code
-}
-
 struct ProductionSleeper;
 
 impl HostSleeper for ProductionSleeper {
@@ -381,7 +377,7 @@ pub(super) fn run_from_env(argv: &[String]) -> ExitCode {
         }
         BridgeCliTerminal::Hosted(outcome) => {
             print!("{}", outcome.rendered.content);
-            ExitCode::from(hosted_exit_code(&outcome))
+            ExitCode::from(outcome.exit_code)
         }
     }
 }

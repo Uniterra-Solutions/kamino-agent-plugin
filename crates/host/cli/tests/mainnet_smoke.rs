@@ -1044,18 +1044,38 @@ fn mainnet_solana_bridge_burn_simulation_smoke_is_read_only() {
         }
         bridge_cli::BridgeCliTerminal::Hosted(outcome) => {
             let report = &outcome.report;
+            let step_result = serde_json::to_value(report.step_result())
+                .unwrap()
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let transfer_status = serde_json::to_value(report.transfer_status())
+                .unwrap()
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let submitted = serde_json::to_value(report.submitted())
+                .unwrap()
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let diagnostics_category = report.diagnostics().map(|diagnostic| {
+                serde_json::to_value(diagnostic.category())
+                    .unwrap()
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string()
+            });
             println!(
                 "mainnet Solana bridge burn simulation smoke observation: exit={} stepResult={} transferStatus={} submitted={} transferId={:?} confirmationDigest={} messageId={} diagnosticsCategory={:?} error={:?} rpc_methods={called:?} signer_contacts=0 send_calls=0 status_calls=0",
                 outcome.exit_code,
-                report.step_result().as_str(),
-                report.transfer_status().as_str(),
-                report.submitted().as_str(),
+                step_result,
+                transfer_status,
+                submitted,
                 report.transfer_id().map(|id| id.as_str()),
                 report.confirmation_digest().is_some(),
                 report.message_id().is_some(),
-                report
-                    .diagnostics()
-                    .map(|diagnostic| diagnostic.category().as_str()),
+                diagnostics_category,
                 report.error().map(|error| error.code().as_str()),
             );
             assert_eq!(

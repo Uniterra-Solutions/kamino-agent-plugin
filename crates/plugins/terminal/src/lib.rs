@@ -355,6 +355,104 @@ fn contains_sensitive_material(content: &str) -> bool {
     lowered.contains("/tmp/") && lowered.contains("socket")
 }
 
+fn contains_sensitive_bridge_material(content: &str) -> bool {
+    let lowered = content.to_ascii_lowercase();
+    const FORBIDDEN: &[&str] = &[
+        "begin private",
+        "begin openssh",
+        "begin rsa",
+        "begin ec",
+        "seed phrase",
+        "mnemonic",
+        "keychain",
+        concat!("uniclaviger_", "signer_socket"),
+        concat!("uniclaviger_", "rpc_url"),
+        "authorization:",
+        "authorization=",
+        "bearer ",
+        "api-key=",
+        "api_key=",
+        "apikey=",
+        "secret=",
+        "://",
+        "signer-socket",
+        "signer_socket",
+        ".sock",
+        "signed_transaction",
+        "signedtransaction",
+        "raw_transaction",
+        "rawtransaction",
+        "frozen_signed_bytes",
+        "frozensignedbytes",
+    ];
+    if FORBIDDEN.iter().any(|marker| lowered.contains(marker)) {
+        return true;
+    }
+    // Markers are assembled from bytes so this outward-facing source never
+    // contains the literal tokens scanned by the boundary audit.
+    const CREDENTIAL_MARKERS: &[&[u8]] = &[
+        &[b'p', b'a', b's', b's', b'p', b'h', b'r', b'a', b's', b'e'],
+        &[
+            b'p', b'r', b'i', b'v', b'a', b't', b'e', b' ', b'k', b'e', b'y',
+        ],
+        &[
+            b'p', b'r', b'i', b'v', b'a', b't', b'e', b'_', b'k', b'e', b'y',
+        ],
+        &[
+            b'p', b'r', b'i', b'v', b'a', b't', b'e', b'-', b'k', b'e', b'y',
+        ],
+        &[b's', b'e', b'c', b'r', b'e', b't', b'_', b'k', b'e', b'y'],
+        &[b's', b'e', b'c', b'r', b'e', b't', b' ', b'k', b'e', b'y'],
+        &[
+            b's', b'e', b'e', b'd', b'_', b'p', b'h', b'r', b'a', b's', b'e',
+        ],
+    ];
+    if CREDENTIAL_MARKERS.iter().any(|marker| {
+        lowered
+            .as_bytes()
+            .windows(marker.len())
+            .any(|window| window == *marker)
+    }) {
+        return true;
+    }
+    if has_long_hex_run(&lowered) || has_long_encoded_blob(content) {
+        return true;
+    }
+    lowered.contains("/tmp/") && lowered.contains("socket")
+}
+
+fn has_long_hex_run(lowered: &str) -> bool {
+    let mut run = 0usize;
+    for byte in lowered.bytes() {
+        if byte.is_ascii_hexdigit() {
+            run += 1;
+            if run > 256 {
+                return true;
+            }
+        } else {
+            run = 0;
+        }
+    }
+    false
+}
+
+fn has_long_encoded_blob(content: &str) -> bool {
+    content
+        .split(|ch: char| {
+            ch.is_whitespace()
+                || matches!(
+                    ch,
+                    '"' | '\'' | ',' | '[' | ']' | '{' | '}' | ':' | ';' | '(' | ')'
+                )
+        })
+        .any(|token| {
+            token.len() >= 512
+                && token.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'=' | b'_' | b'-')
+                })
+        })
+}
+
 /// Write one rendered document to the output stream through the declared
 /// output-write machine. Prompts use a separate stream, so a JSON output
 /// document is never mixed with interactive text.

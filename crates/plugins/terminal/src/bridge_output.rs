@@ -13,17 +13,172 @@
 
 use serde_json::{Value, json};
 use uniclaviger_data::bridge::{
-    BridgeError, BridgeQuote, BridgeReport, BridgeStepResult, BridgeTransactionIdentity,
-    BridgeTransactionKind, BridgeTransferStatus, Fact, IrisAttestation, NativeFee, SubmittedState,
-    UnknownReason,
+    BridgeCommand, BridgeError, BridgeNextStep, BridgeQuote, BridgeReport,
+    BridgeSimulationDiagnosticCategory, BridgeStage, BridgeStepResult, BridgeTransactionIdentity,
+    BridgeTransactionKind, BridgeTransferStatus, Fact, IrisAttestation, IrisAttestationStatus,
+    NativeCurrency, NativeFee, SubmittedState, UnknownReason, UnknownReasonCode,
 };
 use uniclaviger_data::contracts::{OutputMode, ProcessResult, RenderedOutput};
-use uniclaviger_data::shapes::{SafeError, SafeErrorCode, Timestamp};
+use uniclaviger_data::shapes::{SafeError, SafeErrorCode};
 
 use crate::task::{advance_projection, output_projection_flow};
+use crate::{contains_sensitive_bridge_material, format_timestamp};
 
-const MILLIS_PER_SECOND: i64 = 1_000;
-const MILLIS_PER_DAY: i64 = 86_400_000;
+fn command_label(command: BridgeCommand) -> &'static str {
+    match command {
+        BridgeCommand::Routes => "routes",
+        BridgeCommand::Quote => "quote",
+        BridgeCommand::Prepare => "prepare",
+        BridgeCommand::Approve => "approve",
+        BridgeCommand::Burn => "burn",
+        BridgeCommand::Status => "status",
+        BridgeCommand::Resume => "resume",
+        BridgeCommand::Reattest => "reattest",
+        BridgeCommand::Receive => "receive",
+    }
+}
+
+fn step_result_label(result: BridgeStepResult) -> &'static str {
+    match result {
+        BridgeStepResult::Simulated => "simulated",
+        BridgeStepResult::Confirmed => "confirmed",
+        BridgeStepResult::Refused => "refused",
+        BridgeStepResult::SimulationFailed => "simulation_failed",
+        BridgeStepResult::NeedsPreview => "needs_preview",
+        BridgeStepResult::Failed => "failed",
+        BridgeStepResult::Rejected => "rejected",
+        BridgeStepResult::Pending => "pending",
+        BridgeStepResult::Unknown => "unknown",
+        BridgeStepResult::Completed => "completed",
+    }
+}
+
+fn submitted_label(submitted: SubmittedState) -> &'static str {
+    match submitted {
+        SubmittedState::False => "false",
+        SubmittedState::True => "true",
+        SubmittedState::Unknown => "unknown",
+    }
+}
+
+fn transfer_status_label(status: BridgeTransferStatus) -> &'static str {
+    match status {
+        BridgeTransferStatus::Precheck => "precheck",
+        BridgeTransferStatus::Quoted => "quoted",
+        BridgeTransferStatus::ApproveNeeded => "approve_needed",
+        BridgeTransferStatus::ApproveSkipped => "approve_skipped",
+        BridgeTransferStatus::ApproveSimulated => "approve_simulated",
+        BridgeTransferStatus::ApproveConfirmed => "approve_confirmed",
+        BridgeTransferStatus::BurnSimulated => "burn_simulated",
+        BridgeTransferStatus::BurnConfirmed => "burn_confirmed",
+        BridgeTransferStatus::BurnFailed => "burn_failed",
+        BridgeTransferStatus::BurnUnknown => "burn_unknown",
+        BridgeTransferStatus::AttestationPending => "attestation_pending",
+        BridgeTransferStatus::AttestationExpired => "attestation_expired",
+        BridgeTransferStatus::AttestationReady => "attestation_ready",
+        BridgeTransferStatus::ReceiveSimulated => "receive_simulated",
+        BridgeTransferStatus::ReceiveConfirmed => "receive_confirmed",
+        BridgeTransferStatus::ReceiveFailed => "receive_failed",
+        BridgeTransferStatus::ReceiveUnknown => "receive_unknown",
+        BridgeTransferStatus::SubmitUnknown => "submit_unknown",
+        BridgeTransferStatus::Completed => "completed",
+        BridgeTransferStatus::ManualIntervention => "manual_intervention",
+        BridgeTransferStatus::Failed => "failed",
+        BridgeTransferStatus::Rejected => "rejected",
+    }
+}
+
+fn next_step_label(step: BridgeNextStep) -> &'static str {
+    match step {
+        BridgeNextStep::FixInput => "fix_input",
+        BridgeNextStep::Precheck => "precheck",
+        BridgeNextStep::Quote => "quote",
+        BridgeNextStep::Approve => "approve",
+        BridgeNextStep::Burn => "burn",
+        BridgeNextStep::WaitForAttestation => "wait_for_attestation",
+        BridgeNextStep::RequestReattestation => "request_reattestation",
+        BridgeNextStep::Receive => "receive",
+        BridgeNextStep::Resume => "resume",
+        BridgeNextStep::CheckStatus => "check_status",
+        BridgeNextStep::ManualIntervention => "manual_intervention",
+        BridgeNextStep::Complete => "complete",
+    }
+}
+
+fn stage_label(stage: BridgeStage) -> &'static str {
+    match stage {
+        BridgeStage::Parse => "parse",
+        BridgeStage::Resolve => "resolve",
+        BridgeStage::Precheck => "precheck",
+        BridgeStage::Quote => "quote",
+        BridgeStage::Approve => "approve",
+        BridgeStage::Burn => "burn",
+        BridgeStage::Simulate => "simulate",
+        BridgeStage::Preview => "preview",
+        BridgeStage::Execute => "execute",
+        BridgeStage::Sign => "sign",
+        BridgeStage::Submit => "submit",
+        BridgeStage::Attest => "attest",
+        BridgeStage::Status => "status",
+        BridgeStage::Resume => "resume",
+        BridgeStage::Receive => "receive",
+        BridgeStage::Confirm => "confirm",
+        BridgeStage::Store => "store",
+        BridgeStage::Project => "project",
+    }
+}
+
+fn reason_code_label(code: UnknownReasonCode) -> &'static str {
+    match code {
+        UnknownReasonCode::SourceUnavailable => "source_unavailable",
+        UnknownReasonCode::RateLimited => "rate_limited",
+        UnknownReasonCode::TimedOut => "timed_out",
+        UnknownReasonCode::NotQueried => "not_queried",
+        UnknownReasonCode::PendingAttestation => "pending_attestation",
+        UnknownReasonCode::MissingEvidence => "missing_evidence",
+        UnknownReasonCode::NotApplicable => "not_applicable",
+        UnknownReasonCode::UnsupportedFormat => "unsupported_format",
+        UnknownReasonCode::InsufficientData => "insufficient_data",
+    }
+}
+
+fn currency_label(currency: NativeCurrency) -> &'static str {
+    match currency {
+        NativeCurrency::Eth => "eth",
+        NativeCurrency::Sol => "sol",
+    }
+}
+
+fn attestation_status_label(status: IrisAttestationStatus) -> &'static str {
+    match status {
+        IrisAttestationStatus::Pending => "pending",
+        IrisAttestationStatus::Ready => "ready",
+        IrisAttestationStatus::Expired => "expired",
+        IrisAttestationStatus::FastExpired => "fast_expired",
+        IrisAttestationStatus::RateLimited => "rate_limited",
+        IrisAttestationStatus::Unavailable => "unavailable",
+    }
+}
+
+fn diagnostic_category_label(category: BridgeSimulationDiagnosticCategory) -> &'static str {
+    match category {
+        BridgeSimulationDiagnosticCategory::RpcRequestError => "rpc_request_error",
+        BridgeSimulationDiagnosticCategory::RpcRejected => "rpc_rejected",
+        BridgeSimulationDiagnosticCategory::HttpRejected => "http_rejected",
+        BridgeSimulationDiagnosticCategory::TransportError => "transport_error",
+        BridgeSimulationDiagnosticCategory::Timeout => "timeout",
+        BridgeSimulationDiagnosticCategory::LocalValidation => "local_validation",
+        BridgeSimulationDiagnosticCategory::Precondition => "precondition",
+        BridgeSimulationDiagnosticCategory::ProgramRejected => "program_rejected",
+        BridgeSimulationDiagnosticCategory::RpcUnavailable => "rpc_unavailable",
+        BridgeSimulationDiagnosticCategory::MalformedResponse => "malformed_response",
+        BridgeSimulationDiagnosticCategory::IrisTransportError => "iris_transport_error",
+        BridgeSimulationDiagnosticCategory::IrisHttpError => "iris_http_error",
+        BridgeSimulationDiagnosticCategory::IrisNonJsonResponse => "iris_non_json_response",
+        BridgeSimulationDiagnosticCategory::IrisShapeMismatch => "iris_shape_mismatch",
+        BridgeSimulationDiagnosticCategory::Other => "other",
+    }
+}
 
 /// Projection task for one sealed bridge report.
 pub struct BridgeReportProjectionTask;
@@ -48,7 +203,7 @@ impl BridgeReportProjectionTask {
             }
         };
         let _ = flow;
-        if contains_sensitive_material(&content) {
+        if contains_sensitive_bridge_material(&content) {
             return ProcessResult::Refused(SafeError::new(
                 SafeErrorCode::SensitiveInput,
                 "output withheld: sensitive material detected",
@@ -120,7 +275,7 @@ fn native_fact_json(fact: &Fact<NativeFee>) -> Result<Value, SafeError> {
             "kind": "known",
             "value": {
                 "chain": fee.chain().as_str(),
-                "currency": fee.currency().as_str(),
+                "currency": currency_label(fee.currency()),
                 "baseUnits": fee.base_units().to_string(),
             },
         })),
@@ -199,7 +354,7 @@ fn attestation_json(attestation: &IrisAttestation) -> Result<Value, SafeError> {
     };
     Ok(json!({
         "messageId": attestation.message_id().to_hex(),
-        "status": attestation.status().as_str(),
+        "status": attestation_status_label(attestation.status()),
         "attestation": proof,
         "observedAt": attestation.observed_at().as_millis(),
         "reason": reason,
@@ -223,10 +378,10 @@ fn render_bridge_json(report: &BridgeReport) -> Result<String, SafeError> {
         serde_json::to_value(report.missing_reasons()).map_err(|_| json_render_error())?;
     let mut value = json!({
         "schemaVersion": report.schema_version().as_str(),
-        "command": report.command().as_str(),
-        "stepResult": report.step_result().as_str(),
-        "submitted": report.submitted().as_str(),
-        "transferStatus": report.transfer_status().as_str(),
+        "command": command_label(report.command()),
+        "stepResult": step_result_label(report.step_result()),
+        "submitted": submitted_label(report.submitted()),
+        "transferStatus": transfer_status_label(report.transfer_status()),
         "transferId": report.transfer_id().map(|id| id.as_str()),
         "route": report.route().map(|route| json!({
             "source": route.source().as_str(),
@@ -241,7 +396,7 @@ fn render_bridge_json(report: &BridgeReport) -> Result<String, SafeError> {
         "attestation": attestation,
         "confirmationDigest": report.confirmation_digest().map(|digest| digest.to_hex()),
         "expiresAt": report.expires_at().map(|time| time.as_millis()),
-        "nextStep": report.next_step().map(|step| step.as_str()),
+        "nextStep": report.next_step().map(next_step_label),
         "error": error,
         "warnings": report.warnings(),
         "missingReasons": missing_reasons,
@@ -262,44 +417,12 @@ fn render_bridge_json(report: &BridgeReport) -> Result<String, SafeError> {
     })
 }
 
-fn format_timestamp(timestamp: Timestamp) -> String {
-    let millis = timestamp.as_millis();
-    let days = millis.div_euclid(MILLIS_PER_DAY);
-    let millis_of_day = millis.rem_euclid(MILLIS_PER_DAY);
-    let second_of_day = millis_of_day / MILLIS_PER_SECOND;
-    let millis_part = millis_of_day % MILLIS_PER_SECOND;
-    let hour = second_of_day / 3_600;
-    let minute = (second_of_day % 3_600) / 60;
-    let second = second_of_day % 60;
-    let (year, month, day) = civil_from_days(days);
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis_part:03}Z")
-}
-
-fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
-    let shifted = days_since_epoch + 719_468;
-    let era = if shifted >= 0 {
-        shifted
-    } else {
-        shifted - 146_096
-    } / 146_097;
-    let day_of_era = (shifted - era * 146_097) as u64;
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let year = year_of_era as i64 + era * 400;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_prime = (5 * day_of_year + 2) / 153;
-    let day = (day_of_year - (153 * month_prime + 2) / 5 + 1) as u32;
-    let month = if month_prime < 10 {
-        month_prime + 3
-    } else {
-        month_prime - 9
-    } as u32;
-    let year = if month <= 2 { year + 1 } else { year };
-    (year, month, day)
-}
-
 fn format_unknown(reason: &UnknownReason) -> String {
-    format!("null ({}: {})", reason.code().as_str(), reason.message())
+    format!(
+        "null ({}: {})",
+        reason_code_label(reason.code()),
+        reason.message()
+    )
 }
 
 fn usdc_fact_text(fact: &Fact<uniclaviger_data::bridge::UsdcFee>) -> String {
@@ -313,7 +436,7 @@ fn native_fee_text(fee: &NativeFee) -> String {
     format!(
         "chain={} currency={} baseUnits={}",
         fee.chain().as_str(),
-        fee.currency().as_str(),
+        currency_label(fee.currency()),
         fee.base_units()
     )
 }
@@ -374,13 +497,13 @@ fn attestation_text(attestation: &IrisAttestation) -> String {
         None => "proofBytes=null".to_string(),
     };
     let reason = match attestation.reason() {
-        Some(reason) => format!("{}: {}", reason.code().as_str(), reason.message()),
+        Some(reason) => format!("{}: {}", reason_code_label(reason.code()), reason.message()),
         None => "null".to_string(),
     };
     format!(
         "messageId={} status={} {} observedAt={} reason={}",
         attestation.message_id().to_hex(),
-        attestation.status().as_str(),
+        attestation_status_label(attestation.status()),
         proof,
         format_timestamp(attestation.observed_at()),
         reason
@@ -391,7 +514,7 @@ fn error_text(error: &BridgeError) -> String {
     format!(
         "code={} stage={} retryable={} nextAction={}",
         error.code().as_str(),
-        error.stage().as_str(),
+        stage_label(error.stage()),
         error.retryable(),
         error.next_action()
     )
@@ -429,12 +552,18 @@ fn render_bridge_text(report: &BridgeReport) -> String {
         "Schema version: {}",
         report.schema_version().as_str()
     ));
-    push(format!("Command: {}", report.command().as_str()));
-    push(format!("Step result: {}", report.step_result().as_str()));
-    push(format!("Submitted: {}", report.submitted().as_str()));
+    push(format!("Command: {}", command_label(report.command())));
+    push(format!(
+        "Step result: {}",
+        step_result_label(report.step_result())
+    ));
+    push(format!(
+        "Submitted: {}",
+        submitted_label(report.submitted())
+    ));
     push(format!(
         "Transfer status: {}",
-        report.transfer_status().as_str()
+        transfer_status_label(report.transfer_status())
     ));
     push(format!(
         "Transfer id: {}",
@@ -529,7 +658,9 @@ fn render_bridge_text(report: &BridgeReport) -> String {
         optional_text(
             report,
             "nextStep",
-            report.next_step().map(|step| step.as_str().to_string())
+            report
+                .next_step()
+                .map(|step| next_step_label(step).to_string())
         )
     ));
     push(format!(
@@ -540,7 +671,10 @@ fn render_bridge_text(report: &BridgeReport) -> String {
             .unwrap_or_else(|| "null".to_string())
     ));
     if let Some(diagnostics) = report.diagnostics() {
-        let mut line = format!("Diagnostics: category={}", diagnostics.category().as_str());
+        let mut line = format!(
+            "Diagnostics: category={}",
+            diagnostic_category_label(diagnostics.category())
+        );
         if let Some(code) = diagnostics.rpc_error_code() {
             line.push_str(&format!(" rpcErrorCode={code}"));
         }
@@ -579,102 +713,4 @@ fn render_bridge_text(report: &BridgeReport) -> String {
         format_timestamp(report.observed_at())
     ));
     out
-}
-
-fn contains_sensitive_material(content: &str) -> bool {
-    let lowered = content.to_ascii_lowercase();
-    const FORBIDDEN: &[&str] = &[
-        "begin private",
-        "begin openssh",
-        "begin rsa",
-        "begin ec",
-        "seed phrase",
-        "mnemonic",
-        "keychain",
-        concat!("uniclaviger_", "signer_socket"),
-        concat!("uniclaviger_", "rpc_url"),
-        "authorization:",
-        "authorization=",
-        "bearer ",
-        "api-key=",
-        "api_key=",
-        "apikey=",
-        "secret=",
-        "://",
-        "signer-socket",
-        "signer_socket",
-        ".sock",
-        "signed_transaction",
-        "signedtransaction",
-        "raw_transaction",
-        "rawtransaction",
-        "frozen_signed_bytes",
-        "frozensignedbytes",
-    ];
-    if FORBIDDEN.iter().any(|marker| lowered.contains(marker)) {
-        return true;
-    }
-    // Markers are assembled from bytes so this outward-facing source never
-    // contains the literal tokens scanned by the boundary audit.
-    const CREDENTIAL_MARKERS: &[&[u8]] = &[
-        &[b'p', b'a', b's', b's', b'p', b'h', b'r', b'a', b's', b'e'],
-        &[
-            b'p', b'r', b'i', b'v', b'a', b't', b'e', b' ', b'k', b'e', b'y',
-        ],
-        &[
-            b'p', b'r', b'i', b'v', b'a', b't', b'e', b'_', b'k', b'e', b'y',
-        ],
-        &[
-            b'p', b'r', b'i', b'v', b'a', b't', b'e', b'-', b'k', b'e', b'y',
-        ],
-        &[b's', b'e', b'c', b'r', b'e', b't', b'_', b'k', b'e', b'y'],
-        &[b's', b'e', b'c', b'r', b'e', b't', b' ', b'k', b'e', b'y'],
-        &[
-            b's', b'e', b'e', b'd', b'_', b'p', b'h', b'r', b'a', b's', b'e',
-        ],
-    ];
-    if CREDENTIAL_MARKERS.iter().any(|marker| {
-        lowered
-            .as_bytes()
-            .windows(marker.len())
-            .any(|window| window == *marker)
-    }) {
-        return true;
-    }
-    if has_long_hex_run(&lowered) || has_long_encoded_blob(content) {
-        return true;
-    }
-    lowered.contains("/tmp/") && lowered.contains("socket")
-}
-
-fn has_long_hex_run(lowered: &str) -> bool {
-    let mut run = 0usize;
-    for byte in lowered.bytes() {
-        if byte.is_ascii_hexdigit() {
-            run += 1;
-            if run > 256 {
-                return true;
-            }
-        } else {
-            run = 0;
-        }
-    }
-    false
-}
-
-fn has_long_encoded_blob(content: &str) -> bool {
-    content
-        .split(|ch: char| {
-            ch.is_whitespace()
-                || matches!(
-                    ch,
-                    '"' | '\'' | ',' | '[' | ']' | '{' | '}' | ':' | ';' | '(' | ')'
-                )
-        })
-        .any(|token| {
-            token.len() >= 512
-                && token.bytes().all(|byte| {
-                    byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'=' | b'_' | b'-')
-                })
-        })
 }
